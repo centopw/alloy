@@ -171,6 +171,10 @@ func (m *Messenger) startE2EE(ctx context.Context) error {
 	isNew := device.ID == nil
 	cli.SetDevice(device)
 	if isNew {
+		// Register under the device id the Messenger Lite login created, as mautrix-meta's own
+		// connector does (connectE2EE). A cookie session has none (uuid.Nil), and the library then
+		// picks a random one.
+		device.FacebookUUID = cli.MessengerLite.GetSuggestedDeviceID()
 		if err := cli.RegisterE2EE(ctx, ownID); err != nil {
 			_ = container.Close()
 			return fmt.Errorf("register e2ee device: %w", err)
