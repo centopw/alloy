@@ -12,6 +12,7 @@
   import { t } from '$lib/i18n';
   import { pushBack } from '$lib/platform/backstack';
   import { handleModalTabKey } from '$lib/platform/focusTrap';
+  import { portal } from '$lib/platform/portal';
   import {
     classifySwipe,
     clampPan,
@@ -344,7 +345,8 @@
 </script>
 
 <!-- The backdrop is a real control so clicking it needs no handler on a static element; the picture
-     and the controls sit above it. -->
+     and the controls sit above it. The overlay lives on <body>: timeline rows are layout-contained,
+     which would make the opening row its containing block and crop it to that row. -->
 <div
   class="lightbox"
   class:interacting
@@ -352,6 +354,7 @@
   aria-modal="true"
   aria-label={alt}
   tabindex="-1"
+  use:portal
   bind:this={rootEl}
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}
