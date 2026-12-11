@@ -19,6 +19,20 @@ ignore = [
     { id = "RUSTSEC-2026-0368", reason = "zip via tauri-plugin-updater; extracts only signature-verified packages, Windows only" },
     { id = "RUSTSEC-2026-0369", reason = "zip via tauri-plugin-updater; extracts only signature-verified packages, Windows only" },
     { id = "RUSTSEC-2026-0429", reason = "zip via tauri-plugin-updater; process abort on a crafted symlink entry in a signature-verified package, Windows-only extraction path; fixed in zip 9, tauri-plugin-updater 2.x still pins zip 4" },
+    # Same zip 4.x path. 0545 is the WinZip-AES HMAC check being skipped when the data ends early;
+    # 0548 is `ZipStreamReader` extracting under local-header names. The updater calls
+    # `ZipArchive::extract`, which walks the central directory through `by_index` and never builds
+    # a `ZipStreamReader`, and it passes no password, so an AES entry fails with PASSWORD_REQUIRED
+    # before any plaintext is produced (zip 4.6.1 read.rs:1126). Windows-only, and both need our
+    # minisign key. Drop when tauri-plugin-updater moves to zip >= 9.
+    { id = "RUSTSEC-2026-0545", reason = "zip via tauri-plugin-updater; no password is ever supplied, so AES entries return PASSWORD_REQUIRED unread; signature-verified packages, Windows only" },
+    { id = "RUSTSEC-2026-0548", reason = "zip via tauri-plugin-updater; extracts with ZipArchive (central-directory names), never ZipStreamReader; signature-verified packages, Windows only" },
+    # curve25519-dalek 4.1.3 via ed25519-dalek (alloy-sync, alloy-storage). The flawed backend is
+    # compiled only under cfg(all(curve25519_dalek_backend = "simd", nightly)) (src/backend/mod.rs:49
+    # and :56); build.rs:37-43 sets the `nightly` cfg only when rustc's channel is nightly.
+    # rust-toolchain.toml pins stable and every CI workflow uses dtolnay/rust-toolchain@stable, so
+    # stable builds never contain it. Drop when ed25519-dalek accepts curve25519-dalek >= 5.1.0.
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 AVX-512 backend requires the nightly cfg; stable toolchain, serial/AVX2 backends only" },
     # gtk3-rs 0.18 stack used by tauri/wry on Linux. Fixed only by moving to gtk4, which is a
     # tauri/wry decision. Alloy does not call glib::VariantStrIter.
     { id = "RUSTSEC-2024-0370", reason = "proc-macro-error via gtk3-rs (tauri/wry on Linux); build-time only" },
@@ -26,24 +40,6 @@ ignore = [
     # zbus/zvariant family flagged unmaintained. zbus 5 comes from tauri-plugin-opener (Linux),
     # zbus 4 from keyring's Secret Service backend (Linux). Neither has a maintained successor
     # we could switch to without replacing the platform keychain integration.
-    # zstd 0.13 / zstd-safe 7.x, pulled in by wasmtime-internal-cache through wasmtime's default
-    # `cache` feature. The plugin host builds its Engine with fuel and epoch limits only and never
-    # configures a module cache (no cache_config_load), so none of this compression code runs. The
-    # fix needs zstd >= 0.14.3 / zstd-safe >= 8.2.0, which wasmtime still pins out (wasmtime 50.0.0
-    # also asks for zstd ^0.13); drop these when wasmtime accepts zstd 0.14.
-    { id = "RUSTSEC-2026-0391", reason = "zstd via wasmtime-internal-cache; module cache never configured" },
-    { id = "RUSTSEC-2026-0395", reason = "zstd-safe via wasmtime-internal-cache; module cache never configured" },
-    { id = "RUSTSEC-2026-0396", reason = "zstd-safe via wasmtime-internal-cache; module cache never configured" },
-    { id = "RUSTSEC-2026-0397", reason = "zstd-safe via wasmtime-internal-cache; module cache never configured" },
-    { id = "RUSTSEC-2026-0398", reason = "zstd-safe via wasmtime-internal-cache; module cache never configured" },
-    { id = "RUSTSEC-2026-0399", reason = "zstd-safe via wasmtime-internal-cache; module cache never configured" },
-    { id = "RUSTSEC-2026-0400", reason = "zstd-safe via wasmtime-internal-cache; module cache never configured" },
-    { id = "RUSTSEC-2026-0401", reason = "zstd-safe via wasmtime-internal-cache; module cache never configured" },
-    { id = "RUSTSEC-2026-0402", reason = "zstd-safe via wasmtime-internal-cache; module cache never configured" },
-    { id = "RUSTSEC-2026-0403", reason = "zstd-safe via wasmtime-internal-cache; module cache never configured" },
-    { id = "RUSTSEC-2026-0404", reason = "zstd-safe via wasmtime-internal-cache; module cache never configured" },
-    { id = "RUSTSEC-2026-0405", reason = "zstd-safe via wasmtime-internal-cache; module cache never configured" },
-    { id = "RUSTSEC-2026-0406", reason = "zstd-safe via wasmtime-internal-cache; module cache never configured" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant via tauri-plugin-opener and keyring (Linux D-Bus)" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names via tauri-plugin-opener and keyring (Linux D-Bus)" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via tauri-plugin-opener and keyring (Linux D-Bus)" },

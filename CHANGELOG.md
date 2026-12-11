@@ -44,6 +44,9 @@
   - Messenger uploads stream instead of loading the whole file into memory, and a refused upload is no longer retried.
   - A queued send keeps its picked file past the 24-hour pick cleanup.
 
+### Security
+- **Dependency advisories.** The plugin host moves from wasmtime 49 to 51.0.1, which clears its open advisories and accepts zstd 0.14, so the thirteen zstd exceptions are gone. serde_json, url and cookie take their patched releases, and the yanked serde and pin-project-lite releases are replaced. The new zip advisories (through the updater) and the curve25519-dalek AVX-512 advisory are accepted explicitly in `deny.toml` and `.cargo/audit.toml`, each with the reason it does not apply.
+
 ## 0.5.1 (pre-release)
 
 ### Fixed
