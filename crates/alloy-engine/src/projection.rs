@@ -1133,6 +1133,10 @@ fn day_divider(timestamp_millis: i64) -> TimelineItemDto {
 /// Prepends older history to an open timeline, backfilling through the connector when the store
 /// has nothing older.
 ///
+/// An empty window over a chat the store has never held is not the start of the conversation: the
+/// UI asks for older history on an empty chat too, so that case asks the network for its newest
+/// page, the same unanchored request the launch sync makes.
+///
 /// Returns `None` when older rows were added, and otherwise why paging stopped: the start of what
 /// exists, or the reason this device cannot read this chat's history. An unreadable archive is an
 /// answer, not a failure — only a real transport or store error is an `Err`.
@@ -1173,79 +1177,82 @@ pub async fn paginate_backwards(
         .await
         .map_err(map_store)?;
 
-    let anchor = if older.is_empty() {
-        oldest.as_ref()
-    } else {
+    // `None` means the store already had older rows, so the network is not asked. `Some(anchor)`
+    // means ask it: page before this remote message, or — for a chat both the window and the
+    // store have never held — ask for its newest page with no anchor at all.
+    let anchor: Option<Option<String>> = if !older.is_empty() {
         None
+    } else if let Some(event_id) = &oldest {
+        // A local message with no remote id cannot be paged before: the network has nothing to
+        // anchor on, and an unanchored request would refetch the newest page this chat already
+        // holds, so this is the start of what the device can read.
+        ctx.store
+            .get_message(&event_id.0)
+            .await
+            .map_err(map_store)?
+            .and_then(|record| record.remote_msg_id)
+            .map(Some)
+    } else {
+        Some(None)
     };
     // Set when the network would not hand over older history: `Start` when there is genuinely
     // nothing older, otherwise the reason this device cannot read it.
     let mut limit: Option<HistoryLimit> = None;
-    if let Some(event_id) = anchor {
-        let remote_anchor = ctx
-            .store
-            .get_message(&event_id.0)
+    if let (Some(anchor), Some(runtime)) = (anchor, ctx.accounts.get(&chat.account_id).await) {
+        match runtime
+            .connector
+            .backfill(
+                &chat.remote_chat_id,
+                anchor,
+                usize::try_from(count).unwrap_or(1),
+            )
             .await
-            .map_err(map_store)?
-            .and_then(|record| record.remote_msg_id);
-        if let (Some(remote_anchor), Some(runtime)) =
-            (remote_anchor, ctx.accounts.get(&chat.account_id).await)
         {
-            match runtime
-                .connector
-                .backfill(
-                    &chat.remote_chat_id,
-                    Some(remote_anchor),
-                    usize::try_from(count).unwrap_or(1),
-                )
-                .await
-            {
-                Ok(page) => {
-                    for message in page.items {
-                        if let Err(err) =
-                            crate::actor::apply_message(ctx, &chat.account_id, message, false).await
-                        {
-                            tracing::warn!(chat = %chat.chat_id, error = %err.message, "failed to store older history");
-                        }
+            Ok(page) => {
+                for message in page.items {
+                    if let Err(err) =
+                        crate::actor::apply_message(ctx, &chat.account_id, message, false).await
+                    {
+                        tracing::warn!(chat = %chat.chat_id, error = %err.message, "failed to store older history");
                     }
-                    older = ctx
-                        .store
-                        .page_messages(&window.chat_id, cursor, count)
-                        .await
-                        .map_err(map_store)?;
                 }
-                // A connector that cannot page history (Messenger's encrypted groups) answers
-                // NotSupported every time the user scrolls up. That is the end of the reachable
-                // conversation, not a failure worth a warning: the reason goes to the timeline.
-                Err(alloy_connector::ConnectorError::NotSupported { .. }) => {
-                    let history = *runtime
-                        .history
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    limit = Some(if history.pin_backup && !history.enrolled {
-                        HistoryLimit::NotEnrolled
-                    } else {
-                        HistoryLimit::NotInArchive
-                    });
-                    tracing::debug!(chat = %chat.chat_id, "this chat has no history to backfill");
-                }
-                // No archive at all is a capability of the account, never a warning.
-                Err(alloy_connector::ConnectorError::PinBackupUnavailable) => {
-                    limit = Some(HistoryLimit::NoBackup);
-                    tracing::debug!(chat = %chat.chat_id, "this account has no encrypted archive");
-                }
-                Err(alloy_connector::ConnectorError::PinRejected { attempts_remaining }) => {
-                    limit = Some(HistoryLimit::PinRejected { attempts_remaining });
-                    tracing::debug!(chat = %chat.chat_id, "the archive rejected the PIN");
-                }
-                Err(alloy_connector::ConnectorError::PinLockedOut) => {
-                    limit = Some(HistoryLimit::LockedOut);
-                    tracing::debug!(chat = %chat.chat_id, "the archive PIN is locked");
-                }
-                Err(err) => {
-                    limit = Some(HistoryLimit::Unreadable);
-                    tracing::warn!(chat = %chat.chat_id, error = %err, "history backfill failed");
-                }
+                older = ctx
+                    .store
+                    .page_messages(&window.chat_id, cursor, count)
+                    .await
+                    .map_err(map_store)?;
+            }
+            // A connector that cannot page history (Messenger's encrypted groups) answers
+            // NotSupported every time the user scrolls up. That is the end of the reachable
+            // conversation, not a failure worth a warning: the reason goes to the timeline.
+            Err(alloy_connector::ConnectorError::NotSupported { .. }) => {
+                let history = *runtime
+                    .history
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                limit = Some(if history.pin_backup && !history.enrolled {
+                    HistoryLimit::NotEnrolled
+                } else {
+                    HistoryLimit::NotInArchive
+                });
+                tracing::debug!(chat = %chat.chat_id, "this chat has no history to backfill");
+            }
+            // No archive at all is a capability of the account, never a warning.
+            Err(alloy_connector::ConnectorError::PinBackupUnavailable) => {
+                limit = Some(HistoryLimit::NoBackup);
+                tracing::debug!(chat = %chat.chat_id, "this account has no encrypted archive");
+            }
+            Err(alloy_connector::ConnectorError::PinRejected { attempts_remaining }) => {
+                limit = Some(HistoryLimit::PinRejected { attempts_remaining });
+                tracing::debug!(chat = %chat.chat_id, "the archive rejected the PIN");
+            }
+            Err(alloy_connector::ConnectorError::PinLockedOut) => {
+                limit = Some(HistoryLimit::LockedOut);
+                tracing::debug!(chat = %chat.chat_id, "the archive PIN is locked");
+            }
+            Err(err) => {
+                limit = Some(HistoryLimit::Unreadable);
+                tracing::warn!(chat = %chat.chat_id, error = %err, "history backfill failed");
             }
         }
     }

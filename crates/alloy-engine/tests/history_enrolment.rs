@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use alloy_connector::fake::{FAKE_CODE, FakeConnector};
+use alloy_connector::fake::{FAKE_CHAT_DIRECT, FAKE_CODE, FakeConnector};
 use alloy_connector::{
     Capabilities, Connector, ConnectorError, ConnectorEvent, HistoryCapabilities, LoginInput,
     LoginStep, MediaRef, Network, OutgoingMessage, Page, RemoteChat, RemoteMember, RemoteMessage,
@@ -19,6 +19,7 @@ use alloy_engine::factory::ConnectorFactory;
 use alloy_engine::{AppEngine, Engine, EngineContext};
 use alloy_protocol::{
     AccountId, EngineCommand, EngineResponse, HistoryEnrolmentOutcome, HistoryPin, NetworkInfoDto,
+    TimelineItemContent,
 };
 use alloy_storage::InMemorySecretStore;
 use alloy_store::{AccountRecord, AccountState, Network as StoreNetwork, NewAccount, Store};
@@ -112,6 +113,9 @@ impl ConnectorFactory for UnusedFactory {
 struct OlderConnector {
     inner: Arc<FakeConnector>,
     backfill_error: Mutex<Option<ConnectorError>>,
+    /// Every `before` anchor `backfill` was handed, in call order: `None` is an unanchored ask
+    /// for the chat's newest page.
+    backfill_anchors: Mutex<Vec<Option<String>>>,
 }
 
 impl OlderConnector {
@@ -119,12 +123,23 @@ impl OlderConnector {
         Self {
             inner,
             backfill_error: Mutex::new(None),
+            backfill_anchors: Mutex::new(Vec::new()),
         }
     }
 
     /// Refuses later backfills, after the setup's own sync has stored its history.
     fn refuse_backfill(&self, error: ConnectorError) {
         *self.backfill_error.lock().expect("backfill lock") = Some(error);
+    }
+
+    /// Lets backfills through again.
+    fn allow_backfill(&self) {
+        *self.backfill_error.lock().expect("backfill lock") = None;
+    }
+
+    /// Takes the anchors of every call made so far.
+    fn take_backfill_anchors(&self) -> Vec<Option<String>> {
+        std::mem::take(&mut *self.backfill_anchors.lock().expect("backfill lock"))
     }
 }
 
@@ -179,6 +194,10 @@ impl Connector for OlderConnector {
         before: Option<String>,
         limit: usize,
     ) -> Result<Page<RemoteMessage>, ConnectorError> {
+        self.backfill_anchors
+            .lock()
+            .expect("backfill lock")
+            .push(before.clone());
         if let Some(error) = self.backfill_error.lock().expect("backfill lock").clone() {
             return Err(error);
         }
@@ -513,5 +532,140 @@ async fn an_older_connector_answers_not_supported_without_a_protocol_break() {
         fake.history_enrolment_calls().await,
         0,
         "the default body never reaches an older connector"
+    );
+}
+
+/// The chat the fake keeps on the network, with its history held back during setup so the store
+/// has never seen a message for it.
+async fn chat_with_network_only_history(harness: &Harness) -> alloy_protocol::RoomId {
+    let chat = harness
+        .store
+        .list_chats(Some(harness.account_id.0.clone()), false, 20)
+        .await
+        .expect("list the synced chats")
+        .into_iter()
+        .find(|chat| chat.remote_chat_id == FAKE_CHAT_DIRECT)
+        .expect("the direct chat from the initial sync");
+    assert!(
+        harness
+            .store
+            .page_messages(&chat.chat_id, None, 10)
+            .await
+            .expect("read the stored history")
+            .is_empty(),
+        "the setup must not have stored this chat's history"
+    );
+    let room = alloy_protocol::RoomId(chat.chat_id);
+    alloy_engine::projection::subscribe_timeline(&harness.ctx, &room)
+        .await
+        .expect("open the timeline");
+    room
+}
+
+#[tokio::test]
+async fn an_empty_chat_asks_the_network_for_its_newest_history() {
+    let fake = logged_in_fake().await;
+    let connector = Arc::new(OlderConnector::new(fake));
+    // Hold history back through the setup's own sync, so the chat is known but empty locally.
+    connector.refuse_backfill(ConnectorError::NotSupported {
+        feature: "backfill".to_string(),
+    });
+    let harness = harness(connector.clone(), HistoryCapabilities::default()).await;
+    let room = chat_with_network_only_history(&harness).await;
+    connector.take_backfill_anchors();
+    connector.allow_backfill();
+
+    // The UI sends this for an empty chat too (Timeline.svelte's `loadOlder`).
+    let response = harness
+        .engine
+        .handle(EngineCommand::PaginateBackwards {
+            room_id: room.clone(),
+            count: 10,
+        })
+        .await
+        .expect("page an empty chat");
+    assert_eq!(
+        response,
+        EngineResponse::Paginated {
+            reached_start: false,
+            history: None,
+        },
+        "an empty chat must load the network's page, not report the start of the conversation"
+    );
+
+    assert_eq!(
+        connector.take_backfill_anchors(),
+        vec![None],
+        "the chat with nothing stored must be asked for its newest page, with no anchor"
+    );
+
+    let window = harness
+        .ctx
+        .timelines
+        .get(&room.0)
+        .await
+        .expect("the open timeline");
+    let bodies: Vec<String> = window
+        .items
+        .lock()
+        .await
+        .iter()
+        .filter_map(|item| match &item.content {
+            TimelineItemContent::TextMessage { body, .. } => Some(body.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        bodies,
+        vec![
+            "Are you free for a walk?",
+            "The engine sketch is ready.",
+            "I pushed the notes.",
+            "Thanks!",
+            "Talk tomorrow.",
+        ],
+        "the network's history must reach the open timeline"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_chat_refused_by_an_unenrolled_archive_is_not_its_start() {
+    let fake = logged_in_fake().await;
+    let connector = Arc::new(OlderConnector::new(fake));
+    connector.refuse_backfill(ConnectorError::NotSupported {
+        feature: "backfill".to_string(),
+    });
+    // The account has a backup; this device has not entered its PIN, so the archive refuses.
+    let harness = harness(
+        connector.clone(),
+        HistoryCapabilities {
+            pin_backup: true,
+            enrolled: false,
+        },
+    )
+    .await;
+    let room = chat_with_network_only_history(&harness).await;
+    connector.take_backfill_anchors();
+
+    let response = harness
+        .engine
+        .handle(EngineCommand::PaginateBackwards {
+            room_id: room,
+            count: 10,
+        })
+        .await
+        .expect("page an empty chat");
+    assert_eq!(
+        response,
+        EngineResponse::Paginated {
+            reached_start: true,
+            history: Some(alloy_protocol::HistoryLimit::NotEnrolled),
+        },
+        "a refusal from an unenrolled backup must not read as the start of an empty chat"
+    );
+    assert_eq!(
+        connector.take_backfill_anchors(),
+        vec![None],
+        "the refusal must come from a real unanchored request"
     );
 }
