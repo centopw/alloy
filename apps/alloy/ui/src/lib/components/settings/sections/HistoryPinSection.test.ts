@@ -72,6 +72,20 @@ describe('HistoryPinSection', () => {
     unmount(component);
   });
 
+  it('lets the browser submit a six-digit PIN', () => {
+    // Svelte evaluates braces in markup, so a pattern written "[0-9]{6}" reached the DOM as
+    // "[0-9]6" and the browser refused every real PIN with "Match the requested format".
+    const { target, component } = render({ pin_backup: true, enrolled: false });
+    const input = target.querySelector<HTMLInputElement>('input')!;
+    input.value = '123456';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    expect(input.checkValidity()).toBe(true);
+    expect(target.querySelector('form')!.checkValidity()).toBe(true);
+    unmount(component);
+  });
+
   it('shows how many PIN attempts are left after a rejection', async () => {
     const { target, component } = render(
       { pin_backup: true, enrolled: false },

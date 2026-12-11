@@ -88,7 +88,6 @@
           inputmode="numeric"
           autocomplete="off"
           maxlength={6}
-          pattern="[0-9]{6}"
           spellcheck={false}
           oninput={(e) => {
             pin = e.currentTarget.value.replace(/\D/g, '').slice(0, 6);
