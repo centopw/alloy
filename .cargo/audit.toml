@@ -14,6 +14,7 @@ ignore = [
     "RUSTSEC-2026-0370", # zvariant (zbus family, Linux D-Bus)
     "RUSTSEC-2026-0371", # zbus_names
     "RUSTSEC-2026-0372", # zvariant_derive
+    "RUSTSEC-2026-0543", # chrono: only serde_with's optional chrono_0_4 dep, never enabled or compiled
 ]
 
 [output]

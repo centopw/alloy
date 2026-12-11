@@ -43,6 +43,11 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant via tauri-plugin-opener and keyring (Linux D-Bus)" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names via tauri-plugin-opener and keyring (Linux D-Bus)" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via tauri-plugin-opener and keyring (Linux D-Bus)" },
+    # chrono is flagged unmaintained and has no patched version. It is in Cargo.lock only as the
+    # optional chrono_0_4 dependency of serde_with (via grammers-session and tauri-utils). No Alloy
+    # build enables that feature, so chrono is never compiled: `cargo tree --workspace --all-features
+    # --target all -i chrono` prints nothing. Drop when serde_with no longer lists it.
+    { id = "RUSTSEC-2026-0543", reason = "chrono, unmaintained: only serde_with's optional chrono_0_4 dependency, which no Alloy build enables; never compiled" },
 ]
 
 [licenses]
