@@ -336,8 +336,12 @@ mod tests {
                 .iter()
                 .find(|migration| migration.name == *name)
                 .unwrap_or_else(|| panic!("{name} is registered"));
+            // The digests are of the repository's LF files. Windows checkouts convert them to CRLF
+            // and Windows builds have always recorded that digest, so compare without CRLF here and
+            // never normalize `checksum()` or force eol=lf: existing Windows databases would no
+            // longer match and `migrate` would refuse to open them.
             assert_eq!(
-                &migration.checksum(),
+                &checksum_of(&migration.sql.replace("\r\n", "\n")),
                 expected,
                 "{name} was edited after release; devices that applied it will refuse to open"
             );
