@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.2 (pre-release)
+
+### Fixed
+- **The media viewer covers the window instead of its timeline row.** Opening an image used to crop it to a narrow strip the height of its message row because the virtual list's layout containment trapped the viewer inside the row. The viewer now renders on the document body through a portal and fills the window properly.
+- **Messenger images and stickers restored from the encrypted backup display again.** Attachments fetched from Meta's encrypted archive were saved still encrypted because their decryption key and hashes were replaced by the archive CDN URL. Restored attachments now keep their key and hashes and are verified and decrypted on download.
+- **Opening a chat with no saved messages loads its history.** Chats with no local messages never asked the network for history and appeared empty, so encrypted chats never showed the history PIN prompt. Opening an empty chat now requests its newest page from the network and surfaces the PIN prompt when the archive is not enrolled.
+- **Previously saved backup media is repaired automatically once.** A one-time pass on first start (and right after enrolling the history PIN) re-fetches encrypted Messenger chats that still carry plain archive URLs from before the fix so their messages point to decryptable media, without deleting or rewriting existing data.
+
 ## 0.6.1 (pre-release)
 
 ### Fixed
