@@ -29,6 +29,40 @@ func removePartial(path string) {
 	_ = os.Remove(path)
 }
 
+// isHTTPURL reports whether ref points at a full HTTP URL rather than a host-relative media path:
+// a plain attachment carries its URL, and an encrypted archive hands out the CDN URL of the
+// encrypted blob, while a live WhatsApp download builds its URL from a media host and a path.
+func isHTTPURL(ref string) bool {
+	return strings.HasPrefix(ref, "https://") || strings.HasPrefix(ref, "http://")
+}
+
+// mediaGet performs the authenticated GET both download paths share: the session's headers, the
+// accept header, and the 2xx check. subject names the download in the error text so a fetch_media
+// failure stays distinguishable from an archive blob failure. The caller closes resp.Body on
+// success; on a non-2xx status the body is closed here before the error is returned.
+func (m *Messenger) mediaGet(ctx context.Context, url, subject string) (*http.Response, *WireError) {
+	cli, werr := m.requireClient()
+	if werr != nil {
+		return nil, werr
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, errInvalidInput(subject + " reference is not a valid URL: " + err.Error())
+	}
+	headers := cli.GetHTTP().BuildHeaders(true, false)
+	headers.Set("accept", "*/*")
+	req.Header = headers
+	resp, err := cli.GetHTTP().HTTP.Do(req)
+	if err != nil {
+		return nil, errNetwork(err.Error())
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		resp.Body.Close()
+		return nil, errNetwork(fmt.Sprintf("%s download returned HTTP %d", subject, resp.StatusCode))
+	}
+	return resp, nil
+}
+
 // fetchMedia writes one attachment to dest_path and returns the bytes written. Plain
 // Messenger attachments are HTTP URLs; encrypted ones carry the media keys in remote_ref.
 func (m *Messenger) fetchMedia(ctx context.Context, params json.RawMessage) (any, *WireError) {
@@ -49,29 +83,14 @@ func (m *Messenger) fetchMedia(ctx context.Context, params json.RawMessage) (any
 		}
 		return m.fetchE2EEMedia(ctx, ref, p.DestPath)
 	}
-	if !strings.HasPrefix(p.Media.RemoteRef, "https://") && !strings.HasPrefix(p.Media.RemoteRef, "http://") {
+	if !isHTTPURL(p.Media.RemoteRef) {
 		return nil, errInvalidInput("media reference is not a URL")
 	}
-	cli, werr := m.requireClient()
+	resp, werr := m.mediaGet(ctx, p.Media.RemoteRef, "media")
 	if werr != nil {
 		return nil, werr
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.Media.RemoteRef, nil)
-	if err != nil {
-		return nil, errInvalidInput("media reference is not a valid URL: " + err.Error())
-	}
-	headers := cli.GetHTTP().BuildHeaders(true, false)
-	headers.Set("accept", "*/*")
-	req.Header = headers
-	resp, err := cli.GetHTTP().HTTP.Do(req)
-	if err != nil {
-		return nil, errNetwork(err.Error())
-	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, errNetwork(fmt.Sprintf("media download returned HTTP %d", resp.StatusCode))
-	}
 	limit := mediaLimit(p.Media)
 	if resp.ContentLength > int64(limit) {
 		return nil, errProtocol(fmt.Sprintf("media download is %d bytes; the accepted limit is %d",

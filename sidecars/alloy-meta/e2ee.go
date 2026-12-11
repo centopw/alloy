@@ -19,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -1217,7 +1216,7 @@ func (m *Messenger) setTypingE2EE(ctx context.Context, cli *messagix.Client, jid
 // fetchE2EEMedia downloads, decrypts and writes one encrypted attachment.
 func (m *Messenger) fetchE2EEMedia(ctx context.Context, ref *e2eeMediaRef, destPath string) (uint64, *WireError) {
 	var data []byte
-	if archiveMediaURL(ref.DirectPath) {
+	if isHTTPURL(ref.DirectPath) {
 		blob, werr := m.downloadArchiveBlob(ctx, ref.DirectPath)
 		if werr != nil {
 			return 0, werr
@@ -1245,35 +1244,14 @@ func (m *Messenger) fetchE2EEMedia(ctx context.Context, ref *e2eeMediaRef, destP
 	return uint64(len(data)), nil
 }
 
-// archiveMediaURL reports whether a reference's download location is a full archive URL rather
-// than a WhatsApp media path. A live download builds its URL from a media host and a path; the
-// encrypted archive hands out the CDN URL of the same encrypted blob.
-func archiveMediaURL(path string) bool {
-	return strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "http://")
-}
-
 // downloadArchiveBlob fetches the encrypted blob an archive CDN URL points at, with the logged-in
 // session's headers: the URL is scoped to the account that owns the archive.
 func (m *Messenger) downloadArchiveBlob(ctx context.Context, url string) ([]byte, *WireError) {
-	cli, werr := m.requireClient()
+	resp, werr := m.mediaGet(ctx, url, "archive media")
 	if werr != nil {
 		return nil, werr
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, errInvalidInput("archive media location is not a valid URL: " + err.Error())
-	}
-	headers := cli.GetHTTP().BuildHeaders(true, false)
-	headers.Set("accept", "*/*")
-	req.Header = headers
-	resp, err := cli.GetHTTP().HTTP.Do(req)
-	if err != nil {
-		return nil, errNetwork(err.Error())
-	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, errNetwork(fmt.Sprintf("archive media download returned HTTP %d", resp.StatusCode))
-	}
 	blob, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes+1))
 	if err != nil {
 		return nil, errNetwork(fmt.Sprintf("archive media download failed: %v", err))
