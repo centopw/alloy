@@ -356,8 +356,14 @@
     document.addEventListener('visibilitychange', update);
     return () => document.removeEventListener('visibilitychange', update);
   });
+  /**
+   * The newest row that carries an event id. Memoized here rather than scanned inside the read-receipt
+   * effect: the effect also depends on the window visibility, and re-walking the list on a visibility
+   * change (or any other dependency) is work every row pays for and none of them changes.
+   */
+  const newestRow = $derived(rows.findLast((r) => r.event_id));
   $effect(() => {
-    const newest = rows.findLast((r) => r.event_id);
+    const newest = newestRow;
     void windowVisible;
     if (!newest || timelineStore.loading) return;
     // Your own message is read by definition; anything else needs the viewport at the bottom.
@@ -782,14 +788,12 @@
     height: 40px;
     border-radius: var(--alloy-radii-full);
     border: 1px solid var(--alloy-glass-rim);
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter);
-    backdrop-filter: var(--alloy-glass-filter);
+    background: var(--alloy-glass-fill-strong);
     color: var(--alloy-color-text-primary);
     display: grid;
     place-items: center;
     cursor: pointer;
-    box-shadow: var(--alloy-glass-shadow-soft), var(--alloy-glass-highlight);
+    box-shadow: var(--alloy-glass-shadow-soft);
     animation: alloy-fab-in var(--alloy-motion-duration-fast) var(--alloy-motion-easing-spring, ease-out) backwards;
   }
   @keyframes alloy-fab-in {
@@ -819,7 +823,7 @@
     padding: 0 var(--alloy-spacing-scale-1);
     box-sizing: border-box;
     border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-accent-primary);
+    background: var(--alloy-unread-badge, var(--alloy-color-accent-fill));
     color: var(--alloy-color-text-on-accent);
     font-size: var(--alloy-typography-size-xs);
     line-height: 20px;
@@ -838,13 +842,14 @@
     bottom: var(--alloy-spacing-scale-4);
     transform: translateX(-50%);
     background: var(--alloy-danger-fill, var(--alloy-color-status-error));
-    color: var(--alloy-color-text-on-accent);
+    color: var(--alloy-danger-text);
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-4);
     border-radius: var(--alloy-radii-md);
   }
   /* The action is refused for now, not broken: say so without the red of a failure. */
   .toast.warning {
-    background: var(--alloy-color-status-warning);
-    color: var(--alloy-color-text-on-accent);
+    background: var(--alloy-color-status-sending-bg);
+    color: var(--alloy-color-text-primary);
+    border: 1px solid var(--alloy-color-border-subtle);
   }
 </style>

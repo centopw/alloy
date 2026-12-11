@@ -1,4 +1,6 @@
-//! Change feed used by UI projections now and by `alloy-gateway` sync later.
+//! Change feed. Mutations do not append to it (PERF-2: every write doubled as a JSON copy with
+//! no production reader); the API and table stay so an explicit producer, such as a future
+//! gateway, can still use them.
 
 use rusqlite::Connection;
 
@@ -8,8 +10,8 @@ use crate::model::{EventRecord, NewEvent, now_ms};
 use crate::rows;
 
 impl Store {
-    /// Append an event on its own. Mutating repository methods append inside their transaction
-    /// instead, so a reader never observes a write without its event.
+    /// Append one event explicitly, on its own. The repository's mutating methods no longer append
+    /// on their own.
     pub async fn append_event(&self, event: NewEvent) -> Result<i64, StoreError> {
         self.with_conn(move |conn| {
             append(
@@ -35,6 +37,19 @@ impl Store {
                 conn.prepare("SELECT * FROM event_log WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2")?;
             let rows = stmt.query_map(rusqlite::params![since, limit], rows::event)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+    }
+
+    /// Delete every change-feed row and return how many were removed.
+    ///
+    /// Mutations no longer append (PERF-2), and nothing in production reads the feed, so an
+    /// existing log is dead weight. This is a one-shot cleanup, irreversible by design: the
+    /// space comes back through `reclaim_space`.
+    pub async fn purge_event_log(&self) -> Result<u64, StoreError> {
+        self.with_conn(|conn| {
+            let deleted = conn.execute("DELETE FROM event_log", [])?;
+            Ok(deleted as u64)
         })
         .await
     }

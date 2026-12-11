@@ -167,7 +167,6 @@
     font-family: var(--alloy-typography-font-family-mono);
     font-size: 11px;
     width: 230px;
-    backdrop-filter: blur(8px);
     user-select: none;
     pointer-events: auto;
   }
@@ -307,9 +306,9 @@
   }
 
   .control-btn.active {
-    background: var(--alloy-color-accent-primary);
+    background: var(--alloy-color-accent-fill);
     color: var(--alloy-color-text-on-accent);
-    border-color: var(--alloy-color-accent-primary);
+    border-color: var(--alloy-color-accent-fill);
   }
 
   .hud-hint {

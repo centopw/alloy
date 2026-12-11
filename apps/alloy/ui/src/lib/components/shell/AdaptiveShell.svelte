@@ -190,7 +190,10 @@
           console.warn('[shell] could not listen for notification clicks', err);
         });
     }
-    const stopConnectivity = connectivity.start(() => client.invoke({ action: 'GetTagCatalog' }));
+    const stopConnectivity = connectivity.start(
+      () => client.invoke({ action: 'ListAccounts' }),
+      (account_id) => client.invoke({ action: 'ReconnectAccount', params: { account_id } })
+    );
     const stopReconnect = connectivity.onReconnect(() => {
       void tags.load();
       void prefs.load();
@@ -203,6 +206,7 @@
       disposed = true;
       unlistenNativeRoom?.();
       notifier.stop();
+      stopReconnect();
       stopConnectivity();
       void roomsStore.stop();
       stopUpdates();
@@ -314,7 +318,7 @@
 
 <svelte:window onkeydown={onKeydown} bind:innerWidth />
 
-<div class="frame" class:offline={connectivity.offline}>
+<div class="frame" class:offline={connectivity.offline || connectivity.disconnectedAccounts.length > 0}>
 {#if conversationVisible || roomListVisible}
   <!-- First Tab stop: keyboard users jump over the navigation entirely (A11Y-06). Each link is
        only rendered while the pane it targets is actually on screen; phones show one pane at a
@@ -526,9 +530,7 @@
     border: 1px solid var(--alloy-glass-rim-strong);
     border-radius: var(--alloy-radii-lg);
     background: var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter);
-    backdrop-filter: var(--alloy-glass-filter);
-    box-shadow: var(--alloy-glass-shadow), var(--alloy-glass-highlight);
+    box-shadow: var(--alloy-glass-shadow);
     color: var(--alloy-color-text-primary);
     font-size: var(--alloy-font-size-row);
     font-weight: var(--alloy-typography-weight-semibold);
@@ -633,8 +635,6 @@
     overflow: visible;
     border-right: 1px solid var(--alloy-chat-rim);
     background: var(--alloy-chrome-surface);
-    -webkit-backdrop-filter: var(--alloy-chrome-filter);
-    backdrop-filter: var(--alloy-chrome-filter);
   }
   .list-body {
     display: flex;
@@ -659,8 +659,6 @@
        has to clear the traffic lights, and that scope raises it below. */
     --chat-rail-lead: var(--alloy-spacing-scale-2);
     background: var(--alloy-chat-surface);
-    -webkit-backdrop-filter: var(--alloy-chat-filter);
-    backdrop-filter: var(--alloy-chat-filter);
   }
   /* An open conversation puts the forum rail at the left edge; the messages keep the rest of the
      pane and scroll on their own, so the rail never moves with the timeline. */
@@ -708,8 +706,6 @@
     overflow: hidden;
     border-left: 1px solid var(--alloy-chat-rim);
     background: var(--alloy-chrome-surface-strong);
-    -webkit-backdrop-filter: var(--alloy-chrome-filter);
-    backdrop-filter: var(--alloy-chrome-filter);
   }
   .shell[data-side='overlay'] .side {
     position: absolute;
@@ -872,9 +868,7 @@
     min-height: 0;
     border: 0;
     border-radius: 0;
-    background: none;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
+    background: var(--alloy-chrome-surface);
     box-shadow: none;
   }
   .shell[data-layout='narrow'][data-pane='list'] .chat {
@@ -893,9 +887,7 @@
     max-height: 100dvh;
     border: 0;
     border-radius: 0;
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter-strong);
-    backdrop-filter: var(--alloy-glass-filter-strong);
+    background: var(--alloy-glass-fill-strong);
     box-shadow: none;
     padding: var(--alloy-safe-area-top) var(--alloy-safe-area-right) 0 var(--alloy-safe-area-left);
     animation: alloy-panel-in var(--alloy-motion-duration-normal) ease-out;

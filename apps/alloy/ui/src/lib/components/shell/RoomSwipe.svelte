@@ -135,7 +135,7 @@
     color: var(--alloy-color-text-primary);
   }
   .archive {
-    background: var(--alloy-color-accent-primary);
+    background: var(--alloy-color-accent-fill);
     color: var(--alloy-color-text-on-accent);
   }
   @media (prefers-reduced-motion: reduce) {

@@ -35,6 +35,28 @@ export async function stagedPreview(path: string): Promise<string | null> {
   }
 }
 
+/**
+ * Whether a staged file is larger than the chat's upload cap. A size or a cap nobody reported
+ * never rejects: the engine still checks the file when it is queued.
+ */
+export function overUploadCap(size: number | null, maxUploadBytes: number | null | undefined): boolean {
+  return size !== null && typeof maxUploadBytes === 'number' && size > maxUploadBytes;
+}
+
+/**
+ * Splits freshly staged items into the ones the chat accepts and the ones its upload cap refuses,
+ * so an oversized file is turned away at the strip instead of failing after Send.
+ */
+export function splitByUploadCap<T extends { size: number | null }>(
+  items: readonly T[],
+  maxUploadBytes: number | null | undefined
+): { accepted: T[]; refused: T[] } {
+  const accepted: T[] = [];
+  const refused: T[] = [];
+  for (const item of items) (overUploadCap(item.size, maxUploadBytes) ? refused : accepted).push(item);
+  return { accepted, refused };
+}
+
 /** Builds the staged item for a file already copied into the app's pick cache. */
 export async function stageFile(path: string): Promise<StagedPicture> {
   // Both are shell round-trips, and neither needs the other.

@@ -6,18 +6,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/rs/zerolog"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
+	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/securehistory"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
@@ -33,9 +37,30 @@ const platformMessenger = types.Messenger
 // maxUploadBytes matches Capabilities.MaxUploadBytes.
 const maxUploadBytes = 26214400
 
-// connectedGrace is how long start waits for the socket's ConnectedEvent before reporting
-// online anyway: the HTTP inbox is already loaded at that point, so sends work.
-const connectedGrace = 15 * time.Second
+// attachmentInfo enforces the checks every outgoing attachment shares before it is opened: the
+// path must exist, name a regular file, and stay within the network's upload cap.
+func attachmentInfo(path string) (os.FileInfo, *WireError) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, errInvalidInput(fmt.Sprintf("attachment %q: %v", path, err))
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errInvalidInput(fmt.Sprintf("attachment %q is not a regular file", path))
+	}
+	if info.Size() > maxUploadBytes {
+		return nil, errInvalidInput(fmt.Sprintf("attachment is %d bytes; the network accepts at most %d", info.Size(), maxUploadBytes))
+	}
+	return info, nil
+}
+
+// requestTimeout bounds every RPC. It sits below the host's 60 s timeout so the sidecar answers
+// (with an error) before the host gives up and retries the same request, which would duplicate
+// a send the first attempt is still executing.
+const requestTimeout = 55 * time.Second
+
+// inboxTimeout bounds the inbox load start does, so a stalled HTTP request cannot hold the
+// context it was handed forever.
+const inboxTimeout = requestTimeout
 
 // msgMeta indexes one observed message so later table rows (edits, reactions, receipts) and
 // RPC calls can be resolved back to their chat and sender without a database.
@@ -122,6 +147,16 @@ type Messenger struct {
 	e2eeRetry    *time.Timer
 	e2eeAttempts int
 	e2eeBusy     bool
+	// e2eePending says the supervisor is still retrying a start that has not succeeded. A data
+	// call must wait on that rather than answer NotSupported, which is fatal for the host.
+	e2eePending bool
+	// e2eeLoggedOut says WhatsApp revoked the device identity; only a fresh login can restore it.
+	e2eeLoggedOut bool
+	// e2eeClientWait overrides e2eeClientWait in tests, which cannot afford a 10 s stall.
+	e2eeClientWait time.Duration
+
+	// loadPage is a test seam for the inbox request; production leaves it nil.
+	loadPage func(context.Context) (types.UserInfo, *table.LSTable, error)
 
 	// historyMu guards the enrolled encrypted-archive device. It is separate from mu because
 	// enrolment and paging hold it across network calls, while mu is held only for map reads.
@@ -159,13 +194,25 @@ func newMessenger(log zerolog.Logger, out *writer, cfg settings) *Messenger {
 
 func (m *Messenger) emit(event any) {
 	if err := m.out.write(EventFrame{Type: "event", Event: event}); err != nil {
-		m.log.Err(err).Msg("Failed to write event frame")
+		m.log.Err(err).Msg("Failed to write an event frame; exiting")
+		m.exit()
 	}
+}
+
+// exitProcess ends the process; a test replaces it to observe the exit.
+var exitProcess = func(code int) { os.Exit(code) }
+
+// exit tears the connection down and ends the process. stdout is the only channel to the host,
+// so once a frame cannot be written the sidecar has nothing left to do: it stops cleanly and
+// lets the supervisor respawn it instead of logging the same write error forever (CONN-11).
+func (m *Messenger) exit() {
+	m.stop()
+	exitProcess(1)
 }
 
 // handle dispatches one RPC method. A non-nil WireError is reported in the response frame.
 func (m *Messenger) handle(method string, params json.RawMessage) (any, *WireError) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
 	switch method {
 	case "network":
@@ -237,16 +284,26 @@ func (m *Messenger) logger() zerolog.Logger {
 	return dependencyLogger(m.log.With().Str("component", "messagix").Logger())
 }
 
-// loadInboxLocked performs the initial inbox load that authenticates the cookies. mu must be
-// held. The returned table is kept for start to consume.
-func (m *Messenger) loadInboxLocked(ctx context.Context) *WireError {
+// loadInbox performs the initial inbox load that authenticates the cookies. The HTTP call runs
+// with mu released: holding it across a request that can take up to a minute would block every
+// other sidecar operation behind it (CONN-14).
+func (m *Messenger) loadInbox(ctx context.Context) *WireError {
+	m.mu.Lock()
 	if err := m.ensureClientLocked(); err != nil {
+		m.mu.Unlock()
 		return err
 	}
-	user, initial, err := m.cli.LoadMessagesPage(ctx)
+	loadPage := m.loadPage
+	cli := m.cli
+	m.mu.Unlock()
+
+	user, initial, err := loadInboxPage(ctx, loadPage, cli)
 	if err != nil {
 		return mapMetaError(err)
 	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.ownID = user.GetFBID()
 	m.remoteUser = strconv.FormatInt(m.ownID, 10)
 	m.display = user.GetName()
@@ -254,6 +311,14 @@ func (m *Messenger) loadInboxLocked(ctx context.Context) *WireError {
 	m.applyThreadTableLocked(initial)
 	m.loadPinsLocked()
 	return nil
+}
+
+// loadInboxPage fetches the first inbox page, through the test seam when one is set.
+func loadInboxPage(ctx context.Context, seam func(context.Context) (types.UserInfo, *table.LSTable, error), cli *messagix.Client) (types.UserInfo, *table.LSTable, error) {
+	if seam != nil {
+		return seam(ctx)
+	}
+	return cli.LoadMessagesPage(ctx)
 }
 
 func (m *Messenger) restore(ctx context.Context, params json.RawMessage) (any, *WireError) {
@@ -297,9 +362,7 @@ func (m *Messenger) restore(ctx context.Context, params json.RawMessage) (any, *
 }
 
 func (m *Messenger) loadInboxLockedGuarded(ctx context.Context) *WireError {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.loadInboxLocked(ctx)
+	return m.loadInbox(ctx)
 }
 
 // start connects the socket, streams table updates as events and brings up the E2EE client.
@@ -339,10 +402,11 @@ func (m *Messenger) start(ctx context.Context) *WireError {
 	m.emit(NewConnectionEvent(stateConnecting()))
 
 	if initial == nil {
-		if werr := m.loadInboxLockedGuarded(runCtx); werr != nil {
-			m.mu.Lock()
-			m.started = false
-			m.mu.Unlock()
+		inboxCtx, cancelInbox := context.WithTimeout(runCtx, inboxTimeout)
+		werr := m.loadInboxLockedGuarded(inboxCtx)
+		cancelInbox()
+		if werr != nil {
+			m.connectFailed(errors.New("inbox load failed: " + werr.Message))
 			return werr
 		}
 		m.mu.Lock()
@@ -357,31 +421,40 @@ func (m *Messenger) start(ctx context.Context) *WireError {
 	cli.SetEventHandler(m.handleMessagixEvent)
 	if err := cli.Connect(runCtx); err != nil {
 		cli.SetEventHandler(nil)
-		m.emit(NewConnectionEvent(stateOffline(err.Error(), 1, connectBackoffMillis(1))))
+		m.connectFailed(err)
 		return mapMetaError(err)
 	}
 
-	go m.markOnlineAfter(runCtx, connectedGrace)
-	go func() {
-		if err := m.startE2EE(runCtx); err != nil {
-			m.log.Warn().Err(err).Msg("E2EE client unavailable; encrypted chats will not sync")
-		}
-	}()
+	go m.e2eeSupervisor(runCtx)
 	go m.sessionRotationLoop(runCtx)
 	return nil
 }
 
-func (m *Messenger) markOnlineAfter(ctx context.Context, d time.Duration) {
-	select {
-	case <-ctx.Done():
-	case <-time.After(d):
-		m.mu.Lock()
-		already := m.online
-		m.mu.Unlock()
-		if !already {
-			m.markOnline()
-		}
+// connectFailed rolls start back when the socket dial fails: the run context is cancelled so no
+// goroutine keeps working against a dead socket, started is cleared so a later start is a real
+// retry, and the offline state carries the failure. Online is only ever reported from the
+// socket's own Connected/Reconnected events (CONN-9).
+func (m *Messenger) connectFailed(err error) {
+	m.mu.Lock()
+	m.online = false
+	m.started = false
+	cancel := m.cancel
+	m.cancel = nil
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
+	m.emit(NewConnectionEvent(stateOffline(err.Error(), 1, connectBackoffMillis(1))))
+}
+
+// markNeedsRelogin reports an authentication rejection: the stored cookies no longer work, so
+// every reconnect attempt fails the same way until the user signs in again.
+func (m *Messenger) markNeedsRelogin() {
+	m.mu.Lock()
+	m.online = false
+	m.loggedOut = true
+	m.mu.Unlock()
+	m.emit(NewConnectionEvent(stateNeedsRelogin()))
 }
 
 func (m *Messenger) markOnline() {
@@ -441,6 +514,7 @@ func (m *Messenger) stop() *WireError {
 	m.e2eeMu.Lock()
 	e2ee := m.e2ee
 	m.e2ee = nil
+	m.e2eePending = false
 	m.cancelE2EERetryLocked()
 	container := m.deviceStore
 	m.deviceStore = nil
@@ -507,6 +581,12 @@ func (m *Messenger) handleMessagixEvent(_ context.Context, raw any) {
 	case *messagix.ReconnectedEvent:
 		m.markOnline()
 	case *messagix.TransientDisconnectEvent:
+		if dgw.IsUnauthorized(evt.Err) {
+			// A deauth frame surfaces here as the read loop's fatal error. Retrying cannot help:
+			// the cookies need re-authentication.
+			m.markNeedsRelogin()
+			return
+		}
 		reason := "connection lost"
 		if evt.Err != nil {
 			reason = evt.Err.Error()
@@ -524,10 +604,9 @@ func (m *Messenger) handleMessagixEvent(_ context.Context, raw any) {
 		}
 		m.emit(NewConnectionEvent(stateOffline(reason, attempt, connectBackoffMillis(attempt))))
 	case *messagix.PermanentErrorEvent:
-		m.mu.Lock()
-		m.online = false
-		m.mu.Unlock()
-		m.emit(NewConnectionEvent(stateNeedsRelogin()))
+		// The socket loop stopped for good (an unauthorized close). Nothing about the stored
+		// cookies will change, so a reconnect would loop against the same rejection.
+		m.markNeedsRelogin()
 	}
 }
 
@@ -649,6 +728,22 @@ func chatKind(t table.ThreadType) string {
 	return "group"
 }
 
+// isTransientTransport names the errors that a reconnect clears: end-of-stream on a closed
+// socket, a socket that is not open yet, a failed dial, a pong timeout, and the OS pipe/conn
+// resets that surface when the peer goes away.
+func isTransientTransport(err error) bool {
+	return errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, dgw.ErrSocketNotOpen) ||
+		errors.Is(err, dgw.ErrSocketAlreadyOpen) ||
+		errors.Is(err, dgw.ErrDial) ||
+		errors.Is(err, dgw.ErrPongTimeout) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ECONNABORTED)
+}
+
 // mapMetaError turns messagix/httpclient transport errors into the connector error taxonomy.
 func mapMetaError(err error) *WireError {
 	if err == nil {
@@ -664,8 +759,17 @@ func mapMetaError(err error) *WireError {
 		errors.Is(err, httpclient.ErrConsentRequired),
 		errors.Is(err, httpclient.ErrAccountSuspended):
 		return errUnauthorized()
+	case dgw.IsUnauthorized(err):
+		return errUnauthorized()
+	case isUploadRefusal(err):
+		return errInvalidInput(err.Error())
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
 		errors.Is(err, httpclient.ErrUnexpectedError):
+		return errNetwork(err.Error())
+	}
+	// A dropped socket, half-closed pipe or DNS failure is momentary: the host must retry it, not
+	// fail the outbox row permanently (CONN-12).
+	if isTransientTransport(err) {
 		return errNetwork(err.Error())
 	}
 	var netErr interface{ Timeout() bool }

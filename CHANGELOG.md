@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.6.0 (pre-release)
+
+### Added
+- **Voice notes reach Telegram as voice notes.** A clip recorded in Alloy used to arrive as a music track or a plain file, because the voice flag was hard-coded off, the length was dropped and WebM was never converted. A clip now carries its length and the voice flag. WebM recordings are remuxed to Ogg/Opus in memory, with no new dependency and the original file untouched. Ogg, M4A and MP3 go through as voice, and any other format falls back to an ordinary audio file instead of failing.
+- **The upload strip follows the real upload.** Both networks now report the bytes sent, at most four updates a second plus a final one. The bar moves while the file uploads and ends when the message is sent or fails, not when it is queued.
+- **Timeline tiles load real thumbnails.** Media references carry the network's own preview: Telegram's smallest photo size and Messenger's attachment preview. The preview is cached apart from the full file, and the full file is the fallback when a preview is missing or has expired.
+- **An optional encrypted archive keeps downloaded media in a folder you choose.** Files are written as sealed chunks under keyed-hash names, so the folder is safe inside a cloud-synced directory. The archive key is also kept in the system keychain and is re-secured when a device is revoked. A file the cache has dropped is read back from the archive before the network is asked. This is desktop first, with Android later; ADR 0024 records the format.
+- **A Storage section in Settings** sets the media cache size (default 5 GiB, 100 MiB to 1 TiB) and the archive folder, and turns the archive on. A folder the engine refuses shows the reason under the folder row.
+
+### Changed
+- **The media cache is bounded.** It used to keep every viewed file forever. It now stays under its cap by evicting the least recently viewed files, and startup removes partial downloads and files nothing references.
+- **The database stops growing for nothing.** Every change used to write a copy into `event_log`, which nothing read. Those writes are gone. The existing rows are deleted once on first start, which cannot be undone. Free space is reclaimed in the background when it is worth it. Windows skips the reclaim for now, because free disk space is not measured there.
+- **Two database migrations run on first start.** 0007 adds the thumbnail columns and 0008 adds one index for the sync copy. Neither changes existing data.
+- **The app does less work under load.**
+  - A burst of new messages costs one timeline query instead of one per message.
+  - The room list reads all last messages in one query and sorts once.
+  - Deep scrolling seeks the index: 23.5 ms to 0.25 ms a page at 300k messages.
+  - Building the sync copy uses an index: 750 ms to 212 ms at 300k messages.
+  - The QR-code library loads only on the two screens that show a QR code.
+  - Timeline rows no longer rescan selections and members.
+  - The window hands each engine event only to the views it concerns.
+- **Alloy wears its production brand.** The three Alloy themes are retuned to flat, opaque surfaces, with Inter and JetBrains Mono bundled. Every desktop, Android and web icon comes from the brand kit (ADR 0023), and scope pills wrap instead of clipping at wide sizes.
+
+### Fixed
+- **A network outage no longer logs an account out.** Only a real authorization failure asks for a new login. Network and rate-limit errors keep the account active, show Reconnecting and retry with jittered backoff.
+- **Connections recover on their own.**
+  - Telegram keeps its update checkpoint across restarts and saves it on stop. It times out stalled requests, catches half-open sockets with a ping watchdog, and reports Online only once the link is verified.
+  - The Messenger helper retries its setup and replays with backoff, reports Online only from real connect events, and restarts when a write stalls.
+  - The desktop app reconnects after sleep and network changes, and the connection banner shows the real state.
+- **Startup and shutdown are dependable.**
+  - A startup failure shows a message instead of the app vanishing.
+  - A locked keychain no longer blocks launch when the store key is already on disk.
+  - Accounts start in parallel, and logout cannot race a restore.
+  - A dropped Messenger connector ends its helper process.
+  - Quitting stops the engine within 5 seconds.
+  - A crashed engine task marks its account disconnected.
+  - The room list always loads on first open.
+- **Views stay correct after an event burst.** When the event channel overflowed, later updates could land on a list that was missing earlier ones and show the wrong rows. Every open view now resends its full state after an overflow.
+- **Size limits hold before anything is sent.**
+  - An attachment over the account's limit is refused when it is staged, and voice notes get the same check.
+  - Messenger downloads stop at the announced size, or 512 MiB when none is given, and delete their partial file.
+  - Messenger uploads stream instead of loading the whole file into memory, and a refused upload is no longer retried.
+  - A queued send keeps its picked file past the 24-hour pick cleanup.
+
 ## 0.5.1 (pre-release)
 
 ### Fixed

@@ -111,7 +111,11 @@
                 "warning": { "type": "string" },
                 "info": { "type": "string" },
                 "success": { "type": "string" },
-                "mention": { "type": "string" }
+                "mention": { "type": "string" },
+                "draft_bg": { "type": "string", "description": "Message state tint for unsent drafts" },
+                "sending_bg": { "type": "string", "description": "Message state tint while sending" },
+                "failed_bg": { "type": "string", "description": "Message state tint for failed sends" },
+                "sent_bg": { "type": "string", "description": "Message state tint for confirmed sent/delivered messages" }
               },
               "additionalProperties": false
             },
@@ -144,7 +148,19 @@
               "properties": {
                 "subtle": { "type": "string" },
                 "prominent": { "type": "string" },
-                "floating": { "type": "string", "description": "Floating panel and popover borders" }
+                "floating": { "type": "string", "description": "Floating panel and popover borders" },
+                "hairline": { "type": "string", "description": "1px structural hairline divider between flat panes" }
+              },
+              "additionalProperties": false
+            },
+            "source": {
+              "type": "object",
+              "description": "Connected network source dot and legible text colors",
+              "properties": {
+                "telegram": { "type": "string", "description": "Telegram source dot color" },
+                "telegram_text": { "type": "string", "description": "Telegram source label text color (WCAG AA on canvas/panel)" },
+                "messenger": { "type": "string", "description": "Messenger source dot color" },
+                "messenger_text": { "type": "string", "description": "Messenger source label text color (WCAG AA on canvas/panel)" }
               },
               "additionalProperties": false
             },
@@ -355,6 +371,14 @@
               "enum": ["circle", "rounded", "square"],
               "description": "Avatar border radius"
             }
+          },
+          "additionalProperties": false
+        },
+        "icon": {
+          "type": "object",
+          "description": "Iconography geometry tokens",
+          "properties": {
+            "stroke_width": { "type": "string", "description": "Default stroke width for UI icons (e.g. '1.75')" }
           },
           "additionalProperties": false
         }

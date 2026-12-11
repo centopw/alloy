@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { toString as qrToString } from 'qrcode';
   import { Button } from '$lib/components/common';
   import { copyText } from '$lib/platform/clipboard';
 
@@ -31,12 +30,16 @@
     }
     let live = true;
     qrFailed = false;
-    void qrToString(payload, {
-      type: 'svg',
-      margin: 2,
-      width: QR_SIZE,
-      errorCorrectionLevel: 'M',
-    })
+    // Loaded on demand: pairing is not the first screen, and the encoder is ~50 KB of the bundle.
+    void import('qrcode')
+      .then(({ toString }) =>
+        toString(payload, {
+          type: 'svg',
+          margin: 2,
+          width: QR_SIZE,
+          errorCorrectionLevel: 'M',
+        })
+      )
       .then((svg) => {
         if (live) qrSvg = svg;
       })

@@ -194,16 +194,18 @@ describe('A11Y-09: error text clears 4.5:1 on every surface, destructive fill ke
 
   it('the destructive button keeps a 4.5:1 label on the derived danger fill', () => {
     const failures: string[] = [];
+    const dangerLabel = parseCssColor('#ffffff') as RgbColor;
     for (const theme of THEME_IDS) {
       // tokens.css: color-mix(in srgb, status.error 70%, black); mirrored by the theme checker.
       const danger = mix(color(theme, 'status-error'), { r: 0, g: 0, b: 0 }, 0.7);
-      const measured = contrastRatio(color(theme, 'text-on-accent'), danger);
+      const measured = contrastRatio(dangerLabel, danger);
       if (measured < 4.5) failures.push(`${theme} danger label on ${toHex(danger)}: ${measured.toFixed(3)}`);
     }
     expectAllPass(failures);
     expect(tokensCss).toMatch(
       /--alloy-danger-fill:\s*color-mix\(in srgb, var\(--alloy-color-status-error\) 70%, black\)/
     );
+    expect(tokensCss).toMatch(/--alloy-danger-text:\s*#ffffff/i);
   });
 });
 
@@ -260,10 +262,12 @@ describe('A11Y-12: link text clears 4.5:1 on every surface', () => {
     expectAllPass(failures);
   });
 
-  it('the audited light link value is gone and would still fail on hover', () => {
-    const old = parseCssColor('#2563eb') as RgbColor;
-    expect(contrastRatio(old, color('alloy-light', 'surface-hover'))).toBeLessThan(4.5);
-    expect(token('alloy-light', 'text-link').toLowerCase()).not.toBe('#2563eb');
+  it('raw copper and the old audited blue are not used as light link text', () => {
+    const rawCopper = parseCssColor('#e8a66a') as RgbColor;
+    expect(contrastRatio(rawCopper, color('alloy-light', 'surface-hover'))).toBeLessThan(4.5);
+    const link = token('alloy-light', 'text-link').toLowerCase();
+    expect(link).not.toBe('#2563eb');
+    expect(link).not.toBe('#e8a66a');
   });
 });
 
@@ -288,29 +292,14 @@ describe('A11Y-13: the derived own-bubble meta clears 4.5:1', () => {
   });
 });
 
-describe('A11Y-14: the translucent material worst case still reads', () => {
-  // The checker models the pane fill over the strongest aurora bloom (accent-primary radial at its
-  // peak alpha). Constants mirror the material recipe in tokens.css / ADR 0014.
-  const RECIPE: Record<string, { chrome: number; chat: number; bloom: number }> = {
-    light: { chrome: 0.86, chat: 0.92, bloom: 0.82 },
-    dark: { chrome: 0.8, chat: 0.84, bloom: 0.42 }
-  };
-
-  function worstCase(theme: string): { chrome: RgbColor; chat: RgbColor } {
-    // AMOLED inherits the dark material recipe.
-    const recipe = RECIPE[MODES.get(theme) === 'light' ? 'light' : 'dark'];
-    const canvas = color(theme, 'surface-canvas');
-    const bloom = mix(color(theme, 'accent-primary'), canvas, recipe.bloom);
-    return {
-      chrome: mix(color(theme, 'surface-panel'), bloom, recipe.chrome),
-      chat: mix(canvas, bloom, recipe.chat)
-    };
-  }
-
-  it('primary, secondary, muted and link text pass on chrome and conversation worst cases', () => {
+describe('A11Y-14 & ADR 0023: flat opaque surfaces, source text, selection and state tints read', () => {
+  it('primary, secondary, muted and link text pass on flat opaque chrome (panel) and chat (canvas)', () => {
     const failures: string[] = [];
     for (const theme of THEME_IDS) {
-      const surfaces = worstCase(theme);
+      const surfaces = {
+        chrome: color(theme, 'surface-panel'),
+        chat: color(theme, 'surface-canvas')
+      };
       for (const [surfaceName, surface] of Object.entries(surfaces)) {
         for (const [label, foreground] of [
           ['primary', 'text-primary'],
@@ -320,7 +309,7 @@ describe('A11Y-14: the translucent material worst case still reads', () => {
         ] as const) {
           const measured = contrastRatio(color(theme, foreground), surface);
           if (measured < 4.5) {
-            failures.push(`${theme} ${label} on ${surfaceName} worst ${toHex(surface)}: ${measured.toFixed(3)}`);
+            failures.push(`${theme} ${label} on ${surfaceName} ${toHex(surface)}: ${measured.toFixed(3)}`);
           }
         }
       }
@@ -328,13 +317,11 @@ describe('A11Y-14: the translucent material worst case still reads', () => {
     expectAllPass(failures);
   });
 
-  it('floating glass over the scrim and over the settings backdrop also reads', () => {
-    // Modal: glass-fill-strong (84% panel) over the 70% scrim over the brightest bloom.
-    // Settings: glass-fill-strong over the 55% canvas scrim over the brightest bloom.
-    const glassFill = /--alloy-glass-fill-strong:\s*color-mix\(\s*in srgb,\s*var\(--alloy-color-surface-panel\)\s*([\d.]+)%/
-      .exec(tokensCss)?.[1];
-    expect(glassFill, 'tokens.css defines the strong glass fill percentage').toBeDefined();
-    const glassAlpha = Number(glassFill) / 100;
+  it('floating layers are opaque elevated surfaces with a dark scrim and readable text', () => {
+    expect(tokensCss).toMatch(/--alloy-glass-fill-strong:\s*var\(--alloy-color-surface-elevated\)/);
+    expect(tokensCss).toMatch(/--alloy-chrome-surface:\s*var\(--alloy-color-surface-panel\)/);
+    expect(tokensCss).toMatch(/--alloy-chat-surface:\s*var\(--alloy-color-surface-canvas\)/);
+    expect(tokensCss).toMatch(/--alloy-canvas-art:\s*var\(--alloy-color-surface-canvas\)/);
 
     const scrimRaw = token('alloy-light', 'scrim');
     const scrimAlpha = scrimRaw.length === 9 ? Number.parseInt(scrimRaw.slice(7, 9), 16) / 255 : 1;
@@ -342,30 +329,39 @@ describe('A11Y-14: the translucent material worst case still reads', () => {
 
     const failures: string[] = [];
     for (const theme of THEME_IDS) {
-      // AMOLED inherits the dark material recipe.
-    const recipe = RECIPE[MODES.get(theme) === 'light' ? 'light' : 'dark'];
-      const canvas = color(theme, 'surface-canvas');
-      const bloom = mix(color(theme, 'accent-primary'), canvas, recipe.bloom);
-      const scrim = mix(parseCssColor('#05070a') as RgbColor, bloom, scrimAlpha);
-      const modalGlass = mix(color(theme, 'surface-panel'), scrim, glassAlpha);
-      const settingsBackdrop = mix(canvas, bloom, 0.55);
-      const settingsGlass = mix(color(theme, 'surface-panel'), settingsBackdrop, glassAlpha);
-      for (const [surfaceName, surface] of [
-        ['modal glass', modalGlass],
-        ['settings glass', settingsGlass]
+      const elevated = color(theme, 'surface-elevated');
+      for (const [label, foreground] of [
+        ['primary', 'text-primary'],
+        ['secondary', 'text-secondary'],
+        ['muted', 'text-muted'],
+        ['link', 'text-link'],
+        ['error', 'status-error']
       ] as const) {
-        for (const [label, foreground] of [
-          ['primary', 'text-primary'],
-          ['secondary', 'text-secondary'],
-          ['muted', 'text-muted'],
-          ['link', 'text-link'],
-          ['error', 'status-error']
-        ] as const) {
-          const measured = contrastRatio(color(theme, foreground), surface);
-          if (measured < 4.5) {
-            failures.push(`${theme} ${label} on ${surfaceName}: ${measured.toFixed(3)}`);
-          }
+        const measured = contrastRatio(color(theme, foreground), elevated);
+        if (measured < 4.5) {
+          failures.push(`${theme} ${label} on elevated: ${measured.toFixed(3)}`);
         }
+      }
+    }
+    expectAllPass(failures);
+  });
+
+  it('brand source text, selected rows and message state tints pass AA in every theme', () => {
+    const failures: string[] = [];
+    for (const theme of THEME_IDS) {
+      for (const src of ['source-telegram-text', 'source-messenger-text'] as const) {
+        for (const bg of ['surface-canvas', 'surface-panel'] as const) {
+          const measured = ratio(theme, src, bg);
+          if (measured < 4.5) failures.push(`${theme} ${src} on ${bg}: ${measured.toFixed(3)}`);
+        }
+      }
+      const selectedRatio = ratio(theme, 'text-primary', 'accent-subtle');
+      if (selectedRatio < 4.5) {
+        failures.push(`${theme} text-primary on accent-subtle: ${selectedRatio.toFixed(3)}`);
+      }
+      for (const stateBg of ['status-draft-bg', 'status-sending-bg', 'status-failed-bg', 'status-sent-bg'] as const) {
+        const measured = ratio(theme, 'text-primary', stateBg);
+        if (measured < 4.5) failures.push(`${theme} text-primary on ${stateBg}: ${measured.toFixed(3)}`);
       }
     }
     expectAllPass(failures);

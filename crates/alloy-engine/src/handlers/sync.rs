@@ -72,8 +72,17 @@ const DEVICE_X25519_SECRET: &str = "alloy.device.x25519_key.v1";
 /// `settings.json` keys that describe this installation, not the account. They never cross in a
 /// bundle: an import must not move a window size or an updater channel. `sync` is here for a
 /// harder reason: it holds this device's roster and epoch, so an incoming bundle that carried it
-/// could rewrite the trust root.
-const DEVICE_LOCAL_SETTINGS: &[&str] = &["window", "updater", "debug", "sync"];
+/// could rewrite the trust root. `archive` is here because its folder is a path on this device.
+/// `archive_state` is engine bookkeeping (the pending key re-wrap) that the UI never writes.
+const DEVICE_LOCAL_SETTINGS: &[&str] = &[
+    "window",
+    "updater",
+    "debug",
+    "sync",
+    "media_cache",
+    "archive",
+    "archive_state",
+];
 
 /// Where user background files live, relative to the data directory.
 const BACKGROUND_DIR: &str = "media/backgrounds";
@@ -2341,13 +2350,18 @@ pub(crate) fn recovery_stale(settings: &Value) -> bool {
 /// The master key, created on first use. It is the root of every sync key (ADR 0020); nothing
 /// here derives from it yet, but the recovery phrase wraps it.
 pub(crate) async fn master_key(ctx: &EngineContext) -> Result<MasterKey, EngineError> {
-    match ctx.secrets.get_secret(MASTER_KEY_SECRET).await {
-        Ok(text) => Ok(MasterKey::from_bytes(decode_32(&text, MASTER_KEY_SECRET)?)),
+    load_or_create_key(ctx, MASTER_KEY_SECRET).await
+}
+
+/// Read `secret`, or mint and store a new key when the store has none.
+async fn load_or_create_key(ctx: &EngineContext, secret: &str) -> Result<MasterKey, EngineError> {
+    match ctx.secrets.get_secret(secret).await {
+        Ok(text) => Ok(MasterKey::from_bytes(decode_32(&text, secret)?)),
         Err(StorageError::SecretNotFound(_)) => {
             let key = MasterKey::generate();
             let text = BASE64.encode(key.expose_secret());
             ctx.secrets
-                .set_secret(MASTER_KEY_SECRET, &text)
+                .set_secret(secret, &text)
                 .await
                 .map_err(map_secret)?;
             Ok(key)
@@ -2356,8 +2370,51 @@ pub(crate) async fn master_key(ctx: &EngineContext) -> Result<MasterKey, EngineE
     }
 }
 
+/// Read `secret` without ever creating it.
+async fn load_key(ctx: &EngineContext, secret: &str) -> Result<Option<MasterKey>, EngineError> {
+    match ctx.secrets.get_secret(secret).await {
+        Ok(text) => Ok(Some(MasterKey::from_bytes(decode_32(&text, secret)?))),
+        Err(StorageError::SecretNotFound(_)) => Ok(None),
+        Err(err) => Err(map_secret(err)),
+    }
+}
+
 fn map_secret(err: StorageError) -> EngineError {
     EngineError::internal_error(format!("secret store: {err}"))
+}
+
+/// Secret under which the archive key is kept (ADR 0024). Its own root, not derived from the
+/// master: chunks are sealed and named from it at epoch 0, so a master rotation never renames or
+/// re-seals an archive entry.
+pub(crate) const ARCHIVE_KEY_SECRET: &str = "alloy.archive.key.v1";
+
+/// The archive key, created on first archive use. Mirrors [`master_key`] exactly: the same store,
+/// the same API, the same wrapping tier.
+pub(crate) async fn archive_key(ctx: &EngineContext) -> Result<MasterKey, EngineError> {
+    load_or_create_key(ctx, ARCHIVE_KEY_SECRET).await
+}
+
+/// The keychain copy of the archive key, when this device holds one.
+pub(crate) async fn read_archive_key(
+    ctx: &EngineContext,
+) -> Result<Option<MasterKey>, EngineError> {
+    load_key(ctx, ARCHIVE_KEY_SECRET).await
+}
+
+/// Whether this device holds the archive key. A device without it reads the archive only through
+/// the folder's `key.blob`, under whatever master wrapped it.
+pub(crate) async fn has_archive_key(ctx: &EngineContext) -> Result<bool, EngineError> {
+    match ctx.secrets.get_secret(ARCHIVE_KEY_SECRET).await {
+        Ok(_) => Ok(true),
+        Err(StorageError::SecretNotFound(_)) => Ok(false),
+        Err(err) => Err(map_secret(err)),
+    }
+}
+
+/// The master key, when this device holds one. Unlike [`master_key`] it never creates one, so a
+/// read of the archive on a device that never synced cannot mint a key that wraps nothing.
+pub(crate) async fn read_master_key(ctx: &EngineContext) -> Result<Option<MasterKey>, EngineError> {
+    load_key(ctx, MASTER_KEY_SECRET).await
 }
 
 /// Whether this device already holds the account's master key. Recovery only targets a device

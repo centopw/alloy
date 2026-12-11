@@ -29,9 +29,9 @@
 
 /* shadcn-svelte's variable contract, aliased onto alloy-theme tokens. */
 :root {
-  /* ADR 0001: panels are flat (0), components 4px, inputs/composer 6px. shadcn's base radius is the
-     component radius; anything needing 0 or 6px sets it explicitly at the call site. */
-  --radius: var(--alloy-radii-sm);
+  /* ADR 0023: brand radii are 6px small, 10px control, 16px card; shadcn's base radius is the
+     control radius. */
+  --radius: var(--alloy-radii-md);
 
   --background: var(--alloy-color-surface-canvas);
   --foreground: var(--alloy-color-text-primary);
@@ -50,7 +50,7 @@
   --accent: var(--alloy-color-surface-hover);
   --accent-foreground: var(--alloy-color-text-primary);
   --destructive: var(--alloy-danger-fill);
-  --destructive-foreground: var(--alloy-color-text-on-accent);
+  --destructive-foreground: var(--alloy-danger-text);
 
   --border: var(--alloy-color-border-subtle);
   --input: var(--alloy-color-border-subtle);

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EngineEvent, TimelineItemDto, VectorDiffDto } from '$lib/generated';
 import {
   UPLOAD_LINGER_MS,
+  UPLOAD_STALL_MS,
   hasKnownSize,
   isUploadComplete,
   reduceUploadClear,
@@ -10,6 +12,59 @@ import {
   uploadsStore,
   type UploadProgressMap,
 } from './uploads.svelte';
+
+const ipc = vi.hoisted(() => ({ handlers: [] as ((e: EngineEvent) => void)[] }));
+vi.mock('../ipc/index.js', () => ({
+  client: {
+    subscribe: (fn: (e: EngineEvent) => void) => {
+      ipc.handlers.push(fn);
+      return () => {
+        ipc.handlers = ipc.handlers.filter((h) => h !== fn);
+      };
+    },
+  },
+}));
+
+/** Deliver an event the way the engine transport would. */
+function emit(event: EngineEvent) {
+  for (const handler of [...ipc.handlers]) handler(event);
+}
+
+function row(txnId: string, status: 'Queued' | 'Sending' | 'Sent' | 'Failed'): TimelineItemDto {
+  const send_state =
+    status === 'Sent'
+      ? { status, data: { event_id: null } }
+      : status === 'Failed'
+        ? { status, data: { error: 'nope', can_retry: true } }
+        : { status, data: { transaction_id: txnId } };
+  return {
+    internal_id: `local_${txnId}`,
+    event_id: null,
+    sender: '@me:x',
+    sender_display_name: null,
+    sender_avatar: null,
+    timestamp_millis: 1,
+    content: { kind: 'Media', data: {} },
+    send_state,
+    is_own: true,
+    reply_to: null,
+    read_by: [],
+    edited: false,
+    reactions: [],
+    transaction_id: txnId,
+    pinned: false,
+  } as unknown as TimelineItemDto;
+}
+
+const diff = (d: VectorDiffDto<TimelineItemDto>): EngineEvent => ({
+  type: 'TimelineDiff',
+  payload: { subscription_id: 's', room_id: '!room:x', diff: d },
+});
+const appended = (...values: TimelineItemDto[]): EngineEvent =>
+  diff({ type: 'Append', content: { values } });
+const reset = (...values: TimelineItemDto[]): EngineEvent =>
+  diff({ type: 'Reset', content: { values } });
+
 
 const payload = (txn_id: string, sent_bytes: number, total_bytes: number) => ({
   room_id: '!room:example.org',
@@ -171,5 +226,101 @@ describe('uploadsStore.apply', () => {
     uploadsStore.clear('txn_store_4');
     expect(uploadsStore.progressFor('txn_store_4')).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('uploadsStore strip lifetime', () => {
+  const txn = 'txn_1';
+  const shown = () => uploadsStore.inRoom('!room:x').map((u) => u.txnId);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    uploadsStore.stop();
+    ipc.handlers.length = 0;
+    uploadsStore.begin({ txnId: txn, roomId: '!room:x', name: 'plan.pdf' });
+  });
+
+  afterEach(() => {
+    uploadsStore.stop();
+    vi.useRealTimers();
+  });
+
+  it('stays up after the queue IPC returns and only progress fills the bar', () => {
+    // The IPC call returning is not an event the store sees; nothing but a timeline row or
+    // UploadProgress may end the strip.
+    expect(shown()).toEqual([txn]);
+    expect(hasKnownSize(uploadsStore.progressFor(txn))).toBe(false);
+
+    emit({ type: 'UploadProgress', payload: payload(txn, 40, 100) });
+    expect(shown()).toEqual([txn]);
+    expect(uploadPercent(uploadsStore.progressFor(txn))).toBe(40);
+
+    vi.advanceTimersByTime(UPLOAD_LINGER_MS * 2);
+    expect(shown()).toEqual([txn]);
+    expect(uploadsStore.progressFor(txn)?.fraction).toBe(0.4);
+  });
+
+  it('keeps a 100% record while the message is still queued', () => {
+    emit({ type: 'UploadProgress', payload: payload(txn, 100, 100) });
+    vi.advanceTimersByTime(UPLOAD_LINGER_MS);
+    expect(shown()).toEqual([txn]);
+    expect(uploadPercent(uploadsStore.progressFor(txn))).toBe(100);
+  });
+
+  it('ends on a Sent row through any diff that carries it', () => {
+    emit(appended(row(txn, 'Queued')));
+    expect(shown()).toEqual([txn]);
+    emit(appended(row(txn, 'Sent')));
+    expect(shown()).toEqual([]);
+    expect(uploadsStore.progressFor(txn)).toBeNull();
+  });
+
+  it('ends on a Failed row', () => {
+    emit(appended(row(txn, 'Queued')));
+    emit(appended(row(txn, 'Failed')));
+    expect(shown()).toEqual([]);
+  });
+
+  it('ignores rows of another room and rows that carry another txn_id', () => {
+    emit({
+      type: 'TimelineDiff',
+      payload: {
+        subscription_id: 's',
+        room_id: '!other:x',
+        diff: { type: 'Append', content: { values: [row(txn, 'Sent')] } },
+      },
+    });
+    emit(appended(row('txn_other', 'Sent')));
+    expect(shown()).toEqual([txn]);
+  });
+
+  it('ends on a Reset that dropped a row it had seen, but not on one before it appeared', () => {
+    emit(reset(row('txn_other', 'Sending')));
+    expect(shown()).toEqual([txn]);
+
+    emit(appended(row(txn, 'Sending')));
+    emit(reset());
+    expect(shown()).toEqual([]);
+  });
+
+  it('does not end on an index-only diff that omits the row', () => {
+    emit(appended(row(txn, 'Queued')));
+    emit(diff({ type: 'PopFront' }));
+    expect(shown()).toEqual([txn]);
+  });
+
+  it('ends when the timeline gives up, so the strip cannot hang', () => {
+    emit(appended(row(txn, 'Sending')));
+    vi.advanceTimersByTime(UPLOAD_STALL_MS - 1);
+    expect(shown()).toEqual([txn]);
+    vi.advanceTimersByTime(1);
+    expect(shown()).toEqual([]);
+  });
+
+  it('ends on end(), the cancel path', () => {
+    uploadsStore.end(txn);
+    expect(shown()).toEqual([]);
+    emit(appended(row(txn, 'Sent')));
+    expect(shown()).toEqual([]);
   });
 });

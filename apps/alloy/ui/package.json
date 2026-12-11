@@ -17,6 +17,8 @@
   },
   "dependencies": {
     "@fluent/bundle": "^0.19.1",
+    "@fontsource-variable/inter": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@internationalized/date": "^3.12.4",
     "@lucide/svelte": "^1.58.0",
     "@tauri-apps/api": "^2.2.0",

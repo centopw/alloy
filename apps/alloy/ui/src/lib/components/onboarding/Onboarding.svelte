@@ -343,8 +343,7 @@
     grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
     border-radius: var(--alloy-glass-radius-shell);
     border: 1px solid var(--alloy-glass-rim);
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    backdrop-filter: var(--alloy-glass-filter-strong);
+    background: var(--alloy-glass-fill-strong);
     box-shadow: var(--alloy-glass-shadow);
     overflow: hidden;
     outline: none;
@@ -372,7 +371,7 @@
     width: 32px;
     height: 32px;
     border-radius: var(--alloy-radii-lg);
-    background: linear-gradient(145deg, var(--alloy-color-accent-secondary), var(--alloy-color-accent-primary));
+    background: var(--alloy-color-accent-fill);
     color: var(--alloy-color-text-on-accent);
     font-size: var(--alloy-font-size-title);
     font-weight: var(--alloy-typography-weight-bold);

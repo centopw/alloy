@@ -11,13 +11,17 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
+	"math/rand"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"time"
 
+	"github.com/rs/zerolog"
 	"go.mau.fi/mautrix-meta/pkg/messagix"
+	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/whatsmeow"
@@ -25,6 +29,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
 	"go.mau.fi/whatsmeow/proto/waMediaTransport"
 	"go.mau.fi/whatsmeow/proto/waMsgApplication"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	waTypes "go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -74,18 +79,31 @@ func decodeE2EEMediaRef(ref string) (*e2eeMediaRef, error) {
 	return &decoded, nil
 }
 
-// e2eeClient returns the connected WhatsApp client or NotSupported when E2EE never came up.
+// e2eeClientWait bounds how long a data call waits for the E2EE socket before failing.
+const e2eeClientWait = 10 * time.Second
+
+// e2eeClient returns the connected WhatsApp client. A socket that is still starting or
+// reconnecting is a retryable network error, not NotSupported: NotSupported is fatal for the
+// host's outbox row, so a startup outage would otherwise fail encrypted sends for good.
 func (m *Messenger) e2eeClient() (*whatsmeow.Client, *WireError) {
-	deadline := time.Now().Add(10 * time.Second)
+	wait := m.e2eeClientWait
+	if wait <= 0 {
+		wait = e2eeClientWait
+	}
+	deadline := time.Now().Add(wait)
 	for {
 		m.e2eeMu.Lock()
 		client := m.e2ee
+		pending := m.e2eePending
 		m.e2eeMu.Unlock()
-		if client != nil {
+		if client != nil && client.IsConnected() {
 			return client, nil
 		}
-		if time.Now().After(deadline) {
+		if !pending && client == nil {
 			return nil, errNotSupported("e2ee")
+		}
+		if time.Now().After(deadline) {
+			return nil, errNetwork("the e2ee client is not connected yet")
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -168,7 +186,7 @@ func (m *Messenger) startE2EE(ctx context.Context) error {
 		_ = container.Close()
 		return fmt.Errorf("prepare e2ee client: %w", err)
 	}
-	e2ee.AddEventHandlerWithSuccessStatus(m.handleE2EEEvent)
+	configureE2EEClient(e2ee, m.handleE2EEEvent)
 	// Retry receipts for outgoing messages are answered by whatsmeow itself: it looks the original
 	// plaintext up, re-encrypts it for the device that failed to decrypt and re-sends the frame
 	// (retry.go handleRetryReceipt). The in-memory ring buffer only covers the current process, so
@@ -180,14 +198,36 @@ func (m *Messenger) startE2EE(ctx context.Context) error {
 
 	m.e2eeMu.Lock()
 	m.e2ee = e2ee
+	m.e2eeLoggedOut = false
+	m.e2eePending = false
 	m.deviceStore = container
 	m.device = device
 	m.e2eeMu.Unlock()
 
 	if err := e2ee.Connect(); err != nil {
+		// Drop the half-built client so the supervisor's next attempt builds a fresh one; leaving
+		// it in place would make startE2EE report success on its own leftovers.
+		m.e2eeMu.Lock()
+		if m.e2ee == e2ee {
+			m.e2ee = nil
+			m.deviceStore = nil
+			m.device = nil
+		}
+		m.e2eeMu.Unlock()
+		e2ee.Disconnect()
+		_ = container.Close()
 		return fmt.Errorf("connect e2ee socket: %w", err)
 	}
 	return nil
+}
+
+// configureE2EEClient wires a prepared client to this connector. scheduleE2EEReconnect is the
+// only reconnect owner: whatsmeow's own auto-reconnect would race it with a second Connect() and
+// two Signal loops over one device identity.
+func configureE2EEClient(client *whatsmeow.Client, handler func(any) bool) {
+	client.EnableAutoReconnect = false
+	client.InitialAutoReconnect = false
+	client.AddEventHandlerWithSuccessStatus(handler)
 }
 
 func (m *Messenger) handleE2EEEvent(raw any) bool {
@@ -217,7 +257,13 @@ func (m *Messenger) handleE2EEEvent(raw any) bool {
 		m.scheduleE2EEReconnect("socket closed")
 	case *events.LoggedOut:
 		m.log.Warn().Msg("E2EE session logged out; encrypted chats need a fresh login")
+		m.e2eeMu.Lock()
+		m.e2eeLoggedOut = true
+		m.e2eeMu.Unlock()
 		m.cancelE2EERetry()
+		// Without this the host never learns that the encrypted side needs re-authentication:
+		// every later E2EE send would just retry against a dead identity.
+		m.emit(NewConnectionEvent(stateNeedsRelogin()))
 	case *events.ConnectFailure:
 		m.scheduleE2EEReconnect(evt.Reason.String())
 	default:
@@ -243,6 +289,80 @@ func e2eeBackoff(attempt int) time.Duration {
 	return wait
 }
 
+// e2eeJitterFraction is the share of a backoff wait added as random jitter, so several accounts
+// that went down together do not reconnect in lockstep.
+const e2eeJitterFraction = 1.0 / 4
+
+// jitteredBackoff spreads base by up to e2eeJitterFraction; rnd is a fraction in [0,1).
+func jitteredBackoff(base time.Duration, rnd float64) time.Duration {
+	if base <= 0 {
+		return base
+	}
+	return base + time.Duration(float64(base)*e2eeJitterFraction*rnd)
+}
+
+// e2eeJitteredBackoff is the capped exponential E2EE schedule plus jitter.
+func e2eeJitteredBackoff(attempt int) time.Duration {
+	return jitteredBackoff(e2eeBackoff(attempt), rand.Float64())
+}
+
+// e2eeSupervisor keeps bringing the E2EE client up until runCtx ends. A start that fails (for
+// example a network outage at launch) must not cost encrypted chats for the rest of the session.
+func (m *Messenger) e2eeSupervisor(ctx context.Context) {
+	m.e2eeMu.Lock()
+	m.e2eePending = true
+	m.e2eeMu.Unlock()
+	start := func(ctx context.Context) error {
+		err := m.startE2EE(ctx)
+		if err == nil || !isPermanentE2EEStartError(err) {
+			return err
+		}
+		// A rejected device identity never starts however often it is retried: report the relogin
+		// and stop the loop instead of backing off forever.
+		m.e2eeMu.Lock()
+		m.e2eePending = false
+		m.e2eeLoggedOut = true
+		m.e2eeMu.Unlock()
+		m.markNeedsRelogin()
+		return nil
+	}
+	retryE2EE(ctx, m.log, start, sleepCtx)
+}
+
+// isPermanentE2EEStartError says whether a failed start can never succeed without a new login.
+func isPermanentE2EEStartError(err error) bool {
+	return dgw.IsUnauthorized(err) || errors.Is(err, store.ErrDeviceDeleted)
+}
+
+// retryE2EE runs start until it succeeds or ctx ends, waiting a jittered capped backoff between
+// failed attempts, and returns the number of attempts it made.
+func retryE2EE(ctx context.Context, log zerolog.Logger, start func(context.Context) error, sleep func(context.Context, time.Duration) bool) int {
+	for attempt := 1; ; attempt++ {
+		err := start(ctx)
+		if err == nil || ctx.Err() != nil {
+			return attempt
+		}
+		wait := e2eeJitteredBackoff(attempt)
+		log.Warn().Err(err).Int("attempt", attempt).Dur("retry_in", wait).
+			Msg("E2EE client unavailable; encrypted chats will retry")
+		if !sleep(ctx, wait) {
+			return attempt
+		}
+	}
+}
+
+// sleepCtx waits for d or until ctx ends; it reports whether the wait completed.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 // scheduleE2EEReconnect arms the next E2EE reconnect, replacing any pending one, so one outage
 // keeps exactly one timer and a socket that keeps failing backs off instead of spinning. It warns
 // once per outage and drops to debug for the repeats.
@@ -252,7 +372,7 @@ func (m *Messenger) scheduleE2EEReconnect(reason string) {
 		return
 	}
 	m.e2eeMu.Lock()
-	if m.e2ee == nil {
+	if m.e2ee == nil || m.e2eeLoggedOut {
 		// Logged out or torn down: only a fresh login can bring the E2EE client back.
 		m.e2eeMu.Unlock()
 		return
@@ -262,7 +382,7 @@ func (m *Messenger) scheduleE2EEReconnect(reason string) {
 	if m.e2eeRetry != nil {
 		m.e2eeRetry.Stop()
 	}
-	wait := e2eeBackoff(attempt)
+	wait := e2eeJitteredBackoff(attempt)
 	var timer *time.Timer
 	timer = time.AfterFunc(wait, func() {
 		m.e2eeMu.Lock()
@@ -834,18 +954,21 @@ func (m *Messenger) sendE2EE(ctx context.Context, cli *messagix.Client, msg Outg
 
 func (m *Messenger) buildE2EEMediaContent(ctx context.Context, client *whatsmeow.Client, jid waTypes.JID, msg OutgoingMessage) (*waConsumerApplication.ConsumerApplication_Content, *WireError) {
 	att := msg.Attachment
-	info, err := os.Stat(att.Path)
+	if _, werr := attachmentInfo(att.Path); werr != nil {
+		return nil, werr
+	}
+	file, err := os.Open(att.Path)
 	if err != nil {
 		return nil, errInvalidInput(fmt.Sprintf("attachment %q: %v", att.Path, err))
 	}
-	if !info.Mode().IsRegular() {
-		return nil, errInvalidInput(fmt.Sprintf("attachment %q is not a regular file", att.Path))
-	}
-	if info.Size() > maxUploadBytes {
-		return nil, errInvalidInput(fmt.Sprintf("attachment is %d bytes; the network accepts at most %d", info.Size(), maxUploadBytes))
-	}
-	data, err := os.ReadFile(att.Path)
+	defer file.Close()
+	// Only a bounded prefix is buffered: enough for MIME sniffing and image dimensions, never the
+	// whole file. The upload itself streams from the file handle.
+	prefix, err := io.ReadAll(io.LimitReader(file, e2eeSniffBytes))
 	if err != nil {
+		return nil, errInvalidInput(fmt.Sprintf("attachment %q: %v", att.Path, err))
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, errInvalidInput(fmt.Sprintf("attachment %q: %v", att.Path, err))
 	}
 	mime := ""
@@ -853,7 +976,7 @@ func (m *Messenger) buildE2EEMediaContent(ctx context.Context, client *whatsmeow
 		mime = *att.Mime
 	}
 	if mime == "" {
-		mime = detectMime(data)
+		mime = detectMime(prefix)
 	}
 	name := filepath.Base(att.Path)
 	if att.FileName != nil && *att.FileName != "" {
@@ -871,11 +994,13 @@ func (m *Messenger) buildE2EEMediaContent(ctx context.Context, client *whatsmeow
 	case len(mime) >= 6 && mime[:6] == "audio/":
 		mediaType, kind = whatsmeow.MediaAudio, "audio"
 	}
-	uploaded, err := client.Upload(ctx, data, mediaType)
+	// UploadReader streams through whatsmeow's own temp file; passing the attachment as that temp
+	// file would overwrite the user's original with ciphertext.
+	uploaded, err := client.UploadReader(ctx, file, nil, mediaType)
 	if err != nil {
 		return nil, mapE2EEError(err)
 	}
-	width, height := mediaDimensions(data, kind)
+	width, height := mediaDimensions(prefix, kind)
 	transport := &waMediaTransport.WAMediaTransport{
 		Integral: &waMediaTransport.WAMediaTransport_Integral{
 			FileSHA256:        uploaded.FileSHA256,
@@ -885,7 +1010,7 @@ func (m *Messenger) buildE2EEMediaContent(ctx context.Context, client *whatsmeow
 			MediaKeyTimestamp: new(time.Now().Unix()),
 		},
 		Ancillary: &waMediaTransport.WAMediaTransport_Ancillary{
-			FileLength: new(uint64(len(data))),
+			FileLength: new(uploaded.FileLength),
 			Mimetype:   &mime,
 			Thumbnail: &waMediaTransport.WAMediaTransport_Ancillary_Thumbnail{
 				ThumbnailWidth:  new(width),
@@ -936,6 +1061,10 @@ func (m *Messenger) buildE2EEMediaContent(ctx context.Context, client *whatsmeow
 	_ = jid
 	return content, nil
 }
+
+// e2eeSniffBytes bounds how much of an E2EE attachment is buffered for MIME sniffing and image
+// dimension reads; the upload streams the rest from disk.
+const e2eeSniffBytes = 512 * 1024
 
 func detectMime(data []byte) string {
 	trimmed := data
@@ -1127,12 +1256,16 @@ func mapE2EEError(err error) *WireError {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, whatsmeow.ErrClientIsNil) {
+	switch {
+	case errors.Is(err, whatsmeow.ErrClientIsNil):
 		return errNotSupported("e2ee")
+	case errors.Is(err, store.ErrDeviceDeleted), errors.Is(err, whatsmeow.ErrNotLoggedIn):
+		// The device identity is gone; only a fresh login fixes it, so retrying is pointless.
+		return errUnauthorized()
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return errNetwork(err.Error())
-	}
+	// Everything else is a transport or session-level fault the socket reconnect can clear:
+	// io.EOF, net.ErrClosed, a noise-handshake failure. NotSupported here would permanently fail
+	// the host's outbox row for a momentary outage.
 	return errNetwork(err.Error())
 }
 

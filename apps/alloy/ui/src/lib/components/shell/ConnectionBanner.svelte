@@ -3,13 +3,17 @@
   import { connectivity } from '$lib/stores/connectivity.svelte';
   import { client } from '$lib/ipc';
   import { networkName, roomsStore } from '$lib/stores/rooms.svelte';
+  import { session } from '$lib/stores/session.svelte';
 
   import { t } from '$lib/i18n';
 
   /** Accounts whose connector is not live, with the copy that explains why. */
   const trouble = $derived(
     connectivity.disconnectedAccounts.map((accountId) => {
-      const account = roomsStore.accounts.find((a) => a.id === accountId) ?? null;
+      const account =
+        session.accounts.find((a) => a.id === accountId) ??
+        roomsStore.accounts.find((a) => a.id === accountId) ??
+        null;
       const name = account?.display_name?.trim() || (account ? networkName(account.network) : null);
       const who = name ?? t('chat-network-account');
       const status = connectivity.statusOf(accountId);
@@ -38,14 +42,14 @@
 
   /** Accounts whose connector is being restarted right now, so the button can say so. */
   let restarting = $state<Record<string, boolean>>({});
+  let retryingAll = $state(false);
   let restartError = $state<string | null>(null);
 
   /**
    * Restarts one account's connector.
    *
-   * "Retry now" only probes whether the engine answers, which it always does when the engine is
-   * local — it cannot revive a connector that gave up on its own. This asks the engine to start
-   * that account's connector again, which is the only thing that brings it back.
+   * Asking the engine to start that account's connector again revives a transport that gave up on
+   * its own or is sleeping in a long backoff.
    */
   async function reconnect(accountId: string) {
     restarting = { ...restarting, [accountId]: true };
@@ -56,6 +60,35 @@
       restartError = err instanceof Error ? err.message : String(err);
     } finally {
       restarting = { ...restarting, [accountId]: false };
+    }
+  }
+
+  /** Retries every offline account and refreshes reachability. */
+  async function retryNow() {
+    restartError = null;
+    if (connectivity.hasReconnectHandler) {
+      await connectivity.retryNow();
+      return;
+    }
+    const targets = connectivity.offlineAccounts;
+    if (targets.length === 0) {
+      await connectivity.retryNow();
+      return;
+    }
+    retryingAll = true;
+    try {
+      const results = await Promise.allSettled(
+        targets.map((accountId) =>
+          client.invoke({ action: 'ReconnectAccount', params: { account_id: accountId } })
+        )
+      );
+      const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (failed) {
+        restartError = failed.reason instanceof Error ? failed.reason.message : String(failed.reason);
+      }
+      await connectivity.retryNow();
+    } finally {
+      retryingAll = false;
     }
   }
 
@@ -98,10 +131,10 @@
     <Button
       variant="ghost"
       size="sm"
-      disabled={connectivity.probing}
-      onclick={() => void connectivity.retryNow()}
+      disabled={connectivity.probing || retryingAll}
+      onclick={() => void retryNow()}
     >
-      {connectivity.probing ? t('connection-banner-trying') : t('connection-banner-retry-now')}
+      {connectivity.probing || retryingAll ? t('connection-banner-trying') : t('connection-banner-retry-now')}
     </Button>
   </div>
 {/if}
@@ -115,11 +148,8 @@
     flex-shrink: 0;
     /* The shell drops its own top inset while this bar is shown, so the bar keeps clear of the status bar. */
     padding: calc(var(--alloy-safe-area-top) + var(--alloy-spacing-scale-1)) var(--alloy-spacing-scale-3) var(--alloy-spacing-scale-1);
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter);
-    backdrop-filter: var(--alloy-glass-filter);
+    background: var(--alloy-glass-fill-strong);
     border-bottom: 1px solid var(--alloy-glass-rim);
-    box-shadow: var(--alloy-glass-highlight);
     color: var(--alloy-color-text-secondary);
     font-size: var(--alloy-typography-size-sm, 12px);
     text-align: center;

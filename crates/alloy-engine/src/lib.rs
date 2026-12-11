@@ -15,6 +15,8 @@
 
 pub mod accounts;
 pub mod actor;
+pub mod archive;
+pub mod cache;
 pub mod context;
 pub mod convert;
 pub mod error;
@@ -22,12 +24,14 @@ pub mod factory;
 pub mod files;
 pub mod handlers;
 pub mod login;
+pub mod maintenance;
 pub mod outbox;
 pub mod projection;
 pub mod registry;
 pub mod router;
 pub mod sink;
 pub mod support;
+pub mod sweep;
 pub mod sync;
 
 pub use context::EngineContext;

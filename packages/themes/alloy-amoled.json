@@ -11,22 +11,23 @@
     "color": {
       "surface": {
         "canvas": "#000000",
-        "subtle": "#0a0c10",
-        "panel": "#0a0c10",
-        "elevated": "#121621",
-        "hover": "#161a24",
-        "active": "#1c2130"
+        "subtle": "#0e0f11",
+        "panel": "#0a0b0c",
+        "elevated": "#16171a",
+        "hover": "#1c1e21",
+        "active": "#24262a"
       },
       "background": "#000000",
       "bubble": {
         "other": {
-          "background": "#121621",
-          "text": "#f4f4f5"
+          "background": "#16171a",
+          "text": "#f5f5f2"
         }
       },
       "border": {
-        "subtle": "#161a24",
-        "prominent": "#272c3a"
+        "subtle": "#1f2124",
+        "prominent": "#2e3034",
+        "hairline": "#1f2124"
       }
     }
   }

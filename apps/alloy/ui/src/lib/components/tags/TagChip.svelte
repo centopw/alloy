@@ -41,8 +41,8 @@
     background: var(--alloy-color-surface-hover);
   }
   .chip.pressed {
-    border-color: var(--alloy-color-accent-primary);
-    background: var(--alloy-color-accent-primary);
+    border-color: var(--alloy-color-accent-fill);
+    background: var(--alloy-color-accent-fill);
     color: var(--alloy-color-text-on-accent);
   }
   .chip:focus-visible {

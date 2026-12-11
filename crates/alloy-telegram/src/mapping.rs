@@ -448,6 +448,38 @@ fn largest_photo_size(
     }
 }
 
+/// The smallest downloadable rendition of a photo, as `(type, bytes)`, when one is strictly
+/// smaller than the full-size rendition.
+///
+/// Telegram embeds the smallest sizes as `PhotoStrippedSize`/`PhotoCachedSize` bytes inside the
+/// message: those are previews, not fetchable, so only listed renditions count. A photo whose
+/// list holds a single downloadable size has no smaller rendition and no thumbnail.
+fn thumbnail_photo_size(
+    sizes: &[tl::enums::PhotoSize],
+    full_bytes: Option<usize>,
+) -> Option<(String, usize)> {
+    let mut best: Option<(String, i64)> = None;
+    for size in sizes {
+        let candidate = match size {
+            tl::enums::PhotoSize::Size(size) => Some((size.r#type.clone(), i64::from(size.size))),
+            tl::enums::PhotoSize::Progressive(size) => size
+                .sizes
+                .last()
+                .map(|bytes| (size.r#type.clone(), i64::from(*bytes))),
+            _ => None,
+        };
+        if let Some(candidate) = candidate
+            && candidate.1 > 0
+            && best.as_ref().is_none_or(|current| candidate.1 < current.1)
+        {
+            best = Some(candidate);
+        }
+    }
+    let (thumb, bytes) = best?;
+    let bytes = usize::try_from(bytes).ok()?;
+    (full_bytes.is_none_or(|full| bytes < full)).then_some((thumb, bytes))
+}
+
 fn photo_ref(media: &tl::types::MessageMediaPhoto, chat_id: &str, msg_id: i32) -> Option<MediaRef> {
     let tl::enums::Photo::Photo(photo) = media.photo.as_ref()? else {
         return None;
@@ -464,6 +496,31 @@ fn photo_ref(media: &tl::types::MessageMediaPhoto, chat_id: &str, msg_id: i32) -
         thumb,
         size: size.map(|bytes| bytes as u64),
     };
+    // A second pointer to the same photo at a small rendition size. `pointer_location` passes its
+    // `thumb` as `thumb_size`, so `fetch_media` downloads the preview without any other change.
+    let thumbnail = thumbnail_photo_size(&photo.sizes, size).map(|(thumb, bytes)| {
+        let pointer = MediaPointer {
+            kind: PointerKind::Photo,
+            chat: media_peer_chat(chat_id).to_string(),
+            msg: msg_id,
+            id: photo.id,
+            access_hash: photo.access_hash,
+            file_reference: BASE64.encode(&photo.file_reference),
+            dc_id: Some(photo.dc_id),
+            thumb,
+            size: Some(bytes as u64),
+        };
+        Box::new(MediaRef {
+            remote_ref: encode_pointer(&pointer),
+            mime: "image/jpeg".to_string(),
+            size_bytes: Some(bytes as u64),
+            width: None,
+            height: None,
+            duration_ms: None,
+            file_name: Some(format!("photo-{}-thumb.jpg", photo.id)),
+            thumbnail: None,
+        })
+    });
     Some(MediaRef {
         remote_ref: encode_pointer(&pointer),
         mime: "image/jpeg".to_string(),
@@ -472,6 +529,7 @@ fn photo_ref(media: &tl::types::MessageMediaPhoto, chat_id: &str, msg_id: i32) -
         height,
         duration_ms: None,
         file_name: Some(format!("photo-{}.jpg", photo.id)),
+        thumbnail,
     })
 }
 
@@ -559,6 +617,7 @@ fn document_ref(
         width,
         height,
         duration_ms,
+        thumbnail: None,
     };
     Some((kind, reference))
 }
@@ -931,6 +990,7 @@ fn avatar_ref(chat: &str, photo_id: i64) -> MediaRef {
         height: None,
         duration_ms: None,
         file_name: Some(format!("avatar-{photo_id}.jpg")),
+        thumbnail: None,
     }
 }
 
@@ -1132,14 +1192,36 @@ pub(crate) fn is_photo_mime(mime: &str) -> bool {
     mime.starts_with("image/") && mime != "image/gif"
 }
 
+/// How Telegram presents the audio an uploaded document carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AudioTag {
+    /// An ordinary audio track: the music player with its length.
+    Track(Duration),
+    /// A voice note: the round bubble with a play button.
+    Voice(Duration),
+}
+
+impl AudioTag {
+    /// The length both kinds attach; Telegram renders neither without it.
+    pub(crate) fn duration(self) -> Duration {
+        match self {
+            Self::Track(duration) | Self::Voice(duration) => duration,
+        }
+    }
+
+    pub(crate) fn is_voice(self) -> bool {
+        matches!(self, Self::Voice(_))
+    }
+}
+
 /// The media of an uploaded file for a raw `messages.sendMedia`, mirroring what grammers' photo
 /// and document builders send: a photo for photo mimes, otherwise a document with its file name,
-/// plus an audio attribute carrying the length of an Ogg file.
+/// plus the audio attribute that tells Telegram whether the clip is a track or a voice note.
 pub(crate) fn input_media(
     file: tl::enums::InputFile,
     name: &str,
     mime: &str,
-    audio_duration: Option<Duration>,
+    audio: Option<AudioTag>,
 ) -> tl::enums::InputMedia {
     if is_photo_mime(mime) {
         return tl::types::InputMediaUploadedPhoto {
@@ -1158,12 +1240,13 @@ pub(crate) fn input_media(
         }
         .into(),
     ];
-    if let Some(duration) = audio_duration {
-        // Telegram only renders an audio track when the document carries its length.
+    if let Some(audio) = audio {
+        // Telegram only renders an audio track or a voice note when the document carries its
+        // length, and only the voice flag puts it in a voice bubble.
         attributes.push(
             tl::types::DocumentAttributeAudio {
-                voice: false,
-                duration: i32::try_from(duration.as_secs()).unwrap_or(i32::MAX),
+                voice: audio.is_voice(),
+                duration: i32::try_from(audio.duration().as_secs()).unwrap_or(i32::MAX),
                 title: None,
                 performer: None,
                 waveform: None,
@@ -1355,6 +1438,12 @@ mod tests {
                 tl::enums::PhotoSize::PhotoStrippedSize(tl::types::PhotoStrippedSize {
                     r#type: "i".to_string(),
                     bytes: vec![0; 8],
+                }),
+                tl::enums::PhotoSize::Size(tl::types::PhotoSize {
+                    r#type: "m".to_string(),
+                    w: 320,
+                    h: 180,
+                    size: 20_000,
                 }),
                 tl::enums::PhotoSize::Size(tl::types::PhotoSize {
                     r#type: "y".to_string(),
@@ -1675,6 +1764,54 @@ mod tests {
     }
 
     #[test]
+    fn photo_messages_carry_a_small_preview_pointer() {
+        let raw = with_media(8, photo_media(555));
+        let message = message_from_raw(&raw, "u7", None, None).expect("mapped");
+        let media = message.media.expect("photo has media");
+
+        let thumbnail = media.thumbnail.expect("a photo carries a thumbnail");
+        assert_eq!(thumbnail.mime, "image/jpeg");
+        assert_eq!(thumbnail.size_bytes, Some(20_000));
+        assert_eq!(thumbnail.file_name.as_deref(), Some("photo-555-thumb.jpg"));
+        assert!(thumbnail.size_bytes < media.size_bytes);
+
+        let pointer = decode_pointer(&thumbnail.remote_ref).expect("pointer decodes");
+        assert_eq!(pointer.kind, PointerKind::Photo);
+        assert_eq!(pointer.thumb, "m");
+        assert_eq!(pointer.size, Some(20_000));
+        assert_eq!(pointer.chat, "u7");
+        assert_eq!(pointer.msg, 8);
+        assert_eq!(pointer.id, 555);
+        assert_eq!(pointer.access_hash, 9_001);
+        assert_eq!(pointer.dc_id, Some(2));
+
+        // The same pointer reaches Telegram as a request for the small rendition only.
+        let peer = peer_ref("u7", 1).expect("user peer resolves");
+        let location = pointer_location(&pointer, peer).expect("location");
+        match location.location {
+            tl::enums::InputFileLocation::InputPhotoFileLocation(found) => {
+                assert_eq!(found.thumb_size, "m");
+                assert_eq!(found.id, 555);
+            }
+            other => panic!("expected a photo location, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_photos_carry_a_thumbnail_pointer() {
+        let document = document(vec![], "video/mp4");
+        let raw = with_media(10, document_media(document, false, true));
+        let message = message_from_raw(&raw, "u7", None, None).expect("mapped");
+        let media = message.media.expect("video has media");
+
+        assert_eq!(message.kind, MessageKind::Video);
+        assert_eq!(media.thumbnail, None);
+
+        // Avatars are already small; no preview pointer is built for them.
+        assert_eq!(avatar_ref("u7", 5).thumbnail, None);
+    }
+
+    #[test]
     fn voice_notes_are_classified_from_the_audio_attribute() {
         let audio = tl::enums::DocumentAttribute::Audio(tl::types::DocumentAttributeAudio {
             voice: true,
@@ -1932,22 +2069,42 @@ mod tests {
     }
 
     #[test]
-    fn ogg_voice_notes_carry_their_length_as_an_audio_attribute() {
-        let file = tl::enums::InputFile::File(tl::types::InputFile {
-            id: 1,
-            parts: 1,
-            name: "v.ogg".to_string(),
-            md5_checksum: String::new(),
-        });
-        let tl::enums::InputMedia::UploadedDocument(document) =
-            input_media(file, "v.ogg", "audio/ogg", Some(Duration::from_secs(7)))
-        else {
+    fn audio_clips_carry_their_length_and_whether_they_are_voice_notes() {
+        let file = || {
+            tl::enums::InputFile::File(tl::types::InputFile {
+                id: 1,
+                parts: 1,
+                name: "v.ogg".to_string(),
+                md5_checksum: String::new(),
+            })
+        };
+
+        let tl::enums::InputMedia::UploadedDocument(document) = input_media(
+            file(),
+            "v.ogg",
+            "audio/ogg",
+            Some(AudioTag::Track(Duration::from_secs(7))),
+        ) else {
             panic!("an ogg must be sent as a document");
         };
         assert_eq!(document.attributes.len(), 2);
         assert!(matches!(
             &document.attributes[1],
             tl::enums::DocumentAttribute::Audio(audio) if audio.duration == 7 && !audio.voice
+        ));
+
+        // MEDIA-4: a recorded clip must go out as a voice note, not as a music track.
+        let tl::enums::InputMedia::UploadedDocument(document) = input_media(
+            file(),
+            "clip.ogg",
+            "audio/ogg",
+            Some(AudioTag::Voice(Duration::from_secs(3))),
+        ) else {
+            panic!("a voice note must be sent as a document");
+        };
+        assert!(matches!(
+            &document.attributes[1],
+            tl::enums::DocumentAttribute::Audio(audio) if audio.duration == 3 && audio.voice
         ));
     }
 }

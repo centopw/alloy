@@ -201,6 +201,14 @@ pub struct StatusColors {
     pub success: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mention: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_bg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sending_bg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_bg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_bg: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +238,21 @@ pub struct BorderColors {
     pub prominent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub floating: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hairline: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceColors {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telegram: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telegram_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub messenger: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub messenger_text: Option<String>,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -279,6 +302,8 @@ pub struct ColorTokens {
     pub user: Option<UserColors>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub border: Option<BorderColors>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceColors>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scrim: Option<String>,
 }
@@ -500,6 +525,13 @@ pub struct ChatTokens {
     pub background: Option<ChatBackgroundTokens>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IconTokens {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stroke_width: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // Combined Tokens & Theme
 // ---------------------------------------------------------------------------
@@ -523,6 +555,8 @@ pub struct Tokens {
     pub layout: Option<LayoutTokens>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat: Option<ChatTokens>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<IconTokens>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

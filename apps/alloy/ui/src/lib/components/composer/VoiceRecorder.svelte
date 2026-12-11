@@ -240,11 +240,9 @@
     height: 32px;
     margin-bottom: var(--alloy-spacing-scale-2);
     border-radius: var(--alloy-radii-full);
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter);
-    backdrop-filter: var(--alloy-glass-filter);
+    background: var(--alloy-glass-fill-strong);
     border: 1px solid var(--alloy-glass-rim);
-    box-shadow: var(--alloy-glass-shadow-soft), var(--alloy-glass-highlight);
+    box-shadow: var(--alloy-glass-shadow-soft);
     color: var(--alloy-color-text-secondary);
   }
   .bar {

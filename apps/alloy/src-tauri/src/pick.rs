@@ -2,8 +2,9 @@
 //! be copied into the app cache through `tauri-plugin-fs`, which can read it. A plain `std::fs`
 //! read cannot. Copies keep the original file name, which the upload uses as the filename.
 
+use std::collections::HashSet;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use alloy_engine::{Engine, EngineContext};
@@ -30,8 +31,9 @@ const MAX_NAME_BYTES: usize = 200;
 /// copied into a unique directory under `<cache_dir>/picks/`, keeping the original file name.
 #[tauri::command]
 pub async fn pick_attachment(app: AppHandle) -> Result<Option<String>, String> {
+    let root = prepare_picks_root(&app).await?;
     // The dialog blocks and the copy does blocking I/O. Both run off the async runtime.
-    tauri::async_runtime::spawn_blocking(move || pick_blocking(&app))
+    tauri::async_runtime::spawn_blocking(move || pick_blocking(&app, root))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -39,7 +41,8 @@ pub async fn pick_attachment(app: AppHandle) -> Result<Option<String>, String> {
 /// Opens the picker for several files at once. Empty when the user cancels.
 #[tauri::command]
 pub async fn pick_attachments(app: AppHandle) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || pick_many_blocking(&app))
+    let root = prepare_picks_root(&app).await?;
+    tauri::async_runtime::spawn_blocking(move || pick_many_blocking(&app, root))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -57,9 +60,47 @@ const MEDIA_EXTENSIONS: [&str; 15] = [
 /// picker, so attaching a picture or a video lands in the gallery instead of a file browser.
 #[tauri::command]
 pub async fn pick_media_files(app: AppHandle) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || pick_many_media_blocking(&app))
+    let root = prepare_picks_root(&app).await?;
+    tauri::async_runtime::spawn_blocking(move || pick_many_media_blocking(&app, root))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Opens the system folder chooser for the encrypted media archive and returns the chosen
+/// folder's path, or `None` when the user cancels.
+///
+/// The archive settings store this path as text (the engine writes into it), so the folder is not
+/// registered on the attachment allowlist: nothing in the engine sends it as a file.
+#[tauri::command]
+pub async fn pick_archive_folder(app: AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || pick_archive_folder_blocking(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(desktop)]
+fn pick_archive_folder_blocking(app: &AppHandle) -> Result<Option<String>, String> {
+    // The folder dialog blocks, and blocking_pick_folder must not run on the main thread.
+    let Some(picked) = app.dialog().file().blocking_pick_folder() else {
+        return Ok(None);
+    };
+    match picked {
+        FilePath::Path(path) => path
+            .into_os_string()
+            .into_string()
+            .map(Some)
+            .map_err(|_| "the chosen folder path is not valid UTF-8".to_owned()),
+        // A desktop folder pick is always a path; a URL would mean the platform handed back a
+        // location the engine cannot write into, so it is refused instead of stored as text.
+        FilePath::Url(_) => Err("the chosen folder is not a local folder".to_owned()),
+    }
+}
+
+/// Android offers no folder picker; the archive is desktop-first, so the button reports that
+/// instead of opening a file dialog whose result could never be a folder.
+#[cfg(mobile)]
+fn pick_archive_folder_blocking(_app: &AppHandle) -> Result<Option<String>, String> {
+    Err("choosing an archive folder is not available on this platform".to_owned())
 }
 
 /// Extensions of the pictures the composer takes from the clipboard.
@@ -75,6 +116,7 @@ pub async fn save_pasted_image(
     data: String,
     file_name: String,
 ) -> Result<String, String> {
+    let root = prepare_picks_root(&app).await?;
     tauri::async_runtime::spawn_blocking(move || {
         use base64::Engine as _;
         if data.len() as u64 > MAX_PASTED_IMAGE_BYTES / 3 * 4 + 4 {
@@ -87,7 +129,7 @@ pub async fn save_pasted_image(
             return Err("that picture is empty or too large to send".to_owned());
         }
         let name = pasted_image_name(&file_name);
-        store_pasted(&app, &name, |dest| std::fs::write(dest, &bytes))
+        store_pasted(&app, &root, &name, |dest| std::fs::write(dest, &bytes))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -101,6 +143,7 @@ pub async fn import_pasted_image_path(
     app: AppHandle,
     text: String,
 ) -> Result<Option<String>, String> {
+    let root = prepare_picks_root(&app).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let Some(path) = image_path_from_text(&text) else {
             return Ok(None);
@@ -113,7 +156,10 @@ pub async fn import_pasted_image_path(
             return Err("that picture is too large to send".to_owned());
         }
         let name = pasted_image_name(&path.to_string_lossy());
-        store_pasted(&app, &name, |dest| std::fs::copy(&path, dest).map(|_| ())).map(Some)
+        store_pasted(&app, &root, &name, |dest| {
+            std::fs::copy(&path, dest).map(|_| ())
+        })
+        .map(Some)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -240,16 +286,16 @@ fn register_dropped(ctx: &EngineContext, dropped: Vec<std::path::PathBuf>) -> Ve
 /// Writes a pasted picture into a fresh directory under the pick cache and returns the file's path.
 fn store_pasted(
     app: &AppHandle,
+    root: &Path,
     name: &str,
     write: impl FnOnce(&Path) -> io::Result<()>,
 ) -> Result<String, String> {
-    let root = picks_root(app)?;
     let state = app.state::<AppState>();
     let ctx = state.engine.context();
     let dir = root.join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create pick directory: {e}"))?;
     // Copies live only under the pick cache, so the engine may read anything beneath it.
-    ctx.allow_attachment_root(&root)
+    ctx.allow_attachment_root(root)
         .map_err(|e| format!("failed to register pick directory: {e}"))?;
     let dest = dir.join(name);
     if let Err(err) = write(&dest) {
@@ -307,25 +353,68 @@ pub(crate) fn image_path_from_text(text: &str) -> Option<std::path::PathBuf> {
 }
 
 fn picks_root(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    let root = app
+    Ok(app
         .path()
         .app_cache_dir()
         .map_err(|e| e.to_string())?
-        .join(PICKS_DIR);
-    prune_old_picks(&root, SystemTime::now());
+        .join(PICKS_DIR))
+}
+
+/// The pick directories an unfinished send still points at, so the prune leaves them alone.
+///
+/// Only files inside the pick cache are protected: a desktop original lives wherever the user keeps
+/// it and is never pruned either way.
+fn queued_pick_dirs(picks_root: &Path, queued: &[String]) -> HashSet<PathBuf> {
+    queued
+        .iter()
+        .filter_map(|path| {
+            let rest = Path::new(path).strip_prefix(picks_root).ok()?;
+            let first = rest.components().next()?;
+            Some(picks_root.join(first))
+        })
+        .collect()
+}
+
+/// Reads the attachment paths of unfinished outbox rows for the prune that runs at the next pick.
+///
+/// A store failure protects everything: it is better to keep one stale copy than to delete a file
+/// whose send is still waiting.
+async fn protected_pick_dirs(app: &AppHandle, picks_root: &Path) -> HashSet<PathBuf> {
+    let state = app.state::<AppState>();
+    match state
+        .engine
+        .context()
+        .store
+        .pending_attachment_paths()
+        .await
+    {
+        Ok(queued) => queued_pick_dirs(picks_root, &queued),
+        Err(err) => {
+            tracing::warn!(error = %err, "cannot read queued attachments; keeping every pick");
+            let protected: HashSet<PathBuf> = std::fs::read_dir(picks_root)
+                .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+                .unwrap_or_default();
+            protected
+        }
+    }
+}
+
+/// The pick cache root, after pruning expired picks that no queued send needs.
+async fn prepare_picks_root(app: &AppHandle) -> Result<PathBuf, String> {
+    let root = picks_root(app)?;
+    let keep = protected_pick_dirs(app, &root).await;
+    prune_old_picks(&root, SystemTime::now(), &keep);
     Ok(root)
 }
 
-fn pick_blocking(app: &AppHandle) -> Result<Option<String>, String> {
-    let root = picks_root(app)?;
+fn pick_blocking(app: &AppHandle, root: PathBuf) -> Result<Option<String>, String> {
     let Some(picked) = app.dialog().file().blocking_pick_file() else {
         return Ok(None);
     };
     resolve_picked(app, &root, picked).map(Some)
 }
 
-fn pick_many_blocking(app: &AppHandle) -> Result<Vec<String>, String> {
-    let root = picks_root(app)?;
+fn pick_many_blocking(app: &AppHandle, root: PathBuf) -> Result<Vec<String>, String> {
     let Some(picked) = app.dialog().file().blocking_pick_files() else {
         return Ok(Vec::new());
     };
@@ -343,8 +432,7 @@ fn media_dialog(app: &AppHandle) -> tauri_plugin_dialog::FileDialogBuilder<tauri
         .add_filter("Pictures and videos", &MEDIA_EXTENSIONS)
 }
 
-fn pick_many_media_blocking(app: &AppHandle) -> Result<Vec<String>, String> {
-    let root = picks_root(app)?;
+fn pick_many_media_blocking(app: &AppHandle, root: PathBuf) -> Result<Vec<String>, String> {
     let Some(picked) = media_dialog(app).blocking_pick_files() else {
         return Ok(Vec::new());
     };
@@ -545,13 +633,20 @@ fn copy_uri_to(app: &AppHandle, uri: FilePath, dest: &Path) -> io::Result<()> {
 }
 
 /// Removes pick directories whose last modification is older than [`PICK_RETENTION`].
+///
+/// A directory holding a file an unfinished outbox row still points at is kept: the send may be
+/// retried long after the pick was made, and deleting the copy would turn a slow send into a
+/// permanent "file does not exist".
 /// Best-effort: failures are logged and never block the pick.
-fn prune_old_picks(picks_root: &Path, now: SystemTime) {
+fn prune_old_picks(picks_root: &Path, now: SystemTime, keep: &HashSet<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(picks_root) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        if keep.contains(&path) {
+            continue;
+        }
         let expired = entry.file_type().is_ok_and(|t| t.is_dir())
             && entry
                 .metadata()
@@ -645,6 +740,111 @@ mod tests {
         let out = sanitize_file_name(&long);
         assert!(out.len() <= MAX_NAME_BYTES);
         assert!(out.chars().all(|c| c == 'é'));
+    }
+
+    /// A queued send may be retried long after the pick: its copy must outlive the retention.
+    #[test]
+    fn an_expired_pick_a_queued_send_needs_is_kept() {
+        let root = scratch_dir().join("picks");
+        let queued = root.join("queued-uuid");
+        let stale = root.join("stale-uuid");
+        for dir in [&queued, &stale] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("clip.webm"), b"bytes").unwrap();
+        }
+        // Every directory is older than the retention without waiting 24 h: the clock the prune
+        // compares against is pushed past it.
+        let later = SystemTime::now() + PICK_RETENTION + Duration::from_secs(60);
+        let keep = queued_pick_dirs(
+            &root,
+            &[queued.join("clip.webm").to_string_lossy().into_owned()],
+        );
+
+        prune_old_picks(&root, later, &keep);
+
+        assert!(
+            queued.join("clip.webm").exists(),
+            "a file an unfinished send still points at must survive the prune"
+        );
+        assert!(
+            !stale.exists(),
+            "a pick nothing references is still cleaned up"
+        );
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    /// A real outbox row's attachment path protects its pick directory (the MEDIA-8 failure mode).
+    #[test]
+    fn an_outbox_row_keeps_its_pick_directory() {
+        let base = scratch_dir();
+        let root = base.join("picks");
+        let dir = root.join("pick-uuid");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("photo.jpg");
+        std::fs::write(&file, [0xFFu8, 0xD8, 0xFF]).unwrap();
+
+        let ctx = test_context(&base);
+        tauri::async_runtime::block_on(ctx.store.insert_account(alloy_store::NewAccount {
+            account_id: Some("account-1".to_owned()),
+            network: alloy_store::Network::Telegram,
+            remote_user_id: None,
+            display_name: None,
+            state: alloy_store::AccountState::Active,
+        }))
+        .expect("account row for the outbox foreign key");
+        let chat_id =
+            tauri::async_runtime::block_on(ctx.store.upsert_chat(alloy_store::ChatUpsert {
+                account_id: "account-1".to_owned(),
+                remote_chat_id: "chat-1".to_owned(),
+                kind: alloy_store::ChatKind::Direct,
+                title: None,
+                avatar_media_id: None,
+                last_message_id: None,
+                last_activity_at: None,
+                parent_remote_chat_id: None,
+                is_forum: false,
+            }))
+            .expect("chat row for the outbox foreign key");
+        let queued =
+            tauri::async_runtime::block_on(ctx.store.enqueue_outbox(alloy_store::NewOutboxItem {
+                txn_id: None,
+                account_id: "account-1".to_owned(),
+                chat_id,
+                op: alloy_store::OutboxOp::Send,
+                payload: serde_json::json!({
+                    "body": null,
+                    "attachment": { "path": file.to_string_lossy(), "temporary": false }
+                }),
+                next_attempt_at: 0,
+                created_at: 0,
+            }))
+            .expect("queue the attachment");
+
+        let pending = tauri::async_runtime::block_on(ctx.store.pending_attachment_paths())
+            .expect("read queued attachments");
+        let later = SystemTime::now() + PICK_RETENTION + Duration::from_secs(60);
+        prune_old_picks(&root, later, &queued_pick_dirs(&root, &pending));
+
+        assert!(
+            file.exists(),
+            "the queued send ({queued}) still needs its picked copy"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Only paths inside the pick cache name a directory to protect.
+    #[test]
+    fn queued_paths_outside_the_pick_cache_protect_nothing() {
+        let root = Path::new("/cache/picks");
+        let keep = queued_pick_dirs(
+            root,
+            &[
+                "/cache/picks/one/photo.jpg".to_owned(),
+                "/Users/someone/Documents/report.pdf".to_owned(),
+                "/cache/picks-other/two/x.png".to_owned(),
+            ],
+        );
+        assert_eq!(keep, HashSet::from([PathBuf::from("/cache/picks/one")]));
     }
 
     #[test]

@@ -423,7 +423,7 @@
     min-width: 40px;
     min-height: 40px;
     border-radius: var(--alloy-radii-full);
-    background: var(--audio-play-bg, var(--alloy-color-accent-primary));
+    background: var(--audio-play-bg, var(--alloy-color-accent-fill));
     color: var(--audio-play-fg, var(--alloy-color-text-on-accent));
     border: none;
     padding: 0;

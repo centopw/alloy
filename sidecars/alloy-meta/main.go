@@ -18,9 +18,12 @@ import (
 )
 
 // writer serialises frames: requests are handled concurrently, but stdout has a single writer.
+// The first failure is latched: once the host's pipe is gone every later frame would fail the
+// same way, and the sidecar cannot report anything else.
 type writer struct {
 	mu  sync.Mutex
 	enc *json.Encoder
+	err error
 }
 
 func newWriter(out io.Writer) *writer {
@@ -32,7 +35,10 @@ func newWriter(out io.Writer) *writer {
 func (w *writer) write(frame any) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.enc.Encode(frame)
+	if w.err == nil {
+		w.err = w.enc.Encode(frame)
+	}
+	return w.err
 }
 
 // logLevelEnv names the variable that sets how much the sidecar writes to stderr.
@@ -94,7 +100,8 @@ func main() {
 			result, werr := messenger.handle(request.Method, request.Params)
 			response := Response{Type: "response", ID: request.ID, Result: result, Error: werr}
 			if err := out.write(response); err != nil {
-				logger.Err(err).Msg("Failed to write a response frame")
+				logger.Err(err).Msg("Failed to write a response frame; exiting")
+				messenger.exit()
 			}
 		}(request)
 	}

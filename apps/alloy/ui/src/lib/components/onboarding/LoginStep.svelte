@@ -4,7 +4,6 @@
   import { openExternal } from '$lib/platform/links';
   import { importChromeSession, isChromeSessionSupported } from '$lib/platform/chromeSession';
   import { errorMessage } from '$lib/stores/errors';
-  import { toDataURL } from 'qrcode';
   import { cookiesFromPaste } from '$lib/content/curlCookies';
   import { COUNTRIES, defaultCountry, parsePhone } from '$lib/content/phone';
   import type {
@@ -364,7 +363,9 @@
     const payload = step.payload;
     let live = true;
     qrFailed = false;
-    void toDataURL(payload, { margin: 1, width: 216, errorCorrectionLevel: 'M' })
+    // Loaded on demand: the QR encoder is ~50 KB the page should not pay for at startup.
+    void import('qrcode')
+      .then(({ toDataURL }) => toDataURL(payload, { margin: 1, width: 216, errorCorrectionLevel: 'M' }))
       .then((url: string) => {
         if (live) qrDataUrl = url;
       })

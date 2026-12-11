@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,7 +13,6 @@ import (
 	"time"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix"
-	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
@@ -99,7 +99,7 @@ func (m *Messenger) sendMeta(ctx context.Context, cli *messagix.Client, msg Outg
 		}
 	}
 	if msg.Attachment != nil {
-		attachmentID, werr := m.uploadAttachment(ctx, cli, threadKey, msg.Attachment)
+		attachmentID, werr := m.uploadAttachment(ctx, cli, threadKey, msg.TxnID, msg.Attachment)
 		if werr != nil {
 			return nil, werr
 		}
@@ -178,38 +178,51 @@ func (m *Messenger) sendMeta(ctx context.Context, cli *messagix.Client, msg Outg
 }
 
 // uploadAttachment sends one file through the Messenger media upload endpoint and returns the
-// attachment FBID used by SendMessageTask.
-func (m *Messenger) uploadAttachment(ctx context.Context, cli *messagix.Client, threadKey int64, att *LocalAttachment) (int64, *WireError) {
-	info, err := os.Stat(att.Path)
+// attachment FBID used by SendMessageTask. The file is streamed, not read into memory: several
+// concurrent uploads must not each hold the whole file. txnID is the send request's txn_id, used
+// only to tag the upload_progress events so the host can attach them to that pending send.
+func (m *Messenger) uploadAttachment(ctx context.Context, cli *messagix.Client, threadKey int64, txnID string, att *LocalAttachment) (int64, *WireError) {
+	info, werr := attachmentInfo(att.Path)
+	if werr != nil {
+		return 0, werr
+	}
+	file, err := os.Open(att.Path)
 	if err != nil {
 		return 0, errInvalidInput(fmt.Sprintf("attachment %q: %v", att.Path, err))
 	}
-	if !info.Mode().IsRegular() {
-		return 0, errInvalidInput(fmt.Sprintf("attachment %q is not a regular file", att.Path))
-	}
-	if info.Size() > maxUploadBytes {
-		return 0, errInvalidInput(fmt.Sprintf("attachment is %d bytes; the network accepts at most %d", info.Size(), maxUploadBytes))
-	}
-	data, err := os.ReadFile(att.Path)
-	if err != nil {
-		return 0, errInvalidInput(fmt.Sprintf("attachment %q: %v", att.Path, err))
-	}
+	defer file.Close()
 	mime := ""
 	if att.Mime != nil {
 		mime = *att.Mime
 	}
 	if mime == "" {
-		mime = http.DetectContentType(data)
+		// Sniff the first bytes, then rewind so the whole file is uploaded.
+		sniff := make([]byte, 512)
+		n, readErr := io.ReadFull(file, sniff)
+		if readErr != nil && readErr != io.ErrUnexpectedEOF && readErr != io.EOF {
+			return 0, errInvalidInput(fmt.Sprintf("attachment %q: %v", att.Path, readErr))
+		}
+		mime = http.DetectContentType(sniff[:n])
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return 0, errInvalidInput(fmt.Sprintf("attachment %q: %v", att.Path, err))
+		}
 	}
 	name := filepath.Base(att.Path)
 	if att.FileName != nil && *att.FileName != "" {
 		name = *att.FileName
 	}
-	resp, err := cli.GetHTTP().SendMercuryUploadRequest(ctx, threadKey, &httpclient.MercuryUploadMedia{
-		Filename:  name,
-		MimeType:  mime,
-		MediaData: data,
-	})
+	httpClient := cli.GetHTTP()
+	url, referer := uploadURL(cli, threadKey)
+	headers := httpClient.BuildHeaders(true, false)
+	headers.Set("accept", "*/*")
+	headers.Set("origin", cli.GetEndpoint("base_url"))
+	headers.Set("referer", referer)
+	headers.Set("priority", "u=1, i")
+	headers.Set("sec-fetch-dest", "empty")
+	headers.Set("sec-fetch-mode", "cors")
+	headers.Set("sec-fetch-site", "same-origin")
+	resp, err := postMediaUpload(ctx, httpClient.HTTP, url, headers, name, mime, file, info.Size(),
+		func(sent, total int64) { m.emit(NewUploadProgressEvent(txnID, sent, total)) })
 	if err != nil {
 		return 0, mapMetaError(err)
 	}

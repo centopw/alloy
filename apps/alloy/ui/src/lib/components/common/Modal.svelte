@@ -95,10 +95,10 @@
 
 {#if open}
   <!-- A dialog can be opened from inside a pane that scrolls and clips (the room list, the
-       conversation, the composer): those panes are `overflow: hidden` and carry a backdrop-filter,
-       which makes them the containing block for `position: fixed` descendants. Portalling the
-       overlay to the body keeps every dialog centred on the window and unclipped, wherever its
-       trigger lives. -->
+       conversation, the composer): those flat, opaque panes use `overflow: hidden` and layout
+       containment, which can clip or trap overlays inside a pane's stacking context. Portalling
+       the overlay to the body keeps every dialog centred on the window and unclipped, wherever
+       its trigger lives. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="backdrop" use:portal onclick={onclose}>
     <div
@@ -149,8 +149,6 @@
     position: fixed;
     inset: 0;
     background: var(--alloy-color-scrim);
-    -webkit-backdrop-filter: blur(10px) saturate(140%);
-    backdrop-filter: blur(10px) saturate(140%);
     display: grid;
     place-items: center;
     /* Above Settings (60) so a dialog opened from it is visible at once; below the media viewer (70). */
@@ -165,9 +163,7 @@
     );
     display: flex;
     flex-direction: column;
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter-strong);
-    backdrop-filter: var(--alloy-glass-filter-strong);
+    background: var(--alloy-glass-fill-strong);
     color: var(--alloy-color-text-primary);
     border: 1px solid var(--alloy-glass-rim);
     border-radius: var(--alloy-glass-radius-shell);

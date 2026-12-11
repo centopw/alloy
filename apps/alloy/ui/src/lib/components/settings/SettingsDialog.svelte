@@ -33,6 +33,7 @@ import Preferences from './sections/Preferences.svelte';
 import Keyboard from './sections/Keyboard.svelte';
 import SidebarPrefs from './sections/SidebarPrefs.svelte';
 import SecurityPrivacy from './sections/SecurityPrivacy.svelte';
+import StorageArchive from './sections/StorageArchive.svelte';
 import HelpAbout from './sections/HelpAbout.svelte';
 import Tags from './sections/Tags.svelte';
 import Permissions from './sections/Permissions.svelte';
@@ -268,6 +269,7 @@ import DevicesSyncLive from './sync/DevicesSyncLive.svelte';
               <Networks />
             {:else if section === 'security-privacy'}
               <SecurityPrivacy />
+              <StorageArchive />
             {:else if section === 'devices-sync'}
               <DevicesSyncLive />
             {:else if section === 'appearance'}
@@ -305,9 +307,7 @@ import DevicesSyncLive from './sync/DevicesSyncLive.svelte';
        panel starts below them instead of being drawn behind them. */
     padding: max(var(--alloy-spacing-scale-4), calc(var(--alloy-titlebar-lights-inset) / 4 + 14px))
       var(--alloy-spacing-scale-4) var(--alloy-spacing-scale-4);
-    background: color-mix(in srgb, var(--alloy-color-surface-canvas) 55%, transparent);
-    -webkit-backdrop-filter: blur(10px) saturate(140%);
-    backdrop-filter: blur(10px) saturate(140%);
+    background: var(--alloy-color-scrim);
   }
   .panel {
     display: flex;
@@ -319,12 +319,10 @@ import DevicesSyncLive from './sync/DevicesSyncLive.svelte';
     max-height: 760px;
     margin: auto;
     overflow: hidden;
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter-strong);
-    backdrop-filter: var(--alloy-glass-filter-strong);
+    background: var(--alloy-glass-fill-strong);
     border: 1px solid var(--alloy-glass-rim);
     border-radius: var(--alloy-glass-radius-shell);
-    box-shadow: var(--alloy-glass-shadow), var(--alloy-glass-highlight);
+    box-shadow: var(--alloy-glass-shadow);
     outline: none;
   }
   .nav {
@@ -528,9 +526,7 @@ import DevicesSyncLive from './sync/DevicesSyncLive.svelte';
   @media (max-width: 899px) {
     .backdrop {
       padding: 0;
-      background: var(--alloy-canvas-art);
-      -webkit-backdrop-filter: none;
-      backdrop-filter: none;
+      background: var(--alloy-color-surface-canvas);
     }
     .panel {
       height: 100dvh;

@@ -4,8 +4,7 @@ use rusqlite::OptionalExtension;
 
 use crate::Store;
 use crate::error::StoreError;
-use crate::events;
-use crate::model::{ReadMarkerRecord, now_ms};
+use crate::model::ReadMarkerRecord;
 use crate::rows;
 
 impl Store {
@@ -24,7 +23,6 @@ impl Store {
         let up_to_message_id = up_to_message_id.to_owned();
         self.with_conn(move |conn| {
             let tx = conn.transaction()?;
-            let account_id = rows::account_for_chat(&tx, &chat_id)?;
             let advanced = tx
                 .query_row(
                     "INSERT INTO read_markers
@@ -40,18 +38,8 @@ impl Store {
                 )
                 .optional()?;
             let record = match advanced {
-                Some(record) => {
-                    events::append(
-                        &tx,
-                        &account_id,
-                        Some(record.chat_id.as_str()),
-                        "chat.read_marker",
-                        serde_json::to_value(&record)?,
-                        now_ms(),
-                    )?;
-                    record
-                }
-                // The stored marker is already newer; report it without emitting an event.
+                Some(record) => record,
+                // The stored marker is already newer; report the stored position.
                 None => tx.query_row(
                     "SELECT chat_id, remote_user_id, up_to_message_id, read_at
                      FROM read_markers WHERE chat_id = ?1 AND remote_user_id = ?2",

@@ -17,15 +17,20 @@ impl Store {
             let media_id: String = conn.query_row(
                 "INSERT INTO media
                      (media_id, account_id, remote_ref, mime, size_bytes, width, height,
-                      duration_ms, file_name)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                      duration_ms, file_name, thumbnail_ref, thumbnail_mime)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT (account_id, remote_ref) DO UPDATE SET
                      mime = COALESCE(excluded.mime, media.mime),
                      size_bytes = COALESCE(excluded.size_bytes, media.size_bytes),
                      width = COALESCE(excluded.width, media.width),
                      height = COALESCE(excluded.height, media.height),
                      duration_ms = COALESCE(excluded.duration_ms, media.duration_ms),
-                     file_name = COALESCE(excluded.file_name, media.file_name)
+                     file_name = COALESCE(excluded.file_name, media.file_name),
+                     -- A re-sync that carries no thumbnail keeps the stored reference, so rows
+                     -- created before 0007 pick one up on the next sync; the cache columns are
+                     -- never touched by an insert.
+                     thumbnail_ref = COALESCE(excluded.thumbnail_ref, media.thumbnail_ref),
+                     thumbnail_mime = COALESCE(excluded.thumbnail_mime, media.thumbnail_mime)
                  RETURNING media_id",
                 rusqlite::params![
                     Uuid::new_v4().to_string(),
@@ -36,7 +41,9 @@ impl Store {
                     media.width,
                     media.height,
                     media.duration_ms,
-                    media.file_name
+                    media.file_name,
+                    media.thumbnail_ref,
+                    media.thumbnail_mime
                 ],
                 |row| row.get(0),
             )?;
@@ -59,6 +66,57 @@ impl Store {
         .await
     }
 
+    /// Every row that has something on disk, ordered by `media_id`. A media row exists for every
+    /// message that references a file, downloaded or not, so callers that walk the on-disk cache
+    /// must bound the scan to rows whose full file or thumbnail path is set.
+    pub async fn cached_media(&self) -> Result<Vec<MediaRecord>, StoreError> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT * FROM media
+                 WHERE local_path IS NOT NULL OR thumbnail_path IS NOT NULL
+                 ORDER BY media_id ASC",
+            )?;
+            let rows = stmt.query_map([], rows::media)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<MediaRecord>>>()?)
+        })
+        .await
+    }
+
+    /// Every media row id of one account, whether or not anything is cached. Archive purge needs
+    /// the archived-but-evicted rows that [`Self::cached_media`] cannot see.
+    pub async fn media_ids_for_account(&self, account_id: &str) -> Result<Vec<String>, StoreError> {
+        let account_id = account_id.to_owned();
+        self.with_conn(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT media_id FROM media WHERE account_id = ?1 ORDER BY media_id ASC",
+            )?;
+            let rows = stmt.query_map([account_id], local_path)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+        })
+        .await
+    }
+
+    /// Whether any account, chat or participant names `media_id` as its avatar.
+    ///
+    /// The archive writer decides scope here rather than from a set it scanned earlier: a first
+    /// sync names avatars while the first-enable backfill is still running, so any snapshot can be
+    /// older than the reference that makes an id an avatar. One three-table lookup per archived
+    /// file is the price of that rule (there is no index on `avatar_media_id`, and adding one
+    /// means a migration); nothing is archived that a profile picture points at.
+    pub async fn is_avatar_media(&self, media_id: &str) -> Result<bool, StoreError> {
+        let media_id = media_id.to_owned();
+        self.with_conn(move |conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM accounts WHERE avatar_media_id = ?1)
+                     OR EXISTS(SELECT 1 FROM chats WHERE avatar_media_id = ?1)
+                     OR EXISTS(SELECT 1 FROM participants WHERE avatar_media_id = ?1)",
+                [media_id],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+    }
+
     /// Record where a fetched file lives. The three columns describe the cache entry together, so
     /// they are written together: `None` clears the field (a re-fetch sets all three again).
     pub async fn set_media_local_path(
@@ -75,6 +133,35 @@ impl Store {
                  SET local_path = ?2, sha256 = ?3, fetched_at = ?4
                  WHERE media_id = ?1",
                 rusqlite::params![&media_id, local_path, sha256, fetched_at],
+            )?;
+            if updated == 0 {
+                return Err(StoreError::NotFound("media"));
+            }
+            Ok(conn.query_row(
+                "SELECT * FROM media WHERE media_id = ?1",
+                [&media_id],
+                rows::media,
+            )?)
+        })
+        .await
+    }
+
+    /// Record where a cached thumbnail lives. The thumbnail columns are independent of the full
+    /// file's: `None` clears only `thumbnail_path`, and `sha256`/`local_path`/`fetched_at` are
+    /// never touched.
+    pub async fn set_media_thumbnail_path(
+        &self,
+        media_id: &str,
+        thumbnail_path: Option<String>,
+        thumbnail_mime: Option<String>,
+    ) -> Result<MediaRecord, StoreError> {
+        let media_id = media_id.to_owned();
+        self.with_conn(move |conn| {
+            let updated = conn.execute(
+                "UPDATE media
+                 SET thumbnail_path = ?2, thumbnail_mime = COALESCE(?3, thumbnail_mime)
+                 WHERE media_id = ?1",
+                rusqlite::params![&media_id, thumbnail_path, thumbnail_mime],
             )?;
             if updated == 0 {
                 return Err(StoreError::NotFound("media"));

@@ -36,56 +36,65 @@ html, body {
 }
 
 :root:not([data-theme]) {
-  /* Fallback defaults for tokens before theme loads */
-  --alloy-color-surface-canvas: #141821;
-  --alloy-color-surface-subtle: #1a1f2b;
-  --alloy-color-surface-panel: #1a1f2b;
-  --alloy-color-surface-elevated: #242a38;
-  --alloy-color-surface-hover: #212734;
-  --alloy-color-surface-active: #2c3442;
-  --alloy-color-background: #141821;
-  --alloy-color-text-primary: #f1f5f9;
-  --alloy-color-text-secondary: #94a3b8;
-  --alloy-color-text-muted: #8b98ac;
-  --alloy-color-text-link: #60a5fa;
-  --alloy-color-text-on-accent: #ffffff;
-  --alloy-color-accent-primary: #3b82f6;
-  --alloy-color-accent-secondary: #818cf8;
-  --alloy-color-accent-subtle: #1b2b47;
-  --alloy-color-accent-hover: #1d4ed8;
-  --alloy-color-accent-fill: #2563eb;
-  --alloy-color-status-online: #10b981;
-  --alloy-color-status-away: #f59e0b;
-  --alloy-color-status-busy: #ef4444;
-  --alloy-color-status-offline: #64748b;
-  --alloy-color-status-error: #f87171;
-  --alloy-color-status-warning: #f59e0b;
-  --alloy-color-status-info: #3b82f6;
-  --alloy-color-status-success: #10b981;
-  --alloy-color-status-mention: #2563eb;
-  --alloy-color-bubble-own-background: #1d4ed8;
-  --alloy-color-bubble-own-text: #ffffff;
-  --alloy-color-bubble-other-background: #242a38;
-  --alloy-color-bubble-other-text: #f1f5f9;
-  --alloy-color-border-subtle: #2b3242;
-  --alloy-color-border-prominent: #3e4860;
-  --alloy-color-border-floating: #3a4458;
-  --alloy-color-scrim: #05070ab3;
+  /* Fallback defaults for tokens before theme loads (matches alloy-dark, ADR 0023) */
+  --alloy-color-surface-canvas: #17191c;
+  --alloy-color-surface-subtle: #1e2024;
+  --alloy-color-surface-panel: #222427;
+  --alloy-color-surface-elevated: #282b2f;
+  --alloy-color-surface-hover: #2d3035;
+  --alloy-color-surface-active: #34383e;
+  --alloy-color-background: #17191c;
+  --alloy-color-text-primary: #f5f5f2;
+  --alloy-color-text-secondary: #c2c4c6;
+  --alloy-color-text-muted: #9a9ea3;
+  --alloy-color-text-link: #e8a66a;
+  --alloy-color-text-on-accent: #17191c;
+  --alloy-color-accent-primary: #e8a66a;
+  --alloy-color-accent-secondary: #f0be91;
+  --alloy-color-accent-subtle: #3a2d22;
+  --alloy-color-accent-hover: #f0b985;
+  --alloy-color-accent-fill: #e8a66a;
+  --alloy-color-status-online: #5fb98a;
+  --alloy-color-status-away: #e0a64e;
+  --alloy-color-status-busy: #ef8380;
+  --alloy-color-status-offline: #9a9ea3;
+  --alloy-color-status-error: #ef8380;
+  --alloy-color-status-warning: #e0a64e;
+  --alloy-color-status-info: #5db8e3;
+  --alloy-color-status-success: #5fb98a;
+  --alloy-color-status-mention: #e8a66a;
+  --alloy-color-status-draft-bg: #2b2520;
+  --alloy-color-status-sending-bg: #362b21;
+  --alloy-color-status-failed-bg: #3d2224;
+  --alloy-color-status-sent-bg: #1f3028;
+  --alloy-color-bubble-own-background: #443223;
+  --alloy-color-bubble-own-text: #f5f5f2;
+  --alloy-color-bubble-other-background: #222427;
+  --alloy-color-bubble-other-text: #f5f5f2;
+  --alloy-color-border-subtle: #2e3034;
+  --alloy-color-border-prominent: #3d4045;
+  --alloy-color-border-floating: #36393e;
+  --alloy-color-border-hairline: #2e3034;
+  --alloy-color-source-telegram: #269bd0;
+  --alloy-color-source-telegram-text: #5cbce8;
+  --alloy-color-source-messenger: #e87776;
+  --alloy-color-source-messenger-text: #f29a99;
+  --alloy-color-scrim: #000000b3;
 
-  --alloy-typography-font-family-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --alloy-typography-font-family-mono: "JetBrains Mono", "Fira Code", monospace;
-  --alloy-typography-font-family-display: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
-  --alloy-typography-size-xs: 0.6875rem;
-  --alloy-typography-size-sm: 0.75rem;
+  --alloy-typography-font-family-sans: 'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --alloy-typography-font-family-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+  --alloy-typography-font-family-display: 'Inter Variable', Inter, system-ui, sans-serif;
+  --alloy-typography-size-xs: 0.75rem;
+  --alloy-typography-size-sm: 0.8125rem;
   --alloy-typography-size-base: 0.875rem;
   --alloy-typography-size-lg: 1rem;
-  --alloy-typography-size-xl: 1.125rem;
-  --alloy-typography-size-xxl: 1.5rem;
+  --alloy-typography-size-xl: 1.25rem;
+  --alloy-typography-size-xxl: 1.75rem;
   --alloy-typography-weight-regular: 400;
   --alloy-typography-weight-medium: 500;
   --alloy-typography-weight-semibold: 600;
   --alloy-typography-weight-bold: 700;
-  --alloy-typography-line-height-tight: 1.25;
+  --alloy-typography-line-height-tight: 1.15;
   --alloy-typography-line-height-normal: 1.5;
   --alloy-typography-line-height-relaxed: 1.75;
 
@@ -102,27 +111,28 @@ html, body {
   --alloy-spacing-avatar-size: 36px;
 
   --alloy-radii-none: 0px;
-  --alloy-radii-sm: 4px;
-  --alloy-radii-md: 6px;
-  --alloy-radii-lg: 8px;
-  --alloy-radii-xl: 12px;
+  --alloy-radii-sm: 6px;
+  --alloy-radii-md: 10px;
+  --alloy-radii-lg: 10px;
+  --alloy-radii-xl: 16px;
   --alloy-radii-2xl: 16px;
   --alloy-radii-full: 9999px;
 
   --alloy-elevation-none: none;
-  --alloy-elevation-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.4);
-  --alloy-elevation-md: 0 8px 24px -4px rgba(0, 0, 0, 0.6);
-  --alloy-elevation-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.6), 0 4px 6px -4px rgba(0, 0, 0, 0.6);
+  --alloy-elevation-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.32);
+  --alloy-elevation-md: 0 6px 16px -4px rgba(0, 0, 0, 0.48);
+  --alloy-elevation-lg: 0 16px 40px -12px rgba(0, 0, 0, 0.6);
 
-  --alloy-motion-duration-fast: 100ms;
-  --alloy-motion-duration-normal: 200ms;
-  --alloy-motion-duration-slow: 350ms;
+  --alloy-motion-duration-fast: 120ms;
+  --alloy-motion-duration-normal: 180ms;
+  --alloy-motion-duration-slow: 240ms;
   --alloy-motion-easing-ease: ease;
   --alloy-motion-easing-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
   --alloy-motion-reduced-motion: false;
 
   --alloy-layout-message-style: bubble;
   --alloy-layout-avatar-shape: circle;
+  --alloy-icon-stroke-width: 1.75;
 }
 
 :root {
@@ -161,32 +171,33 @@ html, body {
   --alloy-radius-xl: var(--alloy-radii-xl);
   --alloy-radius-2xl: var(--alloy-radii-2xl);
   --alloy-radius-full: var(--alloy-radii-full);
-  /* Conversation rhythm (ADR 0014): bubbles and input surfaces, not the shell. */
+  /* Conversation rhythm (ADR 0023): brand radii 6 / 10 / 16 across bubbles and nested cards. */
   --alloy-spacing-bubble-x: 14px;
   --alloy-spacing-bubble-y: 10px;
   --alloy-avatar-grouped-size: 32px;
   --alloy-bubble-max-width: 72%;
   --alloy-bubble-max-width-phone: 85%;
-  --alloy-bubble-radius: 20px;
+  --alloy-bubble-radius: 16px;
   /* The sender-side corner: it reads as the message's tail and joins grouped messages into one
      column rooted at that person's avatar. */
-  --alloy-bubble-radius-tail: 8px;
+  --alloy-bubble-radius-tail: 6px;
   /* Cards that live inside a bubble (pictures, files, link and location cards) step down one size,
      so a nested card never competes with the message surface around it. */
-  --alloy-bubble-radius-nested: 12px;
-  /* Bubble meta has to clear 4.5:1 at 11px; 0.7 of the own text on the own blue measured 3.92:1.
-     82% is derived from the own text over the own bubble fill and checked per theme by
-     alloy-theme (`bubble_own_meta_on_background`, A11Y-13). */
+  --alloy-bubble-radius-nested: 10px;
+  /* Bubble meta has to clear 4.5:1; 82% is derived from the own text over the own bubble fill and
+     checked per theme by alloy-theme (`bubble_own_meta_on_background`, A11Y-13). */
   --alloy-bubble-own-meta: color-mix(
     in srgb,
     var(--alloy-color-bubble-own-text) 82%,
     transparent
   );
   /* Destructive button fill. color.status.error is tuned to be legible AS TEXT on every surface
-     (A11Y-09), which makes it too light to carry on-accent text at 4.5:1. Mixing it 70% with black
-     keeps the semantics and gives the white label its contrast back. The 70% and the derivation
-     are mirrored in the theme checker (`text_on_accent_danger_fill`); keep them in sync. */
+     (A11Y-09), which makes it too light to carry a white label at 4.5:1. Mixing it 70% with black
+     keeps the semantics and guarantees white (`--alloy-danger-text`) clears 4.5:1 even when a
+     theme's primary accent fill uses dark ink text (ADR 0023 Copper + Ink). The 70% derivation and
+     white label are mirrored in the theme checker (`text_on_accent_danger_fill`). */
   --alloy-danger-fill: color-mix(in srgb, var(--alloy-color-status-error) 70%, black);
+  --alloy-danger-text: #ffffff;
   --alloy-letter-spacing-caps: 0.08em;
   --alloy-font-sans: var(--alloy-typography-font-family-sans);
   --alloy-font-mono: var(--alloy-typography-font-family-mono);
@@ -201,190 +212,66 @@ html, body {
 }
 
 /* Relative rem typography scale (16px root baseline): overrides generated theme px tokens on
-   [data-theme] so prefs.fontScale scales the entire UI proportionally across active themes. */
+   [data-theme] so prefs.fontScale scales the entire UI proportionally across active themes
+   (brand scale: caption 12, body-small 14, label 15, body 16, h3 20, h2 28). */
 :root,
 :root[data-theme] {
-  --alloy-typography-size-xs: 0.6875rem;
-  --alloy-typography-size-sm: 0.75rem;
+  --alloy-typography-size-xs: 0.75rem;
+  --alloy-typography-size-sm: 0.8125rem;
   --alloy-typography-size-base: 0.875rem;
   --alloy-typography-size-lg: 1rem;
-  --alloy-typography-size-xl: 1.125rem;
-  --alloy-typography-size-xxl: 1.5rem;
-  /* UI type scale (ADR 0014). Four sizes with distinct jobs, so chrome stops reading as one
-     flat weight: panel titles, row names, previews, and tracked meta. */
+  --alloy-typography-size-xl: 1.25rem;
+  --alloy-typography-size-xxl: 1.75rem;
+  /* UI type scale (ADR 0023). Messages first, metadata smaller and quieter. */
   --alloy-font-size-title: 0.9375rem;
   --alloy-font-size-row: 0.8125rem;
   --alloy-font-size-preview: 0.75rem;
-  --alloy-font-size-meta: 0.65625rem;
+  --alloy-font-size-meta: 0.75rem;
 }
 
-/* Materials (ADR 0014). Every value is derived from the active theme's tokens, so a new theme gets
-   the material without new theme keys.
-   Depth comes from surfaces and hairlines, not from stacked glass cards:
-     1. canvas — a chromatic aurora with a fine grain, visible around the conversation;
-     2. chrome — the navigation and side panes are lightly transparent (86-90% panel) with a blur,
-        so the wash drifts behind them while text keeps its contrast;
-     3. conversation — near-opaque canvas (92%), because reading must not depend on what is behind;
-     4. floating layers — menus, dialogs, pickers and the composer's popovers keep the full glass
-        recipe, so the only genuinely "frosted" things are the things that float.
-   A light theme needs a little more opacity in the chrome than a dark one: the same fill is already
-   tinted by the blooms behind it, and secondary 12px text has to clear 4.5:1 on top. */
+/* Brand iconography (ADR 0023): 1.75px stroke, round caps and joins across Lucide icons. */
+svg.lucide,
+svg.lucide-icon,
+svg.alloy-icon {
+  stroke-width: var(--alloy-icon-stroke-width, 1.75);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Materials (ADR 0023): flat, opaque surfaces separated by hairlines.
+   Supersedes ADR 0014's chromatic aurora and translucent glass while keeping the same semantic
+   surface variable names so every component and custom theme works without churn:
+     1. canvas — flat theme canvas (`#F5F5F2` Paper / `#17191C` Ink / `#000000` AMOLED);
+     2. chrome — flat opaque panel (`#FFFFFF` raised / `#222427` dark) separated by 1px hairlines;
+     3. conversation — flat opaque canvas;
+     4. floating layers — opaque elevated surfaces with a hairline border and quiet drop shadow. */
 :root {
-  --alloy-glass-filter: blur(28px) saturate(190%);
-  --alloy-glass-filter-strong: blur(44px) saturate(200%);
-  --alloy-glass-fill: color-mix(in srgb, var(--alloy-color-surface-panel) 64%, transparent);
-  --alloy-glass-fill-strong: color-mix(in srgb, var(--alloy-color-surface-panel) 84%, transparent);
-  --alloy-glass-fill-soft: color-mix(in srgb, var(--alloy-color-surface-panel) 48%, transparent);
-  --alloy-glass-control: color-mix(in srgb, var(--alloy-color-text-primary) 7%, transparent);
-  --alloy-glass-control-hover: color-mix(in srgb, var(--alloy-color-text-primary) 12%, transparent);
-  --alloy-glass-rim: color-mix(in srgb, var(--alloy-color-text-primary) 12%, transparent);
-  --alloy-glass-rim-strong: color-mix(in srgb, var(--alloy-color-text-primary) 20%, transparent);
-  /* Flat material: depth comes from the fill, the rim and the shadow — no specular sheen, no
-     top-edge catch. A white gloss on a translucent pane reads as plastic, especially in dark. */
-  --alloy-glass-sheen: linear-gradient(168deg, transparent, transparent);
-  --alloy-glass-highlight: inset 0 0 0 0 transparent;
-  /* The brand mark is a solid accent tile rather than a floating layer, so it keeps one top-edge
-     catch even though the flat material removed it everywhere else. */
-  --alloy-brand-highlight: inset 0 1px 0
-    color-mix(in srgb, var(--alloy-color-text-on-accent) 35%, transparent);
-  --alloy-glass-shadow:
-    0 1px 2px rgba(9, 15, 30, 0.05), 0 20px 56px -26px rgba(9, 15, 30, 0.42);
-  --alloy-glass-shadow-soft: 0 1px 2px rgba(9, 15, 30, 0.04), 0 8px 24px -14px rgba(9, 15, 30, 0.3);
-  --alloy-glass-radius-shell: 26px;
-  --alloy-glass-radius-panel: 18px;
-  --alloy-glass-radius-control: 12px;
+  --alloy-glass-filter: none;
+  --alloy-glass-filter-strong: none;
+  --alloy-glass-fill: var(--alloy-color-surface-panel);
+  --alloy-glass-fill-strong: var(--alloy-color-surface-elevated);
+  --alloy-glass-fill-soft: var(--alloy-color-surface-subtle);
+  --alloy-glass-control: var(--alloy-color-surface-subtle);
+  --alloy-glass-control-hover: var(--alloy-color-surface-hover);
+  --alloy-glass-rim: var(--alloy-color-border-hairline, var(--alloy-color-border-subtle));
+  --alloy-glass-rim-strong: var(--alloy-color-border-prominent);
+  --alloy-glass-sheen: linear-gradient(transparent, transparent);
+  --alloy-glass-highlight: 0 0 0 0 transparent;
+  --alloy-brand-highlight: 0 0 0 0 transparent;
+  --alloy-glass-shadow: var(--alloy-elevation-lg);
+  --alloy-glass-shadow-soft: var(--alloy-elevation-md);
+  --alloy-glass-radius-shell: var(--alloy-radii-xl);
+  --alloy-glass-radius-panel: var(--alloy-radii-xl);
+  --alloy-glass-radius-control: var(--alloy-radii-md);
   --alloy-shell-edge: 16px;
-  /* The chrome panes: lightly transparent so the aurora drifts behind the rail, list and side panel,
-     while the room rows and header still read at 12-13px. Not a card: no radius, no shadow. */
-  --alloy-chrome-surface: color-mix(in srgb, var(--alloy-color-surface-panel) 86%, transparent);
-  --alloy-chrome-surface-strong: color-mix(
-    in srgb,
-    var(--alloy-color-surface-panel) 90%,
-    transparent
-  );
-  --alloy-chrome-filter: blur(26px) saturate(160%);
-  /* The conversation pane: most of the canvas colour, a little of the aurora, no legibility gamble. */
-  --alloy-chat-surface: color-mix(in srgb, var(--alloy-color-surface-canvas) 92%, transparent);
-  --alloy-chat-filter: blur(30px) saturate(140%);
-  --alloy-chat-rim: color-mix(in srgb, var(--alloy-color-text-primary) 8%, transparent);
-  /* Received bubbles carry a trace of the text colour, so they stay legible on the near-white
-     light canvas and on the dark card without a theme-specific rule. */
-  --alloy-bubble-other-surface: color-mix(
-    in srgb,
-    var(--alloy-color-bubble-other-background) 93%,
-    var(--alloy-color-text-primary)
-  );
-
-  /* Fine monochrome grain. It hides radial-gradient banding and gives the glass something to hold. */
-  --alloy-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.32'/%3E%3C/svg%3E");
-  /* A vivid aurora: chrome refracts the blooms, content sits on the calmer center. */
-  --alloy-canvas-art:
-    var(--alloy-grain),
-    radial-gradient(
-      46vw 40vw at 4% -6%,
-      color-mix(in srgb, var(--alloy-color-accent-primary) 82%, transparent),
-      transparent 66%
-    ),
-    radial-gradient(
-      40vw 36vw at 98% 2%,
-      color-mix(in srgb, var(--alloy-color-accent-secondary) 76%, transparent),
-      transparent 64%
-    ),
-    radial-gradient(
-      52vw 46vw at 78% 112%,
-      color-mix(in srgb, var(--alloy-color-text-link) 60%, transparent),
-      transparent 66%
-    ),
-    radial-gradient(
-      34vw 30vw at 0% 104%,
-      color-mix(in srgb, var(--alloy-color-status-mention) 34%, transparent),
-      transparent 66%
-    ),
-    linear-gradient(
-      155deg,
-      color-mix(in srgb, var(--alloy-color-surface-canvas) 88%, var(--alloy-color-accent-secondary)),
-      color-mix(in srgb, var(--alloy-color-surface-canvas) 92%, var(--alloy-color-text-link))
-    );
-}
-
-/* A near-opaque conversation pane is right over a light canvas, but on a dark theme the same 92%
-   leaves a black rectangle where the aurora cannot be seen. Dark themes expose a little more of the
-   wash so the rail, list and conversation stay readable as three layers; bubbles and the composer
-   keep their own opaque surfaces, and primary/secondary text stays far above 4.5:1 on the tint. */
-:root:not([data-theme='alloy-light']):not([data-theme='solarized-sand']) {
-  --alloy-chat-surface: color-mix(in srgb, var(--alloy-color-surface-canvas) 84%, transparent);
-  --alloy-chrome-surface: color-mix(in srgb, var(--alloy-color-surface-panel) 80%, transparent);
-  --alloy-chrome-surface-strong: color-mix(
-    in srgb,
-    var(--alloy-color-surface-panel) 86%,
-    transparent
-  );
-  /* Two restrained blooms, not four neon ones: at full strength the aurora reads as a glossy wash
-     over the dark panes, which is exactly the plastic look dark themes should avoid. */
-  --alloy-canvas-art:
-    var(--alloy-grain),
-    radial-gradient(
-      46vw 40vw at 4% -6%,
-      color-mix(in srgb, var(--alloy-color-accent-primary) 42%, transparent),
-      transparent 66%
-    ),
-    radial-gradient(
-      52vw 46vw at 88% 108%,
-      color-mix(in srgb, var(--alloy-color-text-link) 30%, transparent),
-      transparent 68%
-    ),
-    linear-gradient(
-      155deg,
-      color-mix(in srgb, var(--alloy-color-surface-canvas) 92%, var(--alloy-color-accent-secondary)),
-      var(--alloy-color-surface-canvas)
-    );
-}
-
-/* AMOLED keeps a true pure-black canvas without glowing aurora gradients. */
-:root[data-theme='alloy-amoled'], :root[data-theme='cyber-amoled'] {
+  --alloy-chrome-surface: var(--alloy-color-surface-panel);
+  --alloy-chrome-surface-strong: var(--alloy-color-surface-panel);
+  --alloy-chrome-filter: none;
+  --alloy-chat-surface: var(--alloy-color-surface-canvas);
+  --alloy-chat-filter: none;
+  --alloy-chat-rim: var(--alloy-color-border-hairline, var(--alloy-color-border-subtle));
+  --alloy-bubble-other-surface: var(--alloy-color-bubble-other-background);
   --alloy-canvas-art: var(--alloy-color-surface-canvas);
-}
-
-/* Reduced transparency and engines without backdrop-filter keep the layout but drop the glass.
-   The dark-material rule above is more specific than these, so it is named again here: without
-   that, a dark theme would keep its translucency even when the user asks for none. */
-@media (prefers-reduced-transparency: reduce) {
-  :root,
-  :root:not([data-theme='alloy-light']):not([data-theme='solarized-sand']) {
-    --alloy-glass-filter: none;
-    --alloy-glass-filter-strong: none;
-    --alloy-glass-fill: var(--alloy-color-surface-panel);
-    --alloy-glass-fill-strong: var(--alloy-color-surface-panel);
-    --alloy-glass-fill-soft: var(--alloy-color-surface-subtle);
-    --alloy-glass-control: var(--alloy-color-surface-subtle);
-    --alloy-glass-control-hover: var(--alloy-color-surface-hover);
-    --alloy-chrome-surface: var(--alloy-color-surface-panel);
-    --alloy-chrome-surface-strong: var(--alloy-color-surface-panel);
-    --alloy-chrome-filter: none;
-    --alloy-chat-surface: var(--alloy-color-surface-canvas);
-    --alloy-chat-filter: none;
-    --alloy-bubble-other-surface: var(--alloy-color-bubble-other-background);
-    --alloy-canvas-art: var(--alloy-color-surface-canvas);
-  }
-}
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  :root,
-  :root:not([data-theme='alloy-light']):not([data-theme='solarized-sand']) {
-    --alloy-glass-filter: none;
-    --alloy-glass-filter-strong: none;
-    --alloy-glass-fill: var(--alloy-color-surface-panel);
-    --alloy-glass-fill-strong: var(--alloy-color-surface-panel);
-    --alloy-glass-fill-soft: var(--alloy-color-surface-subtle);
-    --alloy-glass-control: var(--alloy-color-surface-subtle);
-    --alloy-glass-control-hover: var(--alloy-color-surface-hover);
-    --alloy-chrome-surface: var(--alloy-color-surface-panel);
-    --alloy-chrome-surface-strong: var(--alloy-color-surface-panel);
-    --alloy-chrome-filter: none;
-    --alloy-chat-surface: var(--alloy-color-surface-canvas);
-    --alloy-chat-filter: none;
-    --alloy-bubble-other-surface: var(--alloy-color-bubble-other-background);
-    --alloy-canvas-art: var(--alloy-color-surface-canvas);
-  }
 }
 
 /* Phones get a wider bubble: the reading column is the whole screen. */

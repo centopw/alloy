@@ -7,7 +7,7 @@
   import { shortcutLabel } from '$lib/platform/shortcuts';
   import type { MenuItem } from '$lib/stores/contextmenu.svelte';
   import { membersStore } from '$lib/stores/members.svelte';
-  import { networkBadge, networkName, roomsStore, roomTitle } from '$lib/stores/rooms.svelte';
+  import { networkName, roomsStore, roomTitle } from '$lib/stores/rooms.svelte';
   import { resolveAvatar } from '$lib/stores/avatars.svelte';
   import { ui } from '$lib/stores/ui.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
@@ -117,7 +117,10 @@
         <span class="title-line">
           <span class="title">{title}</span>
           {#if !phone}
-            <span class="net" aria-label={networkName(room.network)} title={networkName(room.network)}>{networkBadge(room.network)}</span>
+            <span class="net" data-network={room.network}>
+              <span class="net-dot" aria-hidden="true"></span>
+              <span class="net-name">{networkName(room.network)}</span>
+            </span>
           {/if}
         </span>
         {#if subtitle}
@@ -240,16 +243,39 @@
     letter-spacing: -0.01em;
     color: var(--alloy-color-text-primary);
   }
-  /* The network a chat belongs to, as text (ADR 0001: no decorative icons). */
+  /* Source identification (ADR 0023): dot plus platform name, never colour alone. */
   .net {
     flex: none;
-    padding: 0 var(--alloy-spacing-scale-1);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px; /* token-audit: optical spacing between 7px source dot and source label */
+    padding: 2px var(--alloy-spacing-scale-2);
     border: 1px solid var(--alloy-chat-rim);
-    border-radius: var(--alloy-radii-sm);
-    color: var(--alloy-color-text-muted);
-    font-size: 10px;
-    font-weight: var(--alloy-typography-weight-semibold);
-    line-height: 15px;
+    border-radius: var(--alloy-radii-full);
+    background: var(--alloy-color-surface-subtle);
+    color: var(--alloy-color-text-secondary);
+    font-size: var(--alloy-typography-size-xs);
+    font-weight: var(--alloy-typography-weight-medium);
+    line-height: 1;
+  }
+  .net-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: var(--alloy-radii-full);
+    background: var(--alloy-color-text-muted);
+    flex: none;
+  }
+  .net[data-network='telegram'] .net-dot {
+    background: var(--alloy-color-source-telegram);
+  }
+  .net[data-network='telegram'] .net-name {
+    color: var(--alloy-color-source-telegram-text);
+  }
+  .net[data-network='messenger'] .net-dot {
+    background: var(--alloy-color-source-messenger);
+  }
+  .net[data-network='messenger'] .net-name {
+    color: var(--alloy-color-source-messenger-text);
   }
   /* The one subtitle line: the topic's forum, or a forum's topic count. It sits directly under the
      title inside the same text column, so it shares the title's left edge on every viewport. */

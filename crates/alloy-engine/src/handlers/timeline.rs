@@ -449,9 +449,31 @@ async fn cancel_send(
         ));
     }
 
+    // A send whose bytes the engine copied into its own directory owns that copy until the
+    // upload is final. Cancelling is final, so the copy goes with the row — `perform` deletes it
+    // on a normal finish, and a cancel must not leave it behind.
+    let temporary_attachment = ctx
+        .store
+        .pending_outbox_for_chat(&chat.chat_id)
+        .await
+        .map_err(map_store)?
+        .into_iter()
+        .find(|item| item.txn_id == txn_id)
+        .and_then(|item| {
+            serde_json::from_value::<support::OutboxAttachment>(
+                item.payload.get("attachment")?.clone(),
+            )
+            .ok()
+        })
+        .filter(|attachment| attachment.temporary)
+        .map(|attachment| attachment.path);
+
     match ctx.store.delete_outbox(txn_id).await {
         Ok(()) | Err(StoreError::NotFound(_)) => {}
         Err(err) => return Err(map_store(err)),
+    }
+    if let Some(path) = temporary_attachment {
+        remove_stored_file(&path);
     }
     ctx.store
         .delete_local_message(&message.message_id)
@@ -460,6 +482,15 @@ async fn cancel_send(
     ctx.bus.timeline(&chat.chat_id);
     ctx.bus.chats();
     Ok(EngineResponse::SendCancelled)
+}
+
+/// Deletes a file the engine created for an upload. A missing file is already the wanted state.
+fn remove_stored_file(path: &str) {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => tracing::warn!(path, error = %err, "cannot remove a cancelled attachment"),
+    }
 }
 
 async fn mark_read(

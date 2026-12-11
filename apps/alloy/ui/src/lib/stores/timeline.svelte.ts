@@ -75,6 +75,20 @@ export function readersByEvent(items: readonly TimelineItemDto[]): Map<EventIdKe
   return result;
 }
 
+/**
+ * The selected rows, in timeline order. One membership test per row against a Set of the selected
+ * ids: the cost is O(rows) whatever the selection size, never O(rows × selections) as a scan of the
+ * id array per row would be. Local echoes (no event id) are never selectable.
+ */
+export function selectedRows(
+  items: readonly TimelineItemDto[],
+  selected: ReadonlySet<EventIdKey>
+): TimelineItemDto[] {
+  const out: TimelineItemDto[] = [];
+  for (const item of items) if (item.event_id && selected.has(item.event_id)) out.push(item);
+  return out;
+}
+
 type EventIdKey = string;
 
 /** Event id of your newest sent message, or null. */
@@ -180,6 +194,8 @@ class TimelineStore {
   /** Multi-select: event ids chosen while selection mode is on. */
   selecting = $state(false);
   selectedIds = $state<string[]>([]);
+  /** The same selection as a Set: one constant-time test per row, not a scan per row. */
+  selectedIdSet = $derived(new Set(this.selectedIds));
   /** Messages waiting for the "Delete for everyone?" confirmation. */
   pendingDelete = $state<TimelineItemDto[] | null>(null);
   /** What `GetPinnedMessages` returned for the open room; see `pinned` for the live view. */
@@ -192,7 +208,7 @@ class TimelineStore {
   /** Your newest sent message; only it shows the "seen by" avatars. */
   lastOwnEventId = $derived(lastOwnEventId(this.items));
   /** The selected messages in timeline order. */
-  selectedItems = $derived(this.items.filter((i) => !!i.event_id && this.selectedIds.includes(i.event_id)));
+  selectedItems = $derived(selectedRows(this.items, this.selectedIdSet));
   /** The newest event a read position was confirmed for; it is not published twice. */
   lastReceiptEvent = $state<string | null>(null);
   /** Why the last read position could not be published, shown next to the timeline's other failures. */
@@ -262,9 +278,14 @@ class TimelineStore {
     this.batcher = batcher;
     const sub = new Subscription<TimelineDiffEvent>((e) => e.payload.subscription_id, (e) => batcher.push(e));
     this.sub = sub;
-    this.unlisten = client.subscribe((e) => {
-      if (e.type === 'TimelineDiff' && e.payload.room_id === roomId) sub.push(e);
-    });
+    this.unlisten = client.subscribe(
+      (e) => {
+        if (e.type === 'TimelineDiff' && e.payload.room_id === roomId) sub.push(e);
+      },
+      // Its own room's diffs only: another room's timeline and the account feed never reach this
+      // handler, and the router does not compute its keys for nothing.
+      { room: roomId, accountWide: false },
+    );
     try {
       const res = expect(
         await client.invoke({ action: 'SubscribeTimeline', params: { room_id: roomId } }),
@@ -431,6 +452,10 @@ class TimelineStore {
   /**
    * Sends a recorded clip as a voice message: the shell writes it to a temp file, the engine copies
    * it into the store and hands it to the connector.
+   *
+   * The strip lives from the queue call until the timeline reports the message Sent or Failed (see
+   * `uploadsStore.observeRows`); this call only queues, so ending here would hide the upload before
+   * any byte moves. A failed call queued nothing, so that ends it.
    */
   async sendVoice(clip: VoiceClip) {
     const roomId = this.roomId;
@@ -444,9 +469,8 @@ class TimelineStore {
         params: { room_id: roomId, file_path: path, duration_ms: clip.durationMs, txn_id: txnId },
       });
     } catch (e) {
-      this.setError(e);
-    } finally {
       uploadsStore.end(txnId);
+      this.setError(e);
     }
   }
 
@@ -467,9 +491,8 @@ class TimelineStore {
         },
       });
     } catch (e) {
-      this.setError(e);
-    } finally {
       uploadsStore.end(txnId);
+      this.setError(e);
     }
   }
 
@@ -509,7 +532,7 @@ class TimelineStore {
   }
 
   toggleSelect(eventId: string) {
-    this.selectedIds = this.selectedIds.includes(eventId)
+    this.selectedIds = this.selectedIdSet.has(eventId)
       ? this.selectedIds.filter((id) => id !== eventId)
       : [...this.selectedIds, eventId];
     if (this.selectedIds.length === 0) this.selecting = false;
@@ -535,6 +558,7 @@ class TimelineStore {
     if (!this.roomId || !txnId) return;
     await client
       .invoke({ action: 'CancelSend', params: { room_id: this.roomId, txn_id: txnId } })
+      .then(() => uploadsStore.end(txnId))
       .catch((e) => {
         this.setError(e);
       });

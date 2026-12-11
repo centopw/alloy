@@ -1,4 +1,5 @@
 import { client } from '../ipc/index.js';
+import { connectivity } from './connectivity.svelte.js';
 import type {
   Account,
   AccountId,
@@ -48,12 +49,10 @@ export function networkLabel(network: Network): string {
  * Account and login lifecycle on protocol v2: the connected accounts, their live connection
  * status, the onboarding overlay, and the login attempt being answered.
  */
-class SessionStore {
+export class SessionStore {
   phase = $state<Phase>('booting');
   /** Every locally stored account, newest last, as `ListAccounts`/`AccountsChanged` give it. */
   accounts = $state<Account[]>([]);
-  /** Live connector status per account; an account without an event has no entry yet. */
-  statuses = $state<Record<AccountId, ConnectionStatus>>({});
   /** The networks this build can offer, with readiness and any setup they still need. */
   networks = $state<NetworkInfoDto[]>([]);
   /** The Telegram application pair in effect; null until `refreshTelegramApp` ran. */
@@ -72,6 +71,11 @@ class SessionStore {
   loginError = $state<string | null>(null);
   loginBusy = $state(false);
 
+  /** Live connector status per account; delegates to `connectivity` as the single status source. */
+  get statuses(): Record<AccountId, ConnectionStatus> {
+    return connectivity.statuses;
+  }
+
   /** At least one stored account lost its session; the app offers Reconnect instead of a login wall. */
   needsRelogin = $derived(this.accounts.some((a) => a.state === 'needs_relogin'));
 
@@ -88,7 +92,7 @@ class SessionStore {
         return;
       }
       if (event.type === 'ConnectionStatus') {
-        this.statuses[event.payload.account_id] = event.payload.status;
+        connectivity.noteStatus(event.payload.account_id, event.payload.status);
       }
     });
     await this.refreshAccounts();
@@ -348,8 +352,8 @@ class SessionStore {
   private applyAccounts(accounts: Account[]) {
     this.accounts = accounts;
     const present = new Set(accounts.map((a) => a.id));
-    for (const id of Object.keys(this.statuses)) {
-      if (!present.has(id)) delete this.statuses[id];
+    for (const id of Object.keys(connectivity.statuses)) {
+      if (!present.has(id)) connectivity.forgetAccount(id);
     }
   }
 
@@ -361,7 +365,7 @@ class SessionStore {
 
   private dropAccount(accountId: AccountId) {
     this.accounts = this.accounts.filter((a) => a.id !== accountId);
-    delete this.statuses[accountId];
+    connectivity.forgetAccount(accountId);
   }
 
   /** First sign-in is onboarding; with an account stored the app is the screen. */

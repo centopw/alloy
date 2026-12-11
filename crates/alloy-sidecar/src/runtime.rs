@@ -9,7 +9,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use alloy_connector::{
@@ -97,6 +97,30 @@ struct State {
     restarts: VecDeque<Instant>,
 }
 
+/// Tears the child down when the last handle to the runtime goes, so a connector dropped without
+/// [`Runtime::stop`] — a failed login, a replaced account, a cancelled restore — cannot leave a
+/// live sidecar behind for the rest of the host process.
+///
+/// Nothing long-lived holds a strong reference (the reader and the restart loop hold [`Weak`]), so
+/// this runs exactly when the last `SidecarConnector` (or engine clone) is dropped. Teardown is
+/// immediate, not graceful: stdin is closed by dropping the writer and the child is sent SIGKILL
+/// straight away. A child that happens to observe the EOF before the signal lands may exit on its
+/// own; one that does not is killed. tokio reaps the orphan on its next driver turn.
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        let state = self.state.get_mut();
+        state.writer.take();
+        if let Some(mut child) = state.child.take()
+            && let Err(error) = child.start_kill()
+        {
+            tracing::debug!(
+                target: "alloy_sidecar",
+                "cannot terminate the sidecar as its runtime drops: {error}"
+            );
+        }
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         Self {
@@ -120,9 +144,8 @@ impl Default for State {
 ///
 /// The replaced process serves the same account against the same E2EE store, so it must not outlive
 /// its handle: its read loop stops at the generation check, so nothing else would end it, and
-/// `kill_on_drop` only fires when the handle is finally dropped. Closing its stdin first lets a
-/// well-behaved sidecar exit on EOF; the kill covers one that would not, and reaps it now instead
-/// of whenever the runtime gets around to it.
+/// `kill_on_drop` only fires when the handle is finally dropped. Stdin closes, then the child is
+/// signalled and promptly reaped instead of waiting for the runtime to drop the handle.
 async fn retire_replaced(child: Option<Child>, writer: Option<Arc<Mutex<ChildStdin>>>) {
     drop(writer);
     if let Some(mut replaced) = child
@@ -196,62 +219,94 @@ impl Runtime {
 
         process::forward_stderr(stderr);
 
-        let runtime = Arc::clone(self);
+        // The reader holds only a weak reference: a strong one would keep the runtime — and with
+        // it the child, stdin and `kill_on_drop` — alive for as long as the pipe is open, which is
+        // forever when the peer never writes again. Dropping the last connector handle then stops
+        // the child instead of orphaning it.
+        let runtime = Arc::downgrade(self);
         tokio::spawn(async move {
-            runtime.read_loop(generation, stdout).await;
+            Self::read_loop(runtime, generation, stdout).await;
         });
     }
 
     /// Reads frames until the pipe closes, then hands control to the supervisor.
     ///
+    /// Holds only a [`Weak`] reference between reads: a strong one would outlive the connector and
+    /// keep the runtime — and the child it owns — alive. Dropping the last handle makes the next
+    /// upgrade fail and the loop returns without touching a runtime that is already gone.
+    ///
     /// Only a broken framing contract — a line over the limit, a line that is not UTF-8, or a
     /// decodable frame that breaks the protocol rules — replaces the process. A line that simply
     /// does not decode is skipped, because the sidecar may be emitting its own diagnostics on the
     /// protocol pipe and one stray line must not cost the whole session.
-    async fn read_loop(self: Arc<Self>, generation: u64, mut stdout: BufReader<ChildStdout>) {
+    async fn read_loop(runtime: Weak<Self>, generation: u64, mut stdout: BufReader<ChildStdout>) {
         loop {
+            let Some(strong) = runtime.upgrade() else {
+                return;
+            };
+            let current = strong.is_current(generation).await;
+            drop(strong);
+            if !current {
+                return;
+            }
+
             let bytes = match process::read_line_limited(&mut stdout, MAX_LINE_BYTES).await {
                 Ok(LineRead::Line(bytes)) => bytes,
                 Ok(LineRead::TooLong) => {
-                    self.disconnect(
-                        generation,
-                        Failure::Protocol(format!(
-                            "the sidecar sent a frame longer than {limit} bytes",
-                            limit = MAX_LINE_BYTES
-                        )),
-                    )
-                    .await;
+                    let Some(runtime) = runtime.upgrade() else {
+                        return;
+                    };
+                    runtime
+                        .disconnect(
+                            generation,
+                            Failure::Protocol(format!(
+                                "the sidecar sent a frame longer than {limit} bytes",
+                                limit = MAX_LINE_BYTES
+                            )),
+                        )
+                        .await;
                     return;
                 }
                 Ok(LineRead::Eof) => {
-                    self.disconnect(generation, Failure::Exited).await;
+                    let Some(runtime) = runtime.upgrade() else {
+                        return;
+                    };
+                    runtime.disconnect(generation, Failure::Exited).await;
                     return;
                 }
                 Err(error) => {
-                    self.disconnect(
-                        generation,
-                        Failure::Transport(format!("cannot read from the sidecar: {error}")),
-                    )
-                    .await;
+                    let Some(runtime) = runtime.upgrade() else {
+                        return;
+                    };
+                    runtime
+                        .disconnect(
+                            generation,
+                            Failure::Transport(format!("cannot read from the sidecar: {error}")),
+                        )
+                        .await;
                     return;
                 }
             };
 
-            if !self.is_current(generation).await {
+            let Some(runtime) = runtime.upgrade() else {
+                return;
+            };
+            if !runtime.is_current(generation).await {
                 return;
             }
 
             let text = match std::str::from_utf8(&bytes) {
                 Ok(text) => text,
                 Err(_) => {
-                    self.disconnect(
-                        generation,
-                        Failure::Protocol(format!(
-                            "the sidecar sent a frame that is not UTF-8: {line}",
-                            line = process::describe_line(&bytes)
-                        )),
-                    )
-                    .await;
+                    runtime
+                        .disconnect(
+                            generation,
+                            Failure::Protocol(format!(
+                                "the sidecar sent a frame that is not UTF-8: {line}",
+                                line = process::describe_line(&bytes)
+                            )),
+                        )
+                        .await;
                     return;
                 }
             };
@@ -272,8 +327,10 @@ impl Runtime {
                 }
             };
 
-            if let Err(reason) = self.handle_frame(frame).await {
-                self.disconnect(generation, Failure::Protocol(reason)).await;
+            if let Err(reason) = runtime.handle_frame(frame).await {
+                runtime
+                    .disconnect(generation, Failure::Protocol(reason))
+                    .await;
                 return;
             }
         }
@@ -362,87 +419,138 @@ impl Runtime {
         .await;
 
         if auto_restart {
-            let runtime = Arc::clone(self);
-            tokio::spawn(runtime.restart_loop());
+            tokio::spawn(self.restart_loop());
         }
     }
 
     /// Respawns the sidecar with exponential backoff while the restart budget allows it.
     ///
+    /// The future keeps only a [`Weak`] reference between backoff steps, so a connector dropped
+    /// while the loop waits ends the runtime (and its child) instead of being held alive until the
+    /// loop gives up.
+    ///
     /// The future is boxed deliberately: `install` → `read_loop` → `disconnect` → `restart_loop`
     /// → `bring_up` → `install` is a cycle in the async fn types, so proving the spawned futures
     /// `Send` would recurse forever. A boxed `dyn Future + Send` ends the auto-trait computation
     /// at this edge.
-    fn restart_loop(self: Arc<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    fn restart_loop(self: &Arc<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let runtime = Arc::downgrade(self);
         Box::pin(async move {
             let mut attempt: u32 = 0;
+            // `false` once a relaunch produced a live process whose session could not be resumed:
+            // the retry then replays against the process already running instead of replacing it.
+            let mut relaunch = true;
             loop {
-                if !self.restart_allowed().await {
+                let Some(self_) = runtime.upgrade() else {
+                    return;
+                };
+                if !self_.restart_allowed().await {
                     return;
                 }
-                if !self.claim_restart().await {
-                    self.deliver(ConnectorEvent::Connection {
-                        state: ConnectionState::Offline {
-                            reason: CRASHED_REPEATEDLY.to_string(),
-                            // How many relaunches were spent, which is the retry count the user
-                            // waited through; zero means nothing was retried. Nothing follows this
-                            // report, so there is no next delay to name.
-                            attempt: (attempt > 0).then_some(attempt),
-                            next_retry_millis: None,
-                        },
-                    })
-                    .await;
+                if relaunch && !self_.claim_restart().await {
+                    self_
+                        .deliver(ConnectorEvent::Connection {
+                            state: ConnectionState::Offline {
+                                reason: CRASHED_REPEATEDLY.to_string(),
+                                // How many relaunches were spent, which is the retry count the user
+                                // waited through; zero means nothing was retried. Nothing follows
+                                // this report, so there is no next delay to name.
+                                attempt: (attempt > 0).then_some(attempt),
+                                next_retry_millis: None,
+                            },
+                        })
+                        .await;
                     return;
                 }
 
                 attempt += 1;
-                sleep(backoff(attempt)).await;
+                let delay = backoff(attempt);
+                // Reported before every wait, so the UI shows the real attempt count and the
+                // delay this loop is about to serve instead of a constant "reconnecting".
+                self_
+                    .deliver(ConnectorEvent::Connection {
+                        state: ConnectionState::Offline {
+                            reason: if relaunch {
+                                "the sidecar is restarting".to_string()
+                            } else {
+                                "the session could not be resumed".to_string()
+                            },
+                            attempt: Some(attempt),
+                            next_retry_millis: Some(delay.as_millis() as u64),
+                        },
+                    })
+                    .await;
+                // The backoff must not pin the process: if the connector goes away meanwhile the
+                // runtime is dropped, the child is torn down, and the upgrade below fails.
+                drop(self_);
+                sleep(delay).await;
 
-                if !self.restart_allowed().await {
+                let Some(self_) = runtime.upgrade() else {
+                    return;
+                };
+                if !self_.restart_allowed().await {
                     return;
                 }
 
-                match self.bring_up().await {
-                    Ok(()) => {
-                        // `install` bumps the generation, so a `stop` or another disconnect landing
-                        // between it and the replay fails the pending request with the stop
-                        // sentinel even though the process is healthy. One retry recovers from
-                        // that race; a sidecar that is running with no session is reported.
-                        match self.replay().await {
-                            Ok(()) => {}
-                            Err(error) if is_stopped_transport(&error) => {
-                                if let Err(error) = self.replay().await {
-                                    let network = self.identity.network;
-                                    tracing::error!(
-                                        target: "alloy_sidecar",
-                                        "the sidecar restarted but the {network} account is \
-                                         still offline: the session could not be resumed twice: \
-                                         {error}"
-                                    );
-                                }
-                            }
-                            Err(error) => {
-                                tracing::warn!(
-                                    target: "alloy_sidecar",
-                                    "the sidecar restarted but the session could not be resumed: {error}"
-                                );
-                            }
-                        }
+                if relaunch && let Err(error) = self_.bring_up().await {
+                    tracing::warn!(
+                        target: "alloy_sidecar",
+                        "cannot restart the sidecar: {error}"
+                    );
+                    continue;
+                }
+
+                // `install` bumps the generation, so a `stop` landing between it and the replay
+                // fails the pending request with the stop sentinel. That is a `Network` error like
+                // any other: it is retried in the loop, which exits at the top as soon as `stop`
+                // cleared `auto_restart`.
+                match self_.replay().await {
+                    Ok(()) => return,
+                    Err(ConnectorError::Unauthorized) => {
+                        // No automatic retry can revive a dead session: say so once and stay down.
+                        self_
+                            .deliver(ConnectorEvent::Connection {
+                                state: ConnectionState::NeedsRelogin,
+                            })
+                            .await;
                         return;
                     }
-                    Err(error) => {
+                    Err(error) if self_.retry_replay(&error) => {
                         tracing::warn!(
                             target: "alloy_sidecar",
-                            "cannot restart the sidecar: {error}"
+                            "the sidecar restarted but the session could not be resumed: {error}"
                         );
+                        // Replay on the live process when it is still there; when it has gone too,
+                        // the next attempt needs a fresh one.
+                        relaunch = self_.state.lock().await.writer.is_none();
+                    }
+                    Err(error) => {
+                        let network = self_.identity.network;
+                        tracing::warn!(
+                            target: "alloy_sidecar",
+                            "the sidecar restarted but the {network} session could not be resumed \
+                             and cannot be retried: {error}"
+                        );
+                        return;
                     }
                 }
             }
         })
     }
 
+    /// Whether a failed `replay` is worth another attempt on the running process.
+    fn retry_replay(&self, error: &ConnectorError) -> bool {
+        matches!(
+            error,
+            ConnectorError::Network { .. } | ConnectorError::RateLimited { .. }
+        )
+    }
+
     /// Re-establishes the session and live updates on a freshly launched process.
-    async fn replay(&self) -> Result<(), ConnectorError> {
+    ///
+    /// `Online` is not reported here: only the sidecar knows when its network stream is live, and
+    /// it reports that itself once `start` connects.
+    async fn replay(self: &Arc<Self>) -> Result<(), ConnectorError> {
         let (started, session) = {
             let state = self.state.lock().await;
             (state.started, state.session.clone())
@@ -457,10 +565,6 @@ impl Runtime {
         self.request("restore", json!({ "session": session }))
             .await?;
         self.request("start", json!({})).await?;
-        self.deliver(ConnectorEvent::Connection {
-            state: ConnectionState::Online,
-        })
-        .await;
         Ok(())
     }
 
@@ -471,10 +575,13 @@ impl Runtime {
         events: Sender<ConnectorEvent>,
     ) -> Result<(), ConnectorError> {
         let (running, session) = {
-            let state = self.state.lock().await;
+            let mut state = self.state.lock().await;
             if state.logged_out {
                 return Err(ConnectorError::Unauthorized);
             }
+            // An explicit start is the user asking for a fresh attempt, so it re-opens the restart
+            // budget a crash loop spent; the rolling window still caps the rate.
+            state.restarts.clear();
             (state.writer.is_some(), state.session.clone())
         };
         if !running {
@@ -508,7 +615,7 @@ impl Runtime {
     }
 
     /// Stops live updates and terminates the child process.
-    pub(crate) async fn stop(&self) -> Result<(), ConnectorError> {
+    pub(crate) async fn stop(self: &Arc<Self>) -> Result<(), ConnectorError> {
         let has_transport = {
             let mut state = self.state.lock().await;
             state.started = false;
@@ -560,15 +667,25 @@ impl Runtime {
     /// No logout request is sent: this host serves Messenger, and the library refuses to unlink a
     /// Messenger-credentialled E2EE client ("can't logout with Messenger credentials"), deleting
     /// nothing when it does. There is no remote state to revoke, so the sign-out is local teardown.
-    pub(crate) async fn logout(&self) -> Result<(), ConnectorError> {
+    pub(crate) async fn logout(self: &Arc<Self>) -> Result<(), ConnectorError> {
         let result = self.stop().await;
         self.state.lock().await.logged_out = true;
         result
     }
 
     /// Sends one request and waits for its response.
-    async fn request(&self, method: &str, params: Value) -> Result<Value, ConnectorError> {
-        let (id, writer, receiver) = {
+    ///
+    /// Writing the frame and waiting for the answer share one `request_timeout` budget. A write
+    /// that blocks (a sidecar that stopped draining stdin) is therefore bounded too, and both a
+    /// write timeout and a write error such as `EPIPE` leave the pipe unusable, so the transport is
+    /// disconnected instead of kept with a wedged stdin. A response timeout alone still leaves the
+    /// process running: a sidecar that is merely slow is not killed.
+    async fn request(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, ConnectorError> {
+        let (id, generation, writer, receiver) = {
             let mut state = self.state.lock().await;
             let writer = state
                 .writer
@@ -578,9 +695,10 @@ impl Runtime {
                 })?;
             let id = state.next_id;
             state.next_id += 1;
+            let generation = state.generation;
             let (sender, receiver) = oneshot::channel();
             state.pending.insert(id, sender);
-            (id, writer, receiver)
+            (id, generation, writer, receiver)
         };
 
         let frame = Frame::Request {
@@ -588,11 +706,21 @@ impl Runtime {
             method: method.to_string(),
             params,
         };
-        if let Err(error) = write_frame(&writer, &frame).await {
+        let write = timeout(self.config.request_timeout, write_frame(&writer, &frame)).await;
+        let write_failure = match write {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(format!("cannot write to the sidecar: {error}")),
+            Err(_) => Some(format!(
+                "the sidecar did not accept `{method}` within {:?}",
+                self.config.request_timeout
+            )),
+        };
+        if let Some(message) = write_failure {
             self.state.lock().await.pending.remove(&id);
-            return Err(ConnectorError::Network {
-                message: format!("cannot write to the sidecar: {error}"),
-            });
+            drop(writer);
+            self.disconnect(generation, Failure::Transport(message.clone()))
+                .await;
+            return Err(ConnectorError::Network { message });
         }
 
         match timeout(self.config.request_timeout, receiver).await {
@@ -615,7 +743,7 @@ impl Runtime {
 
     /// Sends a request and decodes its result.
     pub(crate) async fn call<T: DeserializeOwned>(
-        &self,
+        self: &Arc<Self>,
         method: &str,
         params: Value,
     ) -> Result<T, ConnectorError> {
@@ -630,7 +758,7 @@ impl Runtime {
 
     /// Sends a request whose method returns nothing.
     pub(crate) async fn call_unit(
-        &self,
+        self: &Arc<Self>,
         method: &str,
         params: Value,
     ) -> Result<(), ConnectorError> {
@@ -707,13 +835,6 @@ impl Runtime {
         state.restarts.push_back(now);
         true
     }
-}
-
-/// Whether `error` is the message pending calls get when `stop`, or a replaced generation, takes
-/// the transport away. Only a replay that failed this way is worth one immediate retry: the
-/// process itself is untouched.
-fn is_stopped_transport(error: &ConnectorError) -> bool {
-    matches!(error, ConnectorError::Network { message } if message.as_str() == STOPPED)
 }
 
 /// Writes one frame, serialised with every other writer through the stdin mutex.

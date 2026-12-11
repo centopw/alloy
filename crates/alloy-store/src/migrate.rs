@@ -11,7 +11,7 @@ use crate::error::StoreError;
 use crate::model::now_ms;
 
 /// Highest schema version this binary knows how to produce.
-pub const CURRENT_SCHEMA_VERSION: u32 = 6;
+pub const CURRENT_SCHEMA_VERSION: u32 = 8;
 
 struct Migration {
     version: u32,
@@ -58,6 +58,16 @@ static MIGRATIONS: &[Migration] = &[
         name: "0006_account_history",
         sql: include_str!("../migrations/0006_account_history.sql"),
     },
+    Migration {
+        version: 7,
+        name: "0007_media_thumbnails",
+        sql: include_str!("../migrations/0007_media_thumbnails.sql"),
+    },
+    Migration {
+        version: 8,
+        name: "0008_mirror_time_index",
+        sql: include_str!("../migrations/0008_mirror_time_index.sql"),
+    },
 ];
 
 /// Apply the PRAGMAs every connection needs. Call before any schema access.
@@ -66,6 +76,9 @@ pub(crate) fn configure(conn: &Connection) -> Result<(), StoreError> {
     conn.pragma_update(None, "foreign_keys", true)?;
     conn.pragma_update(None, "busy_timeout", 5000)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
+    // Bound the WAL file: without a limit it grows with the biggest write burst and is only
+    // truncated at a checkpoint. A per-connection runtime pragma, no migration.
+    conn.pragma_update(None, "journal_size_limit", 67_108_864i64)?;
     Ok(())
 }
 
@@ -162,4 +175,177 @@ pub(crate) fn current_version(conn: &mut Connection) -> Result<u32, StoreError> 
             row.get::<_, Option<u32>>(0)
         })?
         .unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CURRENT_SCHEMA_VERSION, MIGRATIONS, migrate};
+    use rusqlite::Connection;
+    use sha2::Digest;
+
+    /// Build a database that stopped at `version`, exactly as a device that has not reopened the
+    /// app since that release would look: every earlier migration applied and recorded with its own
+    /// checksum, nothing after it.
+    fn at_version(version: u32) -> Connection {
+        let conn = Connection::open_in_memory().expect("open in-memory database");
+        super::configure(&conn).expect("configure");
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                 version    INTEGER PRIMARY KEY,
+                 name       TEXT NOT NULL,
+                 checksum   TEXT NOT NULL,
+                 applied_at INTEGER NOT NULL
+             )",
+        )
+        .expect("create the history table");
+        for migration in MIGRATIONS.iter().filter(|m| m.version <= version) {
+            conn.execute_batch(migration.sql).expect("apply migration");
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, checksum, applied_at)
+                 VALUES (?1, ?2, ?3, 0)",
+                rusqlite::params![migration.version, migration.name, migration.checksum()],
+            )
+            .expect("record migration");
+        }
+        conn
+    }
+
+    fn seed(conn: &Connection) {
+        conn.execute_batch(
+            "INSERT INTO accounts (account_id, network, state, created_at, updated_at)
+             VALUES ('a1', 'telegram', 'active', 1, 1);
+             INSERT INTO chats (chat_id, account_id, remote_chat_id, kind)
+             VALUES ('c1', 'a1', 'r1', 'direct');
+             INSERT INTO messages (message_id, chat_id, sender_remote_id, sent_at, kind, body)
+             VALUES ('m1', 'c1', 'u1', 1700000000000, 'text', 'before the index');",
+        )
+        .expect("seed a message");
+    }
+
+    fn checksum_of(sql: &str) -> String {
+        format!("{:x}", sha2::Sha256::digest(sql.as_bytes()))
+    }
+
+    /// 0008 is a `CREATE INDEX` on a table devices already have: it must apply on top of 0007
+    /// without touching a row, and it must be recorded like every other migration.
+    #[test]
+    fn the_time_index_applies_over_a_v7_database_without_moving_data() {
+        let mut conn = at_version(7);
+        seed(&conn);
+        let before: Vec<(String, String, i64, Option<String>)> = conn
+            .prepare("SELECT message_id, chat_id, sent_at, body FROM messages ORDER BY seq")
+            .expect("prepare")
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .expect("query")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("collect");
+        assert_eq!(before.len(), 1, "the fixture must have a row to preserve");
+
+        let version = migrate(&mut conn).expect("migrate from 7 to the newest");
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+
+        let after: Vec<(String, String, i64, Option<String>)> = conn
+            .prepare("SELECT message_id, chat_id, sent_at, body FROM messages ORDER BY seq")
+            .expect("prepare")
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .expect("query")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("collect");
+        assert_eq!(after, before, "0008 must not change any message row");
+
+        let recorded: String = conn
+            .query_row(
+                "SELECT checksum FROM schema_migrations WHERE version = 8",
+                [],
+                |row| row.get(0),
+            )
+            .expect("version 8 is recorded");
+        assert_eq!(
+            recorded,
+            checksum_of(MIGRATIONS[7].sql),
+            "the recorded checksum must be the SHA-256 of the shipped file"
+        );
+
+        let index_sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_mirror_time'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("0008 creates the mirror index");
+        assert!(
+            index_sql.contains("(sent_at DESC, message_id DESC)"),
+            "unexpected index definition: {index_sql}"
+        );
+
+        // A re-open at the same version must be a no-op, not a re-application.
+        assert_eq!(
+            migrate(&mut conn).expect("second migrate"),
+            CURRENT_SCHEMA_VERSION
+        );
+    }
+
+    /// SHA-256 of every migration already in a released history, plus the one this slice ships.
+    /// A released file is append-only: if one of these moves, every device that applied it has a
+    /// `schema_migrations` row that no longer matches, and `migrate` refuses to open the database.
+    /// The pinned digest turns that silent edit into a failing test; adding a migration means
+    /// adding its line here, deliberately.
+    const RELEASED: &[(&str, &str)] = &[
+        (
+            "0001_init",
+            "17f13a5e6ffa4e2bb129a621b6c0544bfe6dd8f2d15a90d4330c95badef738cf",
+        ),
+        (
+            "0002_engine",
+            "6e923691cd5b846035a91f06629b65ef6baafc0bfa497ea138ca251d99032f02",
+        ),
+        (
+            "0003_pins",
+            "f98b3184c541a78a20abd3d03502b342f7f7e0d7eb9787c58ba2a31df1fa4d26",
+        ),
+        (
+            "0004_topics",
+            "8219968fe5659c36718801d5112cce79e5a1f311026d101bbc992cf538138955",
+        ),
+        (
+            "0005_tag_stamp",
+            "435281ffb82c92dcd7313c310c1dfabbb5588e5c5c31c06e78f0b3eb7d273260",
+        ),
+        (
+            "0006_account_history",
+            "eac8c66feb8587ad77c23a10164cd7517881454581ec2ecdefc61edbdb015048",
+        ),
+        (
+            "0007_media_thumbnails",
+            "c4f8916fb6a81b6d3c93e8c97aad3e024f89b8bf7e02746a46b880f7b195bc18",
+        ),
+        (
+            "0008_mirror_time_index",
+            "f0ab5ee8433a5ad0e28ce5fe81c48058142db536c2321620ae2a18f1bab4a61f",
+        ),
+    ];
+
+    #[test]
+    fn released_migrations_keep_their_checksums() {
+        for (name, expected) in RELEASED {
+            let migration = MIGRATIONS
+                .iter()
+                .find(|migration| migration.name == *name)
+                .unwrap_or_else(|| panic!("{name} is registered"));
+            assert_eq!(
+                &migration.checksum(),
+                expected,
+                "{name} was edited after release; devices that applied it will refuse to open"
+            );
+        }
+        assert_eq!(
+            RELEASED.len(),
+            MIGRATIONS.len(),
+            "a new migration needs its checksum pinned here"
+        );
+    }
 }

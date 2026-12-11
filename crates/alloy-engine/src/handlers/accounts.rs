@@ -11,7 +11,10 @@ use alloy_store::AccountState as StoreAccountState;
 use alloy_store::{AccountRecord, NewAccount};
 use uuid::Uuid;
 
-use crate::accounts::{account_dto, accounts_dto, start_stored_account, start_with_connector};
+use crate::accounts::{
+    account_dto, accounts_dto, handle_connector_start_error, start_stored_account_locked,
+    start_with_connector_raw,
+};
 use crate::context::EngineContext;
 use crate::convert;
 use crate::error::{EngineError, map_connector, map_store};
@@ -271,26 +274,35 @@ async fn complete_login(
     }
 
     // A connector that cannot start does not undo the login: the credentials are valid and
-    // stored, so the account exists and only its session needs attention. Its directory is the
-    // account directory, so it is kept for the next start.
-    if let Err(err) = start_with_connector(
-        ctx,
-        record.clone(),
-        attempt.connector,
-        Some(remote_user_id),
-        history,
-    )
-    .await
-    {
-        tracing::warn!(
-            account = %record.account_id,
-            error = %err.message,
-            "account was stored but its connector did not start"
-        );
-        let _ = ctx
-            .store
-            .update_account_state(&record.account_id, StoreAccountState::NeedsRelogin)
-            .await;
+    // stored, so the account exists. Only Unauthorized marks NeedsRelogin; retryable errors keep
+    // the account Active and schedule background startup retries.
+    let started = {
+        // A logout of this id, or a second login completing at the same time, must not interleave
+        // with this start: the account's lifecycle lock serialises them.
+        let _guard = ctx.accounts.lock_lifecycle(&record.account_id).await;
+        start_with_connector_raw(
+            ctx,
+            record.clone(),
+            attempt.connector,
+            Some(remote_user_id),
+            history,
+        )
+        .await
+    };
+    match started {
+        Ok(runtime) => {
+            // The login answer carries the account, and a caller that immediately lists rooms
+            // expects the first sync's chats to be there: wait for this account's sync only.
+            runtime.wait_initial_sync().await;
+        }
+        Err(err) => {
+            tracing::warn!(
+                account = %record.account_id,
+                error = %err,
+                "account was stored but its connector did not start"
+            );
+            handle_connector_start_error(ctx, record.clone(), err).await;
+        }
     }
 
     let record = ctx
@@ -327,8 +339,13 @@ async fn relink_account(
     }
     drop_directory(&attempt.dir);
 
+    // The whole relink is one lifecycle step: a startup restore, reconnect or logout of the same
+    // account waits for it, so the old runtime is never replaced while it is being read.
+    let _guard = ctx.accounts.lock_lifecycle(&existing.account_id).await;
+
     // The running connector still holds the old session; stop it before its secret is replaced so
-    // the restarted one is the only live connection.
+    // the restarted one is the only live connection. `remove` also awaits the old tasks, so the
+    // files they touch are quiescent before the new connector opens them.
     if let Some(runtime) = ctx.accounts.remove(&existing.account_id).await
         && let Err(err) = runtime.connector.stop().await
     {
@@ -382,17 +399,14 @@ async fn relink_account(
         .await
         .map_err(map_store)?
         .unwrap_or(existing);
-    // Same contract as a first login: stored credentials trump a connector that cannot start.
-    if let Err(err) = start_stored_account(ctx, record.clone()).await {
+    // Same contract as a first login: `start_stored_account` marks NeedsRelogin only on
+    // Unauthorized/Decrypt/missing secret and schedules background retry for transient failures.
+    if let Err(err) = start_stored_account_locked(ctx, record.clone()).await {
         tracing::warn!(
             account = %record.account_id,
             error = %err.message,
             "account was relinked but its connector did not start"
         );
-        let _ = ctx
-            .store
-            .update_account_state(&record.account_id, StoreAccountState::NeedsRelogin)
-            .await;
     }
 
     let record = ctx
@@ -427,17 +441,32 @@ async fn cancel_login(
     Ok(EngineResponse::LoginCancelled)
 }
 
-/// Restarts one account's connector after the user asked for it.
+/// Restarts one account's connector after the user asked for it, or immediately retries an
+/// `Active` account that is waiting in startup-retry backoff without a running connector yet.
 async fn reconnect(
     ctx: &EngineContext,
     account_id: &AccountId,
 ) -> Result<EngineResponse, EngineError> {
-    let runtime = ctx
-        .accounts
-        .get(&account_id.0)
+    // Serialised with a relink, a logout or a startup restore of the same account: two restarts of
+    // one connector would leave two sessions fighting over the same directory.
+    let _guard = ctx.accounts.lock_lifecycle(&account_id.0).await;
+    if let Some(runtime) = ctx.accounts.get(&account_id.0).await {
+        runtime.reconnect().await.map_err(map_connector)?;
+        return Ok(EngineResponse::AccountReconnected);
+    }
+    let record = ctx
+        .store
+        .get_account(&account_id.0)
         .await
+        .map_err(map_store)?
         .ok_or_else(|| EngineError::not_found(format!("account '{}'", account_id.0)))?;
-    runtime.reconnect().await.map_err(map_connector)?;
+    if record.state != StoreAccountState::Active {
+        return Err(EngineError::auth_failed(format!(
+            "account '{}' requires a fresh login before reconnecting",
+            account_id.0
+        )));
+    }
+    start_stored_account_locked(ctx, record).await?;
     Ok(EngineResponse::AccountReconnected)
 }
 
@@ -445,6 +474,9 @@ async fn logout(
     ctx: &EngineContext,
     account_id: &AccountId,
 ) -> Result<EngineResponse, EngineError> {
+    // No startup restore, retry, relink or reconnect of this account may run while its rows and
+    // directory are being deleted: it would insert the runtime back after the deletion.
+    let _guard = ctx.accounts.lock_lifecycle(&account_id.0).await;
     let record = ctx
         .store
         .get_account(&account_id.0)
@@ -459,6 +491,18 @@ async fn logout(
             }
         }
         None => revoke_stored_session(ctx, &record).await,
+    }
+
+    close_account_views(ctx, &account_id.0).await;
+
+    // The archive's entries for this account go before the rows that name them: afterwards the
+    // app can no longer compute the HMAC names. An unreachable folder only warns.
+    if let Err(err) = crate::archive::purge_account(ctx, &account_id.0).await {
+        tracing::warn!(
+            account = %account_id.0,
+            message = %err.message,
+            "cannot purge this account's archived files"
+        );
     }
 
     let cached = ctx
@@ -484,6 +528,32 @@ async fn logout(
     })
 }
 
+/// Drops the open timeline windows and room-scoped subscriptions of one account.
+///
+/// Without this a logged-out account keeps live projection tasks subscribed to `ChangeBus`, still
+/// emitting its now-deleted chats to the UI.
+async fn close_account_views(ctx: &EngineContext, account_id: &str) {
+    let mut chats = ctx
+        .store
+        .list_chats(Some(account_id.to_string()), false, 1000)
+        .await
+        .unwrap_or_default();
+    chats.extend(
+        ctx.store
+            .list_chats(Some(account_id.to_string()), true, 1000)
+            .await
+            .unwrap_or_default(),
+    );
+    for chat in chats {
+        if let Some(window) = ctx.timelines.remove(&chat.chat_id).await {
+            ctx.subscriptions.cancel(&window.subscription_id).await;
+        }
+        ctx.subscriptions
+            .cancel_room(&alloy_protocol::RoomId(chat.chat_id.clone()))
+            .await;
+    }
+}
+
 /// Best-effort remote revocation for an account that is not running.
 async fn revoke_stored_session(ctx: &EngineContext, record: &AccountRecord) {
     let Ok(Some(session)) = ctx.store.get_secret(&record.account_id).await else {
@@ -499,6 +569,7 @@ async fn revoke_stored_session(ctx: &EngineContext, record: &AccountRecord) {
         return;
     };
     if connector.restore(SessionBlob::new(session)).await.is_err() {
+        let _ = connector.stop().await;
         return;
     }
     if let Err(err) = connector.logout().await {

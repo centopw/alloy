@@ -150,3 +150,4 @@ export { NoEngineError } from './transport.js';
 export { TauriTransport } from './tauri.js';
 export { WsTransport } from './ws.js';
 export { AlloyClient, applyDiff } from './client.js';
+export type { EventScope } from './events.js';

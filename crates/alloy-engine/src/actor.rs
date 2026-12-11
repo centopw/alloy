@@ -189,6 +189,11 @@ async fn apply(
             )
             .await
         }
+        ConnectorEvent::UploadProgress {
+            txn_id,
+            sent_bytes,
+            total_bytes,
+        } => apply_upload_progress(ctx, &txn_id, sent_bytes, total_bytes).await,
         ConnectorEvent::Typing {
             remote_chat_id,
             remote_user_id,
@@ -220,6 +225,7 @@ async fn apply_connection(
     let account_id = AccountId(runtime.account_id.clone());
     if matches!(state, ConnectionState::NeedsRelogin) {
         runtime.mark_connection_live();
+        runtime.set_connection_status(ConnectionStatusDto::Terminated);
         ctx.sink.emit(EngineEvent::ConnectionStatus {
             account_id,
             status: ConnectionStatusDto::Terminated,
@@ -239,10 +245,10 @@ async fn apply_connection(
             (false, None)
         }
     };
-    ctx.sink.emit(EngineEvent::ConnectionStatus {
-        account_id,
-        status: convert::connection_status(state),
-    });
+    let status = convert::connection_status(state);
+    runtime.set_connection_status(status.clone());
+    ctx.sink
+        .emit(EngineEvent::ConnectionStatus { account_id, status });
     if let (true, Some(message)) = (notify, reason) {
         ctx.sink.emit(EngineEvent::ToastNotice {
             message,
@@ -656,6 +662,35 @@ async fn apply_read_marker(
     Ok(())
 }
 
+/// Forwards an upload's byte count to the UI, keyed by the chat the queued send belongs to.
+///
+/// The local echo row carries the `txn_id` from the moment the send is queued, so it is the
+/// lookup that is guaranteed to exist while an upload runs. A txn the store does not know —
+/// a send cancelled mid-upload, or a stray event — has no chat to show, and is dropped.
+async fn apply_upload_progress(
+    ctx: &EngineContext,
+    txn_id: &str,
+    sent_bytes: u64,
+    total_bytes: u64,
+) -> Result<(), EngineError> {
+    let Some(record) = ctx
+        .store
+        .find_message_by_txn(txn_id)
+        .await
+        .map_err(map_store)?
+    else {
+        tracing::debug!(txn = %txn_id, "upload progress for an unknown transaction");
+        return Ok(());
+    };
+    ctx.sink.emit(EngineEvent::UploadProgress {
+        room_id: RoomId(record.chat_id),
+        txn_id: txn_id.to_string(),
+        sent_bytes,
+        total_bytes,
+    });
+    Ok(())
+}
+
 async fn apply_typing(
     ctx: &EngineContext,
     account_id: &str,
@@ -773,6 +808,17 @@ pub(crate) async fn store_media_ref(
                 .duration_ms
                 .map(|value| value.min(i64::MAX as u64) as i64),
             file_name: media.file_name.clone(),
+            // The network's own preview pointer and its type travel together; the preview can be
+            // a different format from the file (a jpeg preview on a mp4 video), so the mime comes
+            // from the thumbnail ref itself and never from the row's `mime`.
+            thumbnail_ref: media
+                .thumbnail
+                .as_ref()
+                .map(|thumbnail| thumbnail.remote_ref.clone()),
+            thumbnail_mime: media
+                .thumbnail
+                .as_ref()
+                .map(|thumbnail| thumbnail.mime.clone()),
         })
         .await
         .map_err(map_store)

@@ -20,6 +20,14 @@
 //!   after `start`, emit an offline report carrying attempt `n` and a next-retry delay of `ms`, so
 //!   the host's decoding of a counted retry and of the connector's own delay can be tested. Setting
 //!   either one injects the report; the unset one stays `null` on the wire.
+//! - `ALLOY_FAKE_SIDECAR_RESTORE_FAIL_TIMES=<n>` with `ALLOY_FAKE_SIDECAR_RESTORE_FAIL_KIND=<kind>`
+//!   and `ALLOY_FAKE_SIDECAR_RESTORE_FAIL_COUNT_FILE=<path>` — answer the first `n` `restore`
+//!   requests with `kind` (`network`, `rate_limited`, `unauthorized`) instead of restoring. The
+//!   count lives in the file so it survives the process restart the test is exercising.
+//! - `ALLOY_FAKE_SIDECAR_STDIN_MODE=block:<n>` — after the handshake, stop reading requests once
+//!   `n` lines have been read, without closing stdin, so a large write fills the pipe and stalls.
+//!   Any other value is ignored (today there is no mode that closes stdin: that pipe is the
+//!   process's own stdin and the fake cannot close it from inside).
 
 use std::env;
 use std::io::Write as _;
@@ -46,6 +54,18 @@ const PID_LOG_ENV: &str = "ALLOY_FAKE_SIDECAR_PID_LOG";
 const GARBAGE_BEFORE_ENV: &str = "ALLOY_FAKE_SIDECAR_GARBAGE_BEFORE";
 const OFFLINE_ATTEMPT_ENV: &str = "ALLOY_FAKE_SIDECAR_OFFLINE_ATTEMPT";
 const OFFLINE_RETRY_ENV: &str = "ALLOY_FAKE_SIDECAR_OFFLINE_RETRY_MS";
+const RESTORE_FAIL_TIMES_ENV: &str = "ALLOY_FAKE_SIDECAR_RESTORE_FAIL_TIMES";
+const RESTORE_FAIL_KIND_ENV: &str = "ALLOY_FAKE_SIDECAR_RESTORE_FAIL_KIND";
+const RESTORE_FAIL_COUNT_ENV: &str = "ALLOY_FAKE_SIDECAR_RESTORE_FAIL_COUNT_FILE";
+const STDIN_MODE_ENV: &str = "ALLOY_FAKE_SIDECAR_STDIN_MODE";
+
+/// How many `restore` calls to answer with an injected failure, with the kind to answer with and
+/// the file that counts them across restarts.
+struct RestoreFailure {
+    remaining: u32,
+    kind: ConnectorError,
+    count_file: PathBuf,
+}
 
 /// Reason the injected offline report carries; the test only pins the attempt and the delay.
 const INJECTED_OFFLINE_REASON: &str = "simulated outage";
@@ -96,6 +116,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let garbage_before: Option<u64> = env::var(GARBAGE_BEFORE_ENV)
         .ok()
         .and_then(|value| value.trim().parse().ok());
+    let restore_failure: Option<Arc<Mutex<RestoreFailure>>> = restore_failure();
+    let stdin_break: Option<u64> = env::var(STDIN_MODE_ENV)
+        .ok()
+        .and_then(|value| parse_stdin_break(&value));
 
     let writer: Writer = Arc::new(Mutex::new(BufWriter::new(tokio::io::stdout())));
     write_frame(
@@ -122,7 +146,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut requests: u64 = 0;
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    while let Some(line) = lines.next_line().await? {
+    loop {
+        if stdin_break.is_some_and(|after| requests >= after) {
+            break_stdin().await;
+        }
+        let Some(line) = lines.next_line().await? else {
+            break;
+        };
         let frame = match decode_frame(&line) {
             Ok(frame) => frame,
             Err(error) => {
@@ -144,6 +174,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let connector = Arc::clone(&connector);
         let events = event_sender.clone();
         let writer = Arc::clone(&writer);
+        let restore_failure = restore_failure.clone();
         tokio::spawn(async move {
             let dispatched = dispatch(
                 &connector,
@@ -152,6 +183,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 &events,
                 offline_attempt,
                 offline_retry_millis,
+                restore_failure,
             )
             .await;
             let response = match dispatched {
@@ -182,6 +214,40 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Reads the restore-failure knobs; the count is shared across the request tasks.
+fn restore_failure() -> Option<Arc<Mutex<RestoreFailure>>> {
+    let remaining: u32 = env::var(RESTORE_FAIL_TIMES_ENV).ok()?.trim().parse().ok()?;
+    let kind = match env::var(RESTORE_FAIL_KIND_ENV).as_deref() {
+        Ok("unauthorized") => ConnectorError::Unauthorized,
+        Ok("rate_limited") => ConnectorError::RateLimited {
+            retry_after_ms: 250,
+        },
+        _ => ConnectorError::Network {
+            message: "simulated restore failure".to_string(),
+        },
+    };
+    Some(Arc::new(Mutex::new(RestoreFailure {
+        remaining,
+        kind,
+        count_file: PathBuf::from(env::var(RESTORE_FAIL_COUNT_ENV).ok()?),
+    })))
+}
+
+/// Reads `block:<n>`: drain stdin for the first `n` requests, then stop reading it so the host's
+/// next write fills the pipe and blocks.
+fn parse_stdin_break(value: &str) -> Option<u64> {
+    let (mode, count) = value.split_once(':')?;
+    if mode.trim() != "block" {
+        return None;
+    }
+    count.trim().parse().ok()
+}
+
+/// Stops reading requests for the rest of the process's life, without closing stdin.
+async fn break_stdin() {
+    std::future::pending::<()>().await;
+}
+
 /// Writes one frame under the shared writer lock.
 async fn write_frame(writer: &Writer, frame: &Frame) -> std::io::Result<()> {
     let line = encode_frame(frame);
@@ -206,6 +272,7 @@ async fn dispatch(
     events: &Sender<ConnectorEvent>,
     offline_attempt: Option<u32>,
     offline_retry_millis: Option<u64>,
+    restore_failure: Option<Arc<Mutex<RestoreFailure>>>,
 ) -> Result<Value, ConnectorError> {
     match method {
         "network" => encode_result(connector.network()),
@@ -217,6 +284,19 @@ async fn dispatch(
         }
         "restore" => {
             let params = read_params::<RestoreParams>(params)?;
+            if let Some(failure) = restore_failure {
+                let mut failure = failure.lock().await;
+                if failure.remaining > 0 {
+                    failure.remaining -= 1;
+                    let count = std::fs::read_to_string(&failure.count_file)
+                        .ok()
+                        .and_then(|text| text.trim().parse::<u32>().ok())
+                        .unwrap_or(0)
+                        + 1;
+                    let _ = std::fs::write(&failure.count_file, count.to_string());
+                    return Err(failure.kind.clone());
+                }
+            }
             encode_result(connector.restore(params.session).await?)
         }
         "start" => {

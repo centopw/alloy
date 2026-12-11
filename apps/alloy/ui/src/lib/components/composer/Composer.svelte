@@ -19,7 +19,8 @@
     takeDroppedAttachments
   } from '$lib/platform/files';
   import { nativeClipboardHasImage, nativeClipboardImage } from '$lib/platform/clipboardImage';
-  import { stageFile, stagePictureFromPath, type StagedPicture } from './stageHelper';
+  import { splitByUploadCap, stageFile, stagePictureFromPath, type StagedPicture } from './stageHelper';
+  import { formatBytes } from '$lib/content/format';
   import { isVoiceMessagesSupported } from '$lib/platform/capabilities';
   import VoiceRecorder from './VoiceRecorder.svelte';
   import { contextmenu } from '$lib/platform/contextmenu';
@@ -70,6 +71,8 @@
   // Picked, dropped or pasted files wait here until the user sends them, and the composer text
   // becomes their caption. Nothing leaves the device without an explicit Send.
   let staged = $state<StagedPicture[]>([]);
+  /** The most this chat's network accepts in one attachment, or null while it is unknown. */
+  const maxUploadBytes = $derived(capabilities?.max_upload_bytes ?? null);
   // The preview modal opens on demand when clicking an item in the inline staging strip.
   let previewOpen = $state(false);
   // Staged attachments are sendable on their own.
@@ -315,6 +318,28 @@
     for (const item of items) if (item.preview) URL.revokeObjectURL(item.preview);
   }
 
+  /** Says why files were turned away: the chat's cap, and how far over the largest one was. */
+  function reportOverUploadLimit(refused: StagedPicture[]) {
+    const size = Math.max(...refused.map((item) => item.size ?? 0));
+    timelineStore.setMessage(
+      t('composer-attachment-over-limit', {
+        count: refused.length,
+        size: formatBytes(size),
+        limit: formatBytes(maxUploadBytes ?? 0),
+      }),
+      true
+    );
+  }
+
+  /** Adds the freshly staged files the chat accepts and turns the oversized ones away. */
+  async function acceptStaged(items: StagedPicture[]) {
+    const { accepted, refused } = splitByUploadCap(items, maxUploadBytes);
+    for (const item of refused) dropPreviews([item]);
+    staged.push(...accepted);
+    if (refused.length > 0) reportOverUploadLimit(refused);
+    if (accepted.length > 0) await focusAfterStaging();
+  }
+
   function unstage(path: string) {
     dropPreviews(staged.filter((item) => item.path === path));
     staged = staged.filter((item) => item.path !== path);
@@ -340,10 +365,14 @@
    * on the first file only so an album does not repeat it.
    */
   async function sendStaged(captionOverride?: string) {
-    const items = staged;
+    // The cap can arrive after a file was staged (capabilities load with the account), so Send
+    // re-checks: nothing is queued that the engine would refuse once bytes start moving.
+    const { accepted: items, refused } = splitByUploadCap(staged, maxUploadBytes);
+    if (refused.length > 0) reportOverUploadLimit(refused);
     if (items.length === 0) return;
     const caption = (captionOverride ?? text).trim();
-    staged = [];
+    // The refused files stay staged so the user can remove them; only the accepted batch leaves.
+    staged = refused;
     if (captionOverride === undefined) clearCaption();
     for (const [index, item] of items.entries()) {
       await timelineStore.sendFile(item.path, null, index === 0 && caption ? caption : null);
@@ -353,11 +382,12 @@
 
   /** Adds picked or dropped files to the inline staging strip; pictures and videos get a thumbnail. */
   async function stagePaths(paths: string[]) {
+    const fresh: StagedPicture[] = [];
     for (const path of paths) {
-      if (staged.some((item) => item.path === path)) continue;
-      staged.push(await stageFile(path));
+      if (staged.some((item) => item.path === path) || fresh.some((item) => item.path === path)) continue;
+      fresh.push(await stageFile(path));
     }
-    if (paths.length > 0) await focusAfterStaging();
+    if (fresh.length > 0) await acceptStaged(fresh);
   }
 
   /**
@@ -423,10 +453,7 @@
     if (!rawPath) return;
     try {
       const picture = await stagePictureFromPath(rawPath);
-      if (picture) {
-        staged.push(picture);
-        await focusAfterStaging();
-      }
+      if (picture) await acceptStaged([picture]);
     } catch (err) {
       timelineStore.setError(err);
     }
@@ -437,22 +464,21 @@
     const pictures = pastedImageFiles(e.clipboardData);
     if (pictures.length > 0) {
       e.preventDefault();
-      let added = false;
+      const pasted: StagedPicture[] = [];
       for (const file of pictures) {
         try {
-          staged.push({
+          pasted.push({
             path: await savePastedImage(file),
             name: pastedImageName(file),
             kind: 'image',
             preview: URL.createObjectURL(file),
             size: file.size,
           });
-          added = true;
         } catch (err) {
           timelineStore.setError(err);
         }
       }
-      if (added) await focusAfterStaging();
+      if (pasted.length > 0) await acceptStaged(pasted);
       return;
     }
     const pasted = e.clipboardData?.getData('text/plain') ?? '';
@@ -474,8 +500,7 @@
       timelineStore.setError(err);
     }
     if (path) {
-      staged.push(await stageFile(path));
-      await focusAfterStaging();
+      await acceptStaged([await stageFile(path)]);
     } else {
       field?.focus();
       document.execCommand('insertText', false, pasted);
@@ -898,12 +923,9 @@
     gap: var(--alloy-spacing-scale-2);
     margin-bottom: var(--alloy-spacing-scale-2);
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter);
-    backdrop-filter: var(--alloy-glass-filter);
+    background: var(--alloy-glass-fill-strong);
     border: 1px solid var(--alloy-glass-rim);
     border-radius: var(--alloy-radii-2xl);
-    box-shadow: var(--alloy-glass-highlight);
   }
   .picture {
     display: flex;
@@ -968,9 +990,7 @@
     justify-content: space-between;
     gap: var(--alloy-spacing-scale-3);
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter);
-    backdrop-filter: var(--alloy-glass-filter);
+    background: var(--alloy-glass-fill-strong);
     border: 1px solid var(--alloy-glass-rim);
     border-bottom: 0;
     border-radius: var(--alloy-radii-2xl) var(--alloy-radii-2xl) 0 0;
@@ -1001,17 +1021,17 @@
     gap: var(--alloy-spacing-scale-1);
     min-height: 44px;
     padding: var(--alloy-spacing-scale-1);
-    background: var(--alloy-glass-control);
+    background: var(--alloy-color-surface-panel);
     border: 1px solid var(--alloy-chat-rim);
-    border-radius: var(--alloy-radii-2xl);
+    border-radius: var(--alloy-radii-full);
     transition:
       border-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
       background var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
   }
-  /* Border-first focus: the field reads as one soft surface, not a boxed toolbar. */
+  /* Border-first focus: the field reads as one flat control, not a boxed toolbar. */
   .field:focus-within {
-    border-color: color-mix(in srgb, var(--alloy-color-accent-primary) 45%, transparent);
-    background: var(--alloy-glass-control-hover);
+    border-color: var(--alloy-color-accent-primary);
+    background: var(--alloy-color-surface-panel);
   }
   .attached .field {
     border-top: 0;

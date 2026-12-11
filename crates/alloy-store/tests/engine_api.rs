@@ -102,6 +102,8 @@ async fn media_dedupes_per_account_and_clears_cached_paths() {
             height: Some(600),
             duration_ms: None,
             file_name: None,
+            thumbnail_ref: None,
+            thumbnail_mime: None,
         })
         .await
         .expect("insert first media");
@@ -115,6 +117,8 @@ async fn media_dedupes_per_account_and_clears_cached_paths() {
             height: None,
             duration_ms: None,
             file_name: Some("cat.png".to_owned()),
+            thumbnail_ref: None,
+            thumbnail_mime: None,
         })
         .await
         .expect("re-insert the same network file");
@@ -141,6 +145,8 @@ async fn media_dedupes_per_account_and_clears_cached_paths() {
             height: None,
             duration_ms: None,
             file_name: None,
+            thumbnail_ref: None,
+            thumbnail_mime: None,
         })
         .await
         .expect("insert second media");
@@ -295,10 +301,9 @@ async fn read_markers_only_move_forward() {
     assert_eq!(markers[0].remote_user_id, "u1");
     assert_eq!(markers[1].remote_user_id, "u2");
 
-    assert_eq!(
-        events_of_kind(&store, "chat.read_marker").await.len(),
-        2,
-        "the ignored stale update emits no event"
+    assert!(
+        events_of_kind(&store, "chat.read_marker").await.is_empty(),
+        "read markers no longer append to the change feed"
     );
 }
 
@@ -489,7 +494,10 @@ async fn reset_in_flight_outbox_recovers_claimed_rows() {
             .expect("enqueue");
     }
 
-    let claimed = store.claim_due_outbox(1_000, 10).await.expect("claim");
+    let claimed = store
+        .claim_due_outbox(&account_id, 1_000, 10)
+        .await
+        .expect("claim");
     assert_eq!(claimed.len(), 2);
     assert!(
         claimed
@@ -627,7 +635,10 @@ async fn set_send_state_reconciles_the_outgoing_message() {
         Some("remote-9"),
         "absent values keep the stored remote id"
     );
-    assert_eq!(events_of_kind(&store, "message.updated").await.len(), 2);
+    assert!(
+        events_of_kind(&store, "message.updated").await.is_empty(),
+        "send-state writes no longer append to the change feed"
+    );
 
     assert!(matches!(
         store
@@ -693,14 +704,14 @@ async fn delete_local_message_removes_the_row_and_its_reactions() {
             .is_empty(),
         "the full-text index forgets the deleted body"
     );
-    let last = store
-        .events_since(0, 1_000)
-        .await
-        .expect("events")
-        .pop()
-        .expect("at least one event");
-    assert_eq!(last.kind, "message.removed");
-    assert_eq!(last.payload["message_id"], stored.message_id);
+    assert!(
+        store
+            .events_since(0, 1_000)
+            .await
+            .expect("events")
+            .is_empty(),
+        "the hard delete leaves no change-feed row behind"
+    );
 
     assert!(matches!(
         store.delete_local_message(&stored.message_id).await,
@@ -825,15 +836,13 @@ async fn chat_metadata_and_unread_counters_follow_the_network() {
         .expect("plain message");
     assert_eq!((plain.unread_count, plain.mention_count), (5, 2));
 
-    let events = store.events_since(0, 1_000).await.expect("events");
-    let last_seq = events.last().expect("event").seq;
-    assert_eq!(
-        store.latest_event_seq().await.expect("latest seq"),
-        last_seq
-    );
     assert!(
-        events.iter().any(|event| event.kind == "chat.updated"),
-        "counter changes are visible on the change feed"
+        store
+            .events_since(0, 1_000)
+            .await
+            .expect("events")
+            .is_empty(),
+        "chat counter changes no longer append to the change feed"
     );
 
     assert!(matches!(

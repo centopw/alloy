@@ -4,8 +4,7 @@ use rusqlite::OptionalExtension;
 
 use crate::Store;
 use crate::error::StoreError;
-use crate::events;
-use crate::model::{ParticipantRecord, now_ms};
+use crate::model::ParticipantRecord;
 use crate::rows;
 
 impl Store {
@@ -23,7 +22,15 @@ impl Store {
         let remote_user_id = remote_user_id.to_owned();
         self.with_conn(move |conn| {
             let tx = conn.transaction()?;
-            let account_id = rows::account_for_chat(&tx, &chat_id)?;
+            // A participant belongs to a chat; an unknown chat is a caller bug, not a new row.
+            let chat_exists: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM chats WHERE chat_id = ?1)",
+                [&chat_id],
+                |row| row.get(0),
+            )?;
+            if !chat_exists {
+                return Err(StoreError::NotFound("chat"));
+            }
             let record = tx.query_row(
                 "INSERT INTO participants
                      (chat_id, remote_user_id, display_name, avatar_media_id, role)
@@ -36,14 +43,6 @@ impl Store {
                  RETURNING chat_id, remote_user_id, display_name, avatar_media_id, role",
                 rusqlite::params![chat_id, remote_user_id, display_name, avatar_media_id, role],
                 rows::participant,
-            )?;
-            events::append(
-                &tx,
-                &account_id,
-                Some(record.chat_id.as_str()),
-                "participant.upsert",
-                serde_json::to_value(&record)?,
-                now_ms(),
             )?;
             tx.commit()?;
             Ok(record)

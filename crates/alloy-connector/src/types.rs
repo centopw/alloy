@@ -85,6 +85,11 @@ pub struct MediaRef {
     pub duration_ms: Option<u64>,
     /// Suggested file name for downloads, without any path.
     pub file_name: Option<String>,
+    /// Network-side thumbnail reference when the network exposes one (Telegram photo
+    /// rendition, Messenger preview). Additive and optional: absent on old connectors,
+    /// `None` on old rows. The host never parses either ref.
+    #[serde(default)]
+    pub thumbnail: Option<Box<MediaRef>>,
 }
 
 /// A chat (conversation, group or channel) as the network describes it.

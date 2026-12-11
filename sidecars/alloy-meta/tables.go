@@ -19,9 +19,12 @@ func attachmentsByMessage(tbl *table.LSTable) map[string]*MediaRef {
 	for _, att := range tbl.LSInsertAttachment {
 		if ref := attachmentRef(att.Filename, att.Filesize, att.AttachmentMimeType, att.PlayableUrl,
 			att.PlayableDurationMs, att.PreviewWidth, att.PreviewHeight); ref != nil {
+			ref.Thumbnail = previewRef(att.PreviewUrl, att.PreviewUrlMimeType, att.PreviewWidth, att.PreviewHeight)
 			out[att.MessageId] = ref
 		}
 	}
+	// Blob attachments carry their media keys in remote_ref and their preview URL expires with
+	// the message; they get no thumbnail, so the host falls back to the full (decrypted) file.
 	for _, att := range tbl.LSInsertBlobAttachment {
 		if ref := attachmentRef(att.Filename, att.Filesize, att.AttachmentMimeType, att.PlayableUrl,
 			att.PlayableDurationMs, att.PreviewWidth, att.PreviewHeight); ref != nil {
@@ -36,6 +39,25 @@ func attachmentsByMessage(tbl *table.LSTable) map[string]*MediaRef {
 		}
 	}
 	return out
+}
+
+// previewRef builds the nested thumbnail reference from an attachment row's preview URL. The URL
+// is opaque to the host; it is fetched like any other remote ref and may expire.
+func previewRef(url, mime string, width, height int64) *MediaRef {
+	if url == "" {
+		return nil
+	}
+	ref := &MediaRef{RemoteRef: url, Mime: mime}
+	if ref.Mime == "" {
+		ref.Mime = "application/octet-stream"
+	}
+	if width > 0 {
+		ref.Width = new(uint32(width))
+	}
+	if height > 0 {
+		ref.Height = new(uint32(height))
+	}
+	return ref
 }
 
 func attachmentRef(name string, size int64, mime, url string, durationMs, width, height int64) *MediaRef {

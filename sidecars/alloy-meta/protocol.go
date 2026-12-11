@@ -220,6 +220,10 @@ type MediaRef struct {
 	Height     *uint32 `json:"height"`
 	DurationMs *uint64 `json:"duration_ms"`
 	FileName   *string `json:"file_name"`
+	// Thumbnail mirrors alloy_connector::MediaRef.thumbnail: additive and optional, so omitted
+	// when the network exposed no preview. Preview URLs expire; the host falls back to the full
+	// file when a thumbnail fetch fails.
+	Thumbnail *MediaRef `json:"thumbnail,omitempty"`
 }
 
 // RemoteChat mirrors alloy_connector::RemoteChat.
@@ -407,6 +411,27 @@ func NewTypingEvent(chatID, userID string, typing bool) TypingEvent {
 		RemoteChatID: chatID,
 		RemoteUserID: userID,
 		Typing:       typing,
+	}
+}
+
+// UploadProgressEvent reports how much of a send's attachment the upload endpoint has taken.
+//
+// It matches ConnectorEvent::UploadProgress, and the host maps it to EngineEvent::UploadProgress.
+// The sidecar emits it only while a send with an attachment is uploading, at most once per 250 ms
+// plus one when the last byte is read; a retried upload starts again from zero.
+type UploadProgressEvent struct {
+	Type       string `json:"type"`
+	TxnID      string `json:"txn_id"`
+	SentBytes  int64  `json:"sent_bytes"`
+	TotalBytes int64  `json:"total_bytes"`
+}
+
+func NewUploadProgressEvent(txnID string, sentBytes, totalBytes int64) UploadProgressEvent {
+	return UploadProgressEvent{
+		Type:       "upload_progress",
+		TxnID:      txnID,
+		SentBytes:  sentBytes,
+		TotalBytes: totalBytes,
 	}
 }
 

@@ -59,6 +59,7 @@ fn text_message() -> RemoteMessage {
             height: Some(32),
             duration_ms: None,
             file_name: Some("look.png".to_string()),
+            thumbnail: None,
         }),
         pinned: false,
     }
@@ -138,6 +139,49 @@ fn session_blob_is_base64_on_the_wire_and_redacted_in_debug() {
     let debug = format!("{blob:?}");
     assert!(debug.contains("4 bytes"), "debug reports the size: {debug}");
     assert!(!debug.contains("AAEC"), "debug leaks the bytes: {debug}");
+}
+
+#[test]
+fn media_ref_thumbnail_is_additive_and_nested() {
+    // JSON written before the field existed still decodes; absent means no network thumbnail.
+    let old: MediaRef = serde_json::from_str(
+        r#"{
+            "remote_ref": "photo-1",
+            "mime": "image/jpeg",
+            "size_bytes": 2048
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(old.thumbnail, None);
+
+    let full = MediaRef {
+        remote_ref: "photo-1".to_string(),
+        mime: "image/jpeg".to_string(),
+        size_bytes: Some(2048),
+        width: Some(1280),
+        height: Some(720),
+        duration_ms: None,
+        file_name: Some("photo.jpg".to_string()),
+        thumbnail: Some(Box::new(MediaRef {
+            remote_ref: "photo-1:thumb:bytes=0-1024".to_string(),
+            mime: "image/jpeg".to_string(),
+            size_bytes: Some(1024),
+            width: Some(320),
+            height: Some(180),
+            duration_ms: None,
+            file_name: None,
+            thumbnail: None,
+        })),
+    };
+
+    let json = serde_json::to_string(&full).unwrap();
+    let decoded: MediaRef = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, full);
+
+    // Each ref stays opaque to the host: the nested one round-trips byte for byte.
+    let thumbnail = decoded.thumbnail.as_deref().expect("thumbnail survives");
+    assert_eq!(thumbnail.remote_ref, "photo-1:thumb:bytes=0-1024");
+    assert_eq!(thumbnail.width, Some(320));
 }
 
 #[test]
@@ -251,6 +295,13 @@ fn every_frame_variant_round_trips() {
             },
         },
         Frame::Event {
+            event: ConnectorEvent::UploadProgress {
+                txn_id: "txn-1".to_string(),
+                sent_bytes: 4_096,
+                total_bytes: 16_384,
+            },
+        },
+        Frame::Event {
             event: ConnectorEvent::Typing {
                 remote_chat_id: chat.remote_chat_id.clone(),
                 remote_user_id: "user-1".to_string(),
@@ -293,6 +344,61 @@ fn a_sidecar_offline_frame_carries_the_attempt_and_the_delay() {
         }
         other => panic!("expected an offline event, got {other:?}"),
     }
+}
+
+#[test]
+fn a_local_attachment_written_before_voice_fields_still_decodes_as_a_file() {
+    // A host that predates voice notes sends this exact shape; the connector must read it as an
+    // ordinary attachment, not reject the latency-held request.
+    let line = r#"{"path":"/tmp/clip.ogg","mime":"audio/ogg","file_name":"clip.ogg"}"#;
+    let attachment: alloy_connector::LocalAttachment =
+        serde_json::from_str(line).expect("an older attachment decodes");
+    assert!(!attachment.voice);
+    assert_eq!(attachment.duration_ms, None);
+
+    let voice = alloy_connector::LocalAttachment {
+        path: "/tmp/clip.ogg".to_string(),
+        mime: Some("audio/ogg".to_string()),
+        file_name: None,
+        voice: true,
+        duration_ms: Some(2_400),
+    };
+    let value = serde_json::to_value(&voice).expect("voice attachment encodes");
+    assert_eq!(value["voice"], serde_json::json!(true));
+    assert_eq!(value["duration_ms"], serde_json::json!(2_400));
+}
+
+#[test]
+fn an_upload_progress_frame_from_the_go_sidecar_decodes() {
+    // The exact line `sidecars/alloy-meta` writes (`NewUploadProgressEvent`); its Go test pins
+    // the same shape, so a field rename on either side of the wire fails here or there.
+    let line = r#"{"type":"event","event":{"type":"upload_progress","txn_id":"txn-9","sent_bytes":512,"total_bytes":2048}}"#;
+    match decode_frame(line).unwrap() {
+        Frame::Event {
+            event:
+                ConnectorEvent::UploadProgress {
+                    txn_id,
+                    sent_bytes,
+                    total_bytes,
+                },
+        } => {
+            assert_eq!(txn_id, "txn-9");
+            assert_eq!(sent_bytes, 512);
+            assert_eq!(total_bytes, 2_048);
+        }
+        other => panic!("expected upload progress, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_unknown_event_type_is_a_droppable_protocol_error() {
+    // A newer sidecar may emit an event this host does not know. It must fail to decode as a
+    // frame (the host logs and skips the line) rather than be read as some other event.
+    let line = r#"{"type":"event","event":{"type":"receipts_v2","chat":"c1"}}"#;
+    assert!(matches!(
+        decode_frame(line),
+        Err(ConnectorError::Protocol { .. })
+    ));
 }
 
 #[test]
@@ -1139,6 +1245,7 @@ async fn fetch_media_writes_the_requested_file() {
         height: None,
         duration_ms: None,
         file_name: None,
+        thumbnail: None,
     };
     let path = std::env::temp_dir().join(format!(
         "alloy-connector-fetch-media-{}.bin",

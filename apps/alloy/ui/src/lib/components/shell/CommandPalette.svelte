@@ -276,8 +276,6 @@
     position: fixed;
     inset: 0;
     background: var(--alloy-color-scrim);
-    -webkit-backdrop-filter: blur(10px) saturate(140%);
-    backdrop-filter: blur(10px) saturate(140%);
     display: flex;
     justify-content: center;
     align-items: flex-start;
@@ -289,12 +287,10 @@
     flex-direction: column;
     width: min(520px, 92vw);
     max-height: 82dvh;
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter-strong);
-    backdrop-filter: var(--alloy-glass-filter-strong);
+    background: var(--alloy-glass-fill-strong);
     border: 1px solid var(--alloy-glass-rim);
     border-radius: var(--alloy-glass-radius-shell);
-    box-shadow: var(--alloy-glass-shadow), var(--alloy-glass-highlight);
+    box-shadow: var(--alloy-glass-shadow);
     overflow: hidden;
   }
   .bar {

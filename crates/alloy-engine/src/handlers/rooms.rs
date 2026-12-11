@@ -11,12 +11,11 @@ use alloy_protocol::{
     RoomTagDef, TagColour, UserId, UserProfileDto,
 };
 use alloy_store::{
-    AccountState as StoreAccountState, ChatFlagsUpdate, ChatKind as StoreChatKind, ChatRecord,
-    MessageKind as StoreMessageKind, MessageRecord, OutboxOp, RoomMediaQuery, Store,
+    ChatFlagsUpdate, ChatKind as StoreChatKind, ChatRecord, MessageKind as StoreMessageKind,
+    MessageRecord, OutboxOp, RoomMediaQuery, Store,
 };
 use uuid::Uuid;
 
-use crate::accounts::start_stored_account;
 use crate::context::EngineContext;
 use crate::convert;
 use crate::error::{EngineError, map_store};
@@ -1083,20 +1082,15 @@ async fn clear_media_cache(ctx: &EngineContext) -> Result<EngineResponse, Engine
 }
 
 async fn refresh_sync(ctx: &EngineContext) -> Result<EngineResponse, EngineError> {
+    // The whole pass is one critical section: a `start()` running beside it used to interleave its
+    // own start-each with this stop-all, leaving one account with two connectors.
+    let _restore = ctx.accounts.lock_restore().await;
     ctx.accounts.stop_all().await;
     // Every worker is stopped, so releasing interrupted rows cannot duplicate a live operation.
     if let Err(err) = ctx.store.reset_in_flight_outbox().await {
         tracing::warn!(error = %err, "cannot recover interrupted outbox rows");
     }
-    let records = ctx.store.list_accounts().await.map_err(map_store)?;
-    for record in records {
-        if record.state != StoreAccountState::Active {
-            continue;
-        }
-        if let Err(err) = start_stored_account(ctx, record).await {
-            tracing::warn!(error = %err.message, "account could not be restarted");
-        }
-    }
+    crate::router::restore_accounts(ctx).await?;
     Ok(EngineResponse::SyncRefreshed)
 }
 

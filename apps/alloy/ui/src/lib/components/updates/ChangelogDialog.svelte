@@ -246,9 +246,7 @@
       calc(-1 * var(--alloy-layout-gutter));
     padding: var(--alloy-spacing-scale-3) var(--alloy-layout-gutter);
     border-top: 1px solid var(--alloy-glass-rim);
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter-strong);
-    backdrop-filter: var(--alloy-glass-filter-strong);
+    background: var(--alloy-glass-fill-strong);
   }
 
   .spacer {

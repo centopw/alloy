@@ -14,88 +14,112 @@ pub fn alloy_light() -> Theme {
         tokens: Tokens {
             color: Some(ColorTokens {
                 surface: Some(SurfaceColors {
-                    // Light runs the same elevation direction as dark: the chrome sits above the
-                    // conversation. canvas is the lowest surface, panel the raised one.
-                    canvas: Some("#f2f4f7".into()),
-                    subtle: Some("#eaeef3".into()),
-                    panel: Some("#fbfcfd".into()),
+                    // Alloy brand kit v1.0 (ADR 0023): Paper canvas, white raised chrome, the
+                    // subtle neutral for wells and hover. Flat and opaque; hairlines separate panes.
+                    canvas: Some("#f5f5f2".into()),
+                    subtle: Some("#efeeea".into()),
+                    panel: Some("#ffffff".into()),
                     elevated: Some("#ffffff".into()),
-                    hover: Some("#e4e9ee".into()),
-                    active: Some("#d8dee6".into()),
+                    hover: Some("#f1f0ec".into()),
+                    active: Some("#e6e5e0".into()),
                 }),
-                background: Some("#f2f4f7".into()),
+                background: Some("#f5f5f2".into()),
                 text: Some(TextColors {
-                    primary: Some("#18181b".into()),
-                    secondary: Some("#52525b".into()),
-                    muted: Some("#5c5c64".into()),
-                    link: Some("#1d4ed8".into()),
-                    on_accent: Some("#ffffff".into()),
+                    primary: Some("#17191c".into()),
+                    secondary: Some("#4a4e53".into()),
+                    muted: Some("#666b70".into()),
+                    // Copper is never ordinary text on Paper (1.90:1); links and accent text use
+                    // the deep copper tone, which clears 4.5:1 on every light surface.
+                    link: Some("#8a501d".into()),
+                    // Ink on Copper (8.47:1). Never white on Copper (2.08:1).
+                    on_accent: Some("#17191c".into()),
                 }),
                 accent: Some(AccentColors {
-                    primary: Some("#4f46e5".into()),
-                    secondary: Some("#6366f1".into()),
-                    subtle: Some("#e0e7ff".into()),
-                    hover: Some("#4338ca".into()),
-                    fill: Some("#4f46e5".into()),
+                    // primary = accent text, icons and the focus ring (deep copper, 5.6:1 on
+                    // Paper); fill = the Copper itself, for selected controls and primary actions.
+                    primary: Some("#8a501d".into()),
+                    secondary: Some("#e8a66a".into()),
+                    subtle: Some("#fbeadb".into()),
+                    hover: Some("#dd9a5e".into()),
+                    fill: Some("#e8a66a".into()),
                 }),
                 status: Some(StatusColors {
-                    online: Some("#16a34a".into()),
-                    away: Some("#d97706".into()),
-                    busy: Some("#dc2626".into()),
-                    offline: Some("#71717a".into()),
-                    error: Some("#b91c1c".into()),
-                    warning: Some("#d97706".into()),
-                    info: Some("#2563eb".into()),
-                    success: Some("#16a34a".into()),
-                    mention: Some("#c2410c".into()),
+                    online: Some("#2c7250".into()),
+                    away: Some("#94520a".into()),
+                    busy: Some("#b23a37".into()),
+                    offline: Some("#666b70".into()),
+                    // Brand error #C84542 is the tint base; as text it needs this deeper tone.
+                    error: Some("#b23a37".into()),
+                    warning: Some("#94520a".into()),
+                    info: Some("#1f6e99".into()),
+                    success: Some("#2c7250".into()),
+                    // The unread badge: Copper with Ink text.
+                    mention: Some("#e8a66a".into()),
+                    // Message state tints (brand kit interface-components.png): warm neutrals,
+                    // muted red and soft green, all clearing 4.5:1 with Ink and muted copy.
+                    draft_bg: Some("#f7efe5".into()),
+                    sending_bg: Some("#f9ede0".into()),
+                    failed_bg: Some("#fce9e9".into()),
+                    sent_bg: Some("#e9f2ed".into()),
                 }),
                 bubble: Some(BubbleColors {
+                    // Own messages: a light Copper tint with Ink text; received: the subtle
+                    // neutral (brand mockup, unified-inbox-desktop).
                     own: Some(BubbleEndpointColors {
-                        background: Some("#4f46e5".into()),
-                        text: Some("#ffffff".into()),
+                        background: Some("#f6dfcc".into()),
+                        text: Some("#17191c".into()),
                     }),
                     other: Some(BubbleEndpointColors {
-                        background: Some("#f4f4f5".into()),
-                        text: Some("#18181b".into()),
+                        background: Some("#efeeea".into()),
+                        text: Some("#17191c".into()),
                     }),
                 }),
                 user: Some(UserColors {
                     c1: Some("#b91c1c".into()),
-                    c2: Some("#c2410c".into()),
-                    c3: Some("#b45309".into()),
-                    c4: Some("#15803d".into()),
-                    c5: Some("#0f766e".into()),
+                    c2: Some("#a83c0c".into()),
+                    c3: Some("#94520a".into()),
+                    c4: Some("#13703a".into()),
+                    c5: Some("#0d6b64".into()),
                     c6: Some("#0369a1".into()),
                     c7: Some("#1d4ed8".into()),
                     c8: Some("#4338ca".into()),
                     c9: Some("#6d28d9".into()),
                     c10: Some("#a21caf".into()),
                     c11: Some("#be123c".into()),
-                    c12: Some("#0e7490".into()),
+                    c12: Some("#0c6a84".into()),
                 }),
                 border: Some(BorderColors {
-                    subtle: Some("#e4e4e7".into()),
-                    prominent: Some("#d4d4d8".into()),
-                    floating: Some("#d4d4d8".into()),
+                    // The brand hairline (#DEDDD8).
+                    subtle: Some("#deddd8".into()),
+                    prominent: Some("#cfcec8".into()),
+                    floating: Some("#deddd8".into()),
+                    hairline: Some("#deddd8".into()),
                 }),
-                scrim: Some("#05070ab3".into()),
+                source: Some(SourceColors {
+                    // Source dots use the exact brand hues; text variants are darkened to clear 4.5:1.
+                    telegram: Some("#269bd0".into()),
+                    telegram_text: Some("#17678f".into()),
+                    messenger: Some("#e87776".into()),
+                    messenger_text: Some("#a83b3a".into()),
+                }),
+                scrim: Some("#17191c99".into()),
             }),
             typography: Some(TypographyTokens {
                 font_family: Some(FontFamilyTokens {
                     sans: Some(
-                        "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+                        "'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
                             .into(),
                     ),
-                    mono: Some("'JetBrains Mono', 'Fira Code', monospace".into()),
-                    display: Some("Inter, -apple-system, BlinkMacSystemFont, sans-serif".into()),
+                    mono: Some("'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace".into()),
+                    display: Some("'Inter Variable', Inter, system-ui, sans-serif".into()),
                 }),
                 size: Some(FontSizeTokens {
-                    xs: Some("11px".into()),
-                    sm: Some("12px".into()),
-                    base: Some("14px".into()),
+                    xs: Some("12px".into()),
+                    sm: Some("14px".into()),
+                    base: Some("15px".into()),
                     lg: Some("16px".into()),
-                    xl: Some("18px".into()),
-                    xxl: Some("24px".into()),
+                    xl: Some("20px".into()),
+                    xxl: Some("28px".into()),
                 }),
                 weight: Some(FontWeightTokens {
                     regular: Some("400".into()),
@@ -104,7 +128,7 @@ pub fn alloy_light() -> Theme {
                     bold: Some("700".into()),
                 }),
                 line_height: Some(LineHeightTokens {
-                    tight: Some("1.25".into()),
+                    tight: Some("1.15".into()),
                     normal: Some("1.5".into()),
                     relaxed: Some("1.75".into()),
                 }),
@@ -145,28 +169,26 @@ pub fn alloy_light() -> Theme {
             }),
             radii: Some(RadiiTokens {
                 none: Some("0px".into()),
-                sm: Some("4px".into()),
-                md: Some("6px".into()),
-                lg: Some("8px".into()),
-                xl: Some("12px".into()),
+                // Brand radii: small 6, control 10, card 16.
+                sm: Some("6px".into()),
+                md: Some("10px".into()),
+                lg: Some("10px".into()),
+                xl: Some("16px".into()),
                 xxl: Some("16px".into()),
                 full: Some("9999px".into()),
             }),
             elevation: Some(ElevationTokens {
+                // Flat surfaces: shadows only lift what floats (menus, dialogs, popovers).
                 none: Some("none".into()),
-                sm: Some("0 1px 2px 0 rgba(0, 0, 0, 0.05)".into()),
-                md: Some(
-                    "0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1)".into(),
-                ),
-                lg: Some(
-                    "0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1)".into(),
-                ),
+                sm: Some("0 1px 2px 0 rgba(23, 25, 28, 0.06)".into()),
+                md: Some("0 6px 16px -4px rgba(23, 25, 28, 0.12)".into()),
+                lg: Some("0 16px 40px -12px rgba(23, 25, 28, 0.2)".into()),
             }),
             motion: Some(MotionTokens {
                 duration: Some(MotionDurationTokens {
-                    fast: Some("100ms".into()),
-                    normal: Some("200ms".into()),
-                    slow: Some("350ms".into()),
+                    fast: Some("120ms".into()),
+                    normal: Some("180ms".into()),
+                    slow: Some("240ms".into()),
                 }),
                 easing: Some(MotionEasingTokens {
                     ease: Some("ease".into()),
@@ -184,6 +206,9 @@ pub fn alloy_light() -> Theme {
                     value: Some("none".into()),
                     opacity: Some("1".into()),
                 }),
+            }),
+            icon: Some(IconTokens {
+                stroke_width: Some("1.75".into()),
             }),
         },
         overrides: None,
@@ -203,47 +228,55 @@ pub fn alloy_dark() -> Theme {
         tokens: Tokens {
             color: Some(ColorTokens {
                 surface: Some(SurfaceColors {
-                    canvas: Some("#141821".into()),
-                    subtle: Some("#1a1f2b".into()),
-                    panel: Some("#1a1f2b".into()),
-                    elevated: Some("#242a38".into()),
-                    hover: Some("#212734".into()),
-                    active: Some("#2c3442".into()),
+                    // Alloy brand kit v1.0 (ADR 0023): Ink (#17191C) canvas, #222427 raised chrome.
+                    // Flat and opaque; hairlines separate panes.
+                    canvas: Some("#17191c".into()),
+                    subtle: Some("#1e2024".into()),
+                    panel: Some("#222427".into()),
+                    elevated: Some("#282b2f".into()),
+                    hover: Some("#2d3035".into()),
+                    active: Some("#34383e".into()),
                 }),
-                background: Some("#141821".into()),
+                background: Some("#17191c".into()),
                 text: Some(TextColors {
-                    primary: Some("#f1f5f9".into()),
-                    secondary: Some("#94a3b8".into()),
-                    muted: Some("#8b98ac".into()),
-                    link: Some("#60a5fa".into()),
-                    on_accent: Some("#ffffff".into()),
+                    primary: Some("#f5f5f2".into()),
+                    secondary: Some("#c2c4c6".into()),
+                    muted: Some("#9a9ea3".into()),
+                    link: Some("#e8a66a".into()),
+                    // Ink on Copper (8.47:1). Never white on Copper (2.08:1).
+                    on_accent: Some("#17191c".into()),
                 }),
                 accent: Some(AccentColors {
-                    primary: Some("#3b82f6".into()),
-                    secondary: Some("#818cf8".into()),
-                    subtle: Some("#1b2b47".into()),
-                    hover: Some("#1d4ed8".into()),
-                    fill: Some("#2563eb".into()),
+                    primary: Some("#e8a66a".into()),
+                    secondary: Some("#f0be91".into()),
+                    subtle: Some("#3a2d22".into()),
+                    hover: Some("#f0b985".into()),
+                    fill: Some("#e8a66a".into()),
                 }),
                 status: Some(StatusColors {
-                    online: Some("#10b981".into()),
-                    away: Some("#f59e0b".into()),
-                    busy: Some("#ef4444".into()),
-                    offline: Some("#64748b".into()),
-                    error: Some("#f87171".into()),
-                    warning: Some("#f59e0b".into()),
-                    info: Some("#3b82f6".into()),
-                    success: Some("#10b981".into()),
-                    mention: Some("#2563eb".into()),
+                    online: Some("#5fb98a".into()),
+                    away: Some("#e0a64e".into()),
+                    busy: Some("#ef8380".into()),
+                    offline: Some("#9a9ea3".into()),
+                    error: Some("#ef8380".into()),
+                    warning: Some("#e0a64e".into()),
+                    info: Some("#5db8e3".into()),
+                    success: Some("#5fb98a".into()),
+                    mention: Some("#e8a66a".into()),
+                    draft_bg: Some("#2b2520".into()),
+                    sending_bg: Some("#362b21".into()),
+                    failed_bg: Some("#3d2224".into()),
+                    sent_bg: Some("#1f3028".into()),
                 }),
                 bubble: Some(BubbleColors {
+                    // Own messages: a warm Copper tint with Paper text; received: raised dark (#222427).
                     own: Some(BubbleEndpointColors {
-                        background: Some("#1d4ed8".into()),
-                        text: Some("#ffffff".into()),
+                        background: Some("#443223".into()),
+                        text: Some("#f5f5f2".into()),
                     }),
                     other: Some(BubbleEndpointColors {
-                        background: Some("#242a38".into()),
-                        text: Some("#f1f5f9".into()),
+                        background: Some("#222427".into()),
+                        text: Some("#f5f5f2".into()),
                     }),
                 }),
                 user: Some(UserColors {
@@ -261,28 +294,35 @@ pub fn alloy_dark() -> Theme {
                     c12: Some("#22d3ee".into()),
                 }),
                 border: Some(BorderColors {
-                    subtle: Some("#2b3242".into()),
-                    prominent: Some("#3e4860".into()),
-                    floating: Some("#3a4458".into()),
+                    subtle: Some("#2e3034".into()),
+                    prominent: Some("#3d4045".into()),
+                    floating: Some("#36393e".into()),
+                    hairline: Some("#2e3034".into()),
                 }),
-                scrim: Some("#05070ab3".into()),
+                source: Some(SourceColors {
+                    telegram: Some("#269bd0".into()),
+                    telegram_text: Some("#5cbce8".into()),
+                    messenger: Some("#e87776".into()),
+                    messenger_text: Some("#f29a99".into()),
+                }),
+                scrim: Some("#000000b3".into()),
             }),
             typography: Some(TypographyTokens {
                 font_family: Some(FontFamilyTokens {
                     sans: Some(
-                        "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+                        "'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
                             .into(),
                     ),
-                    mono: Some("'JetBrains Mono', 'Fira Code', monospace".into()),
-                    display: Some("Inter, -apple-system, BlinkMacSystemFont, sans-serif".into()),
+                    mono: Some("'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace".into()),
+                    display: Some("'Inter Variable', Inter, system-ui, sans-serif".into()),
                 }),
                 size: Some(FontSizeTokens {
-                    xs: Some("11px".into()),
-                    sm: Some("12px".into()),
-                    base: Some("14px".into()),
+                    xs: Some("12px".into()),
+                    sm: Some("14px".into()),
+                    base: Some("15px".into()),
                     lg: Some("16px".into()),
-                    xl: Some("18px".into()),
-                    xxl: Some("24px".into()),
+                    xl: Some("20px".into()),
+                    xxl: Some("28px".into()),
                 }),
                 weight: Some(FontWeightTokens {
                     regular: Some("400".into()),
@@ -291,7 +331,7 @@ pub fn alloy_dark() -> Theme {
                     bold: Some("700".into()),
                 }),
                 line_height: Some(LineHeightTokens {
-                    tight: Some("1.25".into()),
+                    tight: Some("1.15".into()),
                     normal: Some("1.5".into()),
                     relaxed: Some("1.75".into()),
                 }),
@@ -332,28 +372,26 @@ pub fn alloy_dark() -> Theme {
             }),
             radii: Some(RadiiTokens {
                 none: Some("0px".into()),
-                sm: Some("4px".into()),
-                md: Some("6px".into()),
-                lg: Some("8px".into()),
-                xl: Some("12px".into()),
+                // Brand radii: small 6, control 10, card 16.
+                sm: Some("6px".into()),
+                md: Some("10px".into()),
+                lg: Some("10px".into()),
+                xl: Some("16px".into()),
                 xxl: Some("16px".into()),
                 full: Some("9999px".into()),
             }),
             elevation: Some(ElevationTokens {
+                // Flat surfaces: shadows only lift what floats (menus, dialogs, popovers).
                 none: Some("none".into()),
-                sm: Some("0 1px 2px 0 rgba(0, 0, 0, 0.4)".into()),
-                md: Some(
-                    "0 4px 6px -1px rgba(0, 0, 0, 0.5), 0 2px 4px -2px rgba(0, 0, 0, 0.5)".into(),
-                ),
-                lg: Some(
-                    "0 10px 15px -3px rgba(0, 0, 0, 0.6), 0 4px 6px -4px rgba(0, 0, 0, 0.6)".into(),
-                ),
+                sm: Some("0 1px 2px 0 rgba(0, 0, 0, 0.32)".into()),
+                md: Some("0 6px 16px -4px rgba(0, 0, 0, 0.48)".into()),
+                lg: Some("0 16px 40px -12px rgba(0, 0, 0, 0.6)".into()),
             }),
             motion: Some(MotionTokens {
                 duration: Some(MotionDurationTokens {
-                    fast: Some("100ms".into()),
-                    normal: Some("200ms".into()),
-                    slow: Some("350ms".into()),
+                    fast: Some("120ms".into()),
+                    normal: Some("180ms".into()),
+                    slow: Some("240ms".into()),
                 }),
                 easing: Some(MotionEasingTokens {
                     ease: Some("ease".into()),
@@ -372,6 +410,9 @@ pub fn alloy_dark() -> Theme {
                     opacity: Some("1".into()),
                 }),
             }),
+            icon: Some(IconTokens {
+                stroke_width: Some("1.75".into()),
+            }),
         },
         overrides: None,
     }
@@ -382,23 +423,26 @@ pub fn alloy_amoled() -> Theme {
     theme.id = "alloy-amoled".into();
     theme.name = "Alloy AMOLED".into();
     theme.mode = ThemeMode::Amoled;
+    // The dark brand mapping on true black (ADR 0023).
     if let Some(color) = &mut theme.tokens.color {
         color.background = Some("#000000".into());
         if let Some(surface) = &mut color.surface {
             surface.canvas = Some("#000000".into());
-            surface.subtle = Some("#0a0a0a".into());
-            surface.panel = Some("#050505".into());
-            surface.elevated = Some("#121212".into());
-            surface.hover = Some("#18181b".into());
+            surface.subtle = Some("#0e0f11".into());
+            surface.panel = Some("#0a0b0c".into());
+            surface.elevated = Some("#16171a".into());
+            surface.hover = Some("#1c1e21".into());
+            surface.active = Some("#24262a".into());
         }
         if let Some(border) = &mut color.border {
-            border.subtle = Some("#18181b".into());
-            border.prominent = Some("#27272a".into());
+            border.subtle = Some("#1f2124".into());
+            border.prominent = Some("#2e3034".into());
+            border.hairline = Some("#1f2124".into());
         }
         if let Some(bubble) = &mut color.bubble
             && let Some(other) = &mut bubble.other
         {
-            other.background = Some("#121212".into());
+            other.background = Some("#16171a".into());
         }
     }
     theme

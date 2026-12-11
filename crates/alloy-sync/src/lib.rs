@@ -14,10 +14,12 @@
 //!   key from the revoking device to each survivor.
 //! - [`pin`] — endpoint SPKI pinning as a value type.
 //! - [`client_state`] — the versioned, persistent cursor.
+//! - [`archive`] — the local encrypted archive's chunk, manifest and naming primitives (ADR 0024).
 //!
 //! Nothing here implements a cryptographic primitive: AEAD, HKDF, SHA-256 and Ed25519 come from
 //! RustCrypto, and the crate forbids `unsafe` through the workspace lint.
 
+pub mod archive;
 pub mod blob;
 pub mod chain;
 pub mod client_state;
@@ -25,6 +27,10 @@ pub mod device;
 pub mod keys;
 pub mod pin;
 
+pub use archive::{
+    ArchiveError, ArchiveManifest, CHUNK_PAYLOAD_LEN, chunk_name, hmac_name, manifest_blob,
+    reassemble, split_chunks, verify_manifest,
+};
 pub use blob::{BlobAddr, BlobError, Layer, MAX_BLOB_BYTES, PAD_CLASS, open, seal};
 pub use chain::{
     BatchHeader, ChainError, FileHeadStore, Head, HeadRecord, HeadStore, InMemoryHeadStore,

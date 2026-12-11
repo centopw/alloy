@@ -35,13 +35,20 @@ impl Store {
         .await
     }
 
-    /// Atomically claim up to `limit` rows that are due at `now`, moving them to `in_flight`.
-    /// A claimed row is not returned again until it is failed (which returns it to `pending`).
+    /// Atomically claim up to `limit` rows of ONE account that are due at `now`, moving them to
+    /// `in_flight`. A claimed row is not returned again until it is failed (which returns it to
+    /// `pending`).
+    ///
+    /// The claim is scoped to `account_id` because each account has its own worker: a worker that
+    /// claims a sibling's rows would strand them in `in_flight` whenever this account is stopped
+    /// mid-batch, and the sibling would wait for a process restart before sending them.
     pub async fn claim_due_outbox(
         &self,
+        account_id: &str,
         now: i64,
         limit: u32,
     ) -> Result<Vec<OutboxItem>, StoreError> {
+        let account_id = account_id.to_owned();
         self.with_conn(move |conn| {
             let tx = conn.transaction()?;
             let claimed = {
@@ -49,14 +56,14 @@ impl Store {
                     "UPDATE outbox SET state = 'in_flight'
                      WHERE txn_id IN (
                          SELECT txn_id FROM outbox
-                         WHERE state = 'pending' AND next_attempt_at <= ?1
+                         WHERE account_id = ?1 AND state = 'pending' AND next_attempt_at <= ?2
                          ORDER BY next_attempt_at ASC, created_at ASC
-                         LIMIT ?2
+                         LIMIT ?3
                      )
                      RETURNING txn_id, account_id, chat_id, op, payload, state, attempts,
                                next_attempt_at, last_error, created_at",
                 )?;
-                let mut rows = stmt.query(rusqlite::params![now, limit])?;
+                let mut rows = stmt.query(rusqlite::params![account_id, now, limit])?;
                 let mut items = Vec::new();
                 while let Some(row) = rows.next()? {
                     items.push(rows::outbox(row)?);
@@ -126,6 +133,35 @@ impl Store {
             )?;
             let rows = stmt.query_map([chat_id], rows::outbox)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+    }
+
+    /// Attachment paths still referenced by unfinished (`state <> 'done'`) outbox rows.
+    ///
+    /// The pick cache prunes files no pending send points at; a queued send still holds the path
+    /// it will upload, so pruning it early breaks the send. A payload without an attachment, or
+    /// one whose attachment has no `path`, contributes nothing.
+    pub async fn pending_attachment_paths(&self) -> Result<Vec<String>, StoreError> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare("SELECT payload FROM outbox WHERE state <> 'done'")?;
+            let payloads = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut paths = Vec::new();
+            for payload in payloads {
+                let payload: serde_json::Value = serde_json::from_str(&payload)?;
+                if let Some(path) = payload
+                    .get("attachment")
+                    .and_then(|attachment| attachment.get("path"))
+                    .and_then(|path| path.as_str())
+                {
+                    paths.push(path.to_owned());
+                }
+            }
+            paths.sort();
+            paths.dedup();
+            Ok(paths)
         })
         .await
     }

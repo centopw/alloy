@@ -615,8 +615,6 @@
     margin: 0;
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-1);
     background: var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter);
-    backdrop-filter: var(--alloy-glass-filter);
     color: var(--alloy-color-text-muted);
     font-size: var(--alloy-typography-size-xs);
     font-weight: var(--alloy-typography-weight-semibold);

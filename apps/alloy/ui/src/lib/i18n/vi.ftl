@@ -108,6 +108,10 @@ composer-add-attachment = Thêm tệp đính kèm
 composer-add-attachment-poll-or-location = Thêm tệp đính kèm, bình chọn hoặc vị trí
 composer-add-link = Thêm liên kết
 composer-attachments-ready-to-send = Tệp đính kèm sẵn sàng gửi
+composer-attachment-over-limit = { $count ->
+    [one] { $size } vượt giới hạn { $limit } của cuộc trò chuyện này. Hãy chọn tệp nhỏ hơn.
+   *[other] { $count } tệp vượt giới hạn { $limit } của cuộc trò chuyện này. Hãy chọn tệp nhỏ hơn.
+}
 composer-cancel-edit = Hủy chỉnh sửa
 composer-cancel-reply = Hủy trả lời
 composer-could-not-save-recording = Không thể lưu bản ghi âm
@@ -873,6 +877,21 @@ security-privacy-clearing = Đang xoá…
 security-privacy-privacy-description = Kiểm soát những gì người khác thấy về bạn.
 security-privacy-send-typing-notifications-description = Người khác trong cuộc trò chuyện thấy khi bạn đang nhập.
 security-privacy-storage-description = Phương tiện được lưu đệm trên thiết bị này để mở nhanh hơn.
+settings-storage-cache-title = Bộ nhớ đệm tải xuống
+settings-storage-cache-description = Tệp tải xuống được giữ trên thiết bị này tới dung lượng bên dưới; tệp cũ nhất bị xoá trước.
+settings-storage-cache-size = Dung lượng bộ nhớ đệm
+settings-storage-cache-unit = MiB
+settings-storage-cache-not-integer = Hãy nhập một số nguyên megabyte.
+settings-storage-cache-too-small = Bộ nhớ đệm phải có ít nhất { $min } MiB.
+settings-storage-cache-too-large = Bộ nhớ đệm không thể lớn hơn { $max } MiB (1 TiB).
+settings-storage-archive-title = Lưu trữ
+settings-storage-archive-description = Bản sao tuỳ chọn của mọi tệp tải xuống cỡ đầy đủ, giữ ngoài bộ nhớ đệm.
+settings-storage-folder = Thư mục
+settings-storage-no-folder = Chưa chọn thư mục
+settings-storage-choose = Chọn…
+settings-storage-archive-toggle = Lưu bản tải xuống vào một thư mục
+settings-storage-archive-note = Bản tải xuống được sao chép vào thư mục dưới dạng mã hoá, nên thư mục vẫn an toàn khi đặt trong nơi đồng bộ đám mây.
+settings-storage-choose-folder-first = Hãy chọn thư mục trước.
 sidebar-prefs-show-message-previews-description = Hiện tin nhắn mới nhất dưới tên mỗi cuộc trò chuyện.
 user-panel-copy-account-id = Sao chép id tài khoản
 chat-background-title = Ảnh nền trò chuyện

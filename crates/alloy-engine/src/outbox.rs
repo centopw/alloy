@@ -20,8 +20,6 @@ use crate::support::{OutboxAttachment, mark_message_failed, now_ms};
 
 /// How many due rows one batch claims.
 const CLAIM_BATCH: u32 = 32;
-/// How long a row of an account that is not connected waits before another attempt.
-const MISSING_ACCOUNT_RETRY_MS: i64 = 30_000;
 /// Upper bound for a network-requested retry delay (a `FLOOD_WAIT` measured in hours is honoured
 /// as one hour, not as an unclaimable row).
 const MAX_RETRY_DELAY_MS: i64 = 3_600_000;
@@ -82,13 +80,17 @@ struct TypingPayload {
 
 /// Drains the account's outbox until the task is aborted.
 ///
-/// Rows left `in_flight` by a crash are recovered once per engine start (or sync refresh), before
-/// any worker runs: `reset_in_flight_outbox` is store-wide, so calling it here would also release
-/// rows a sibling account's worker is mid-way through.
+/// Only this account's rows are claimed: a worker that claimed a sibling's rows would strand them
+/// in `in_flight` whenever this account is stopped mid-batch, and the sibling would wait for a
+/// process restart before sending them. Rows left `in_flight` by a crash are recovered once per
+/// engine start (or sync refresh), before any worker runs.
 pub async fn run(ctx: EngineContext, runtime: Arc<AccountRuntime>) {
     let mut next_wake: Option<Instant> = None;
     loop {
-        let claimed = ctx.store.claim_due_outbox(now_ms(), CLAIM_BATCH).await;
+        let claimed = ctx
+            .store
+            .claim_due_outbox(&runtime.account_id, now_ms(), CLAIM_BATCH)
+            .await;
         let items = match claimed {
             Ok(items) => items,
             Err(err) => {
@@ -100,23 +102,7 @@ pub async fn run(ctx: EngineContext, runtime: Arc<AccountRuntime>) {
 
         for item in items {
             let chat_id = item.chat_id.clone();
-            // The store claims due rows across every account, so a worker can pick up a row that
-            // belongs to a sibling account. Route it through that account's own connector instead
-            // of sending it with the wrong credentials.
-            let Some(owner) = ctx.accounts.get(&item.account_id).await else {
-                let retry_at = now_ms().saturating_add(MISSING_ACCOUNT_RETRY_MS);
-                if let Err(err) = ctx
-                    .store
-                    .fail_outbox(&item.txn_id, "the account is not connected", retry_at)
-                    .await
-                {
-                    tracing::warn!(txn = %item.txn_id, error = %err, "cannot requeue an outbox row");
-                }
-                let wake = instant_at(retry_at);
-                next_wake = Some(next_wake.map_or(wake, |scheduled| scheduled.min(wake)));
-                continue;
-            };
-            match perform(&ctx, &owner, &item).await {
+            match perform(&ctx, &runtime, &item).await {
                 Ok(()) => {
                     if let Err(err) = ctx.store.complete_outbox(&item.txn_id).await {
                         tracing::warn!(txn = %item.txn_id, error = %err, "cannot complete an outbox row");
@@ -158,10 +144,10 @@ pub async fn run(ctx: EngineContext, runtime: Arc<AccountRuntime>) {
                     if unauthorized {
                         ctx.sink
                             .emit(alloy_protocol::EngineEvent::ConnectionStatus {
-                                account_id: alloy_protocol::AccountId(owner.account_id.clone()),
+                                account_id: alloy_protocol::AccountId(runtime.account_id.clone()),
                                 status: alloy_protocol::ConnectionStatus::Terminated,
                             });
-                        crate::accounts::mark_needs_relogin(&ctx, &owner.account_id).await;
+                        crate::accounts::mark_needs_relogin(&ctx, &runtime.account_id).await;
                     }
                 }
             }
@@ -276,6 +262,8 @@ async fn send(
             path: attachment.path,
             mime: attachment.mime,
             file_name: attachment.file_name,
+            voice: attachment.voice,
+            duration_ms: attachment.duration_ms,
         }),
     };
 

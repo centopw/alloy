@@ -115,6 +115,12 @@ pub struct OutboxAttachment {
     /// network accepted it (or refused it for good). The user's original is never touched.
     #[serde(default)]
     pub temporary: bool,
+    /// The message is a voice note: the connector sends it as one, not as an audio file.
+    #[serde(default)]
+    pub voice: bool,
+    /// Length the recorder reported, for the voice-note duration Telegram requires.
+    #[serde(default)]
+    pub duration_ms: Option<u32>,
 }
 
 /// Everything needed to create one outgoing message: what the local echo shows, what the network
@@ -319,4 +325,24 @@ pub fn file_name_of(path: &str) -> Option<String> {
     Path::new(path)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
+}
+
+/// The MIME type of a recorded voice clip, from its file name.
+///
+/// The shell writes the clip under the extension of the type `MediaRecorder` produced (webm on
+/// Chromium, ogg where it is supported, m4a on Safari), so the extension is the one place the
+/// type is known before the bytes move. `None` for any other extension: the connector then sniffs
+/// the file itself rather than being told the wrong type.
+pub fn voice_mime(path: &str) -> Option<String> {
+    let extension = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+    let mime = match extension.as_str() {
+        "webm" => "audio/webm",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "m4a" | "mp4" => "audio/mp4",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        _ => return None,
+    };
+    Some(mime.to_string())
 }

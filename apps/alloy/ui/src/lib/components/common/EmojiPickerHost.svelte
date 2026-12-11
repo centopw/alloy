@@ -208,10 +208,8 @@
     overflow: hidden;
     border: 1px solid var(--alloy-glass-rim);
     border-radius: var(--alloy-glass-radius-panel);
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter-strong);
-    backdrop-filter: var(--alloy-glass-filter-strong);
-    box-shadow: var(--alloy-glass-shadow), var(--alloy-glass-highlight);
+    background: var(--alloy-glass-fill-strong);
+    box-shadow: var(--alloy-glass-shadow);
   }
 
   /* Phones: dimmed scrim and a bottom sheet, below the context menu layers (109/110). */
@@ -220,8 +218,6 @@
     inset: 0;
     z-index: 100;
     background: var(--alloy-color-scrim);
-    -webkit-backdrop-filter: blur(10px) saturate(140%);
-    backdrop-filter: blur(10px) saturate(140%);
   }
 
   .sheet {
@@ -239,10 +235,8 @@
     border: 1px solid var(--alloy-glass-rim);
     border-bottom: 0;
     border-radius: var(--alloy-glass-radius-panel) var(--alloy-glass-radius-panel) 0 0;
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter-strong);
-    backdrop-filter: var(--alloy-glass-filter-strong);
-    box-shadow: var(--alloy-glass-shadow), var(--alloy-glass-highlight);
+    background: var(--alloy-glass-fill-strong);
+    box-shadow: var(--alloy-glass-shadow);
     overflow: hidden;
     transition: transform var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
       height var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);

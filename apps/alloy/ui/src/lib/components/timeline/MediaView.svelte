@@ -232,7 +232,7 @@
     height: 48px;
     border-radius: var(--alloy-radii-full);
     background: var(--alloy-color-scrim);
-    color: var(--alloy-color-text-on-accent);
+    color: var(--alloy-danger-text);
     translate: -50% -50%;
   }
 

@@ -40,9 +40,12 @@
   {#if session.networks.length > 0}
     <ul class="networks">
       {#each session.networks as info (info.network)}
-        <li class="network">
-          <span class="network-name">{networkLabel(info.network)}</span>
-          <span class="network-state">
+        <li class="network" data-network={info.network}>
+          <span class="network-name">
+            <span class="network-dot" aria-hidden="true"></span>
+            <span>{networkLabel(info.network)}</span>
+          </span>
+          <span class="network-state" class:ready={info.ready}>
             {info.ready ? t('settings-networks-ready') : t('settings-networks-needs-setup')}
           </span>
         </li>
@@ -120,13 +123,36 @@
     border-top: none;
   }
   .network-name {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--alloy-spacing-scale-2);
     font-size: var(--alloy-font-size-row);
     font-weight: var(--alloy-typography-weight-medium);
     color: var(--alloy-color-text-primary);
   }
+  .network-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: var(--alloy-radii-full);
+    background: var(--alloy-color-text-muted);
+    flex: none;
+  }
+  .network[data-network='telegram'] .network-dot {
+    background: var(--alloy-color-source-telegram);
+  }
+  .network[data-network='messenger'] .network-dot {
+    background: var(--alloy-color-source-messenger);
+  }
   .network-state {
-    font-size: var(--alloy-font-size-preview);
-    color: var(--alloy-color-text-muted);
+    padding: 2px var(--alloy-spacing-scale-2);
+    border-radius: var(--alloy-radii-full);
+    background: var(--alloy-color-status-draft-bg);
+    font-size: var(--alloy-typography-size-xs);
+    font-weight: var(--alloy-typography-weight-medium);
+    color: var(--alloy-color-text-primary);
+  }
+  .network-state.ready {
+    background: var(--alloy-color-status-sent-bg);
   }
   .error {
     margin: 0;

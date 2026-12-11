@@ -59,10 +59,7 @@
     padding: var(--alloy-spacing-scale-2) var(--alloy-layout-row-pad-x);
     border: 1px solid var(--alloy-glass-rim);
     border-radius: var(--alloy-glass-radius-control);
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter);
-    backdrop-filter: var(--alloy-glass-filter);
-    box-shadow: var(--alloy-glass-highlight);
+    background: var(--alloy-glass-fill-strong);
     font-size: var(--alloy-typography-size-sm);
     color: var(--alloy-color-text-primary);
   }

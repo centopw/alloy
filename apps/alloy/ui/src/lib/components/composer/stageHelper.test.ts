@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { stageFile, stagePictureFromPath, stagedKind } from './stageHelper';
+import { overUploadCap, splitByUploadCap, stageFile, stagePictureFromPath, stagedKind } from './stageHelper';
 
 vi.mock('$lib/platform/files', () => ({
   importPastedImagePath: vi.fn(async (path: string) => {
@@ -71,5 +71,35 @@ describe('stageFile', () => {
   it('carries the byte size the preview card shows', async () => {
     const result = await stageFile('/tmp/report.pdf');
     expect(result.size).toBe(100654);
+  });
+});
+
+describe('splitByUploadCap', () => {
+  const item = (path: string, size: number | null) => ({ path, size });
+
+  it('refuses a file larger than the chat cap and keeps the rest', () => {
+    const { accepted, refused } = splitByUploadCap(
+      [item('/cache/big.mov', 30_000_000), item('/cache/small.png', 1_024)],
+      26_214_400
+    );
+    expect(refused.map((i) => i.path)).toEqual(['/cache/big.mov']);
+    expect(accepted.map((i) => i.path)).toEqual(['/cache/small.png']);
+  });
+
+  it('accepts a file exactly at the cap', () => {
+    expect(splitByUploadCap([item('/cache/fit.png', 26_214_400)], 26_214_400).refused).toEqual([]);
+  });
+
+  it('never refuses a file whose size or chat cap is unknown', () => {
+    expect(splitByUploadCap([item('/cache/a.png', null)], 1).refused).toEqual([]);
+    expect(splitByUploadCap([item('/cache/a.png', 5_000)], null).refused).toEqual([]);
+    expect(splitByUploadCap([item('/cache/a.png', 5_000)], undefined).refused).toEqual([]);
+  });
+
+  it('overUploadCap is the single comparison splitByUploadCap uses', () => {
+    expect(overUploadCap(11, 10)).toBe(true);
+    expect(overUploadCap(10, 10)).toBe(false);
+    expect(overUploadCap(9, 10)).toBe(false);
+    expect(overUploadCap(null, 10)).toBe(false);
   });
 });

@@ -24,59 +24,23 @@ Known limitations: the accessibility audit is pending (#20, #36); user-supplied 
 
 ### Shell material
 
-The shell is flush: no outer padding, no pane cards, panes joined by hairlines
-(`--alloy-chat-rim`). Depth is four material layers, not elevation (decision 0014). The canvas is a
-chromatic aurora with grain (`--alloy-canvas-art`); navigation and side panes are lightly
-transparent (`--alloy-chrome-surface` 86%, `--alloy-chrome-surface-strong` 90%,
-`--alloy-chrome-filter` 26px blur); the conversation is near-opaque (`--alloy-chat-surface` 92%,
-`--alloy-chat-filter` 30px blur); only floating layers (menus, dialogs, pickers, composer popovers)
-keep the full `--alloy-glass-*` recipe — flat fill, rim and soft shadow, with no specular sheet or
-top-edge catch. Dark themes draw more of the canvas (84% chat, 80/86% chrome) over a two-bloom,
-lower-saturation aurora, so the panes read as layers rather than a black void and the wash never
-looks like gloss. Reduced-transparency and no-`backdrop-filter` environments
-switch the chrome and chat filters off and their surfaces to the opaque tokens; layout and hierarchy
-must survive that. Geometry (`src/lib/layout.css`, `LAYOUT_LIMITS`): 56px rail, sidebar 200–320
-(default 240), details 320–420 (default 380), 52px header. Chrome type uses
-`--alloy-font-size-title` (15px), `-row` (13px), `-preview` (12px) and `-meta` (10.5px) with
-`--alloy-letter-spacing-caps` for uppercase headings.
+The shell is flush: no outer padding, no pane cards, panes joined by 1px hairlines
+(`--alloy-chat-rim` -> `--alloy-color-border-hairline`). Surfaces are flat and opaque (decision 0023,
+superseding decision 0014's aurora and translucent glass):
+
+1. **Canvas** (`--alloy-canvas-art` / `--alloy-chat-surface`) paints opaque `--alloy-color-surface-canvas` (`#F5F5F2` Paper in light, `#17191C` Ink in dark, `#000000` in AMOLED).
+2. **Chrome** (`--alloy-chrome-surface` / `--alloy-chrome-surface-strong`) paints opaque `--alloy-color-surface-panel` (`#FFFFFF` raised in light, `#222427` dark raised in dark) with no blur.
+3. **Floating layers** (menus, dialogs, pickers, command palette, settings) paint opaque `--alloy-color-surface-elevated` with a 1px hairline border and quiet drop shadow (`--alloy-elevation-md/lg`), with no `backdrop-filter`.
+
+The Alloy palette balances ~75% neutrals, 15% supporting surfaces, and 10% Copper (`#E8A66A`). Copper carries Ink text (`#17191C`, 8.47:1) on primary actions, selected controls, unread badges, and own-bubble tints; raw Copper is never ordinary body text on Paper, and white text is never painted on Copper. Destructive fills (`--alloy-danger-fill`) pair with `--alloy-danger-text` (`#FFFFFF`). Fonts are bundled locally via `@fontsource-variable/inter` (UI) and `@fontsource-variable/jetbrains-mono` (technical labels/code); Lucide icons render at `1.75px` stroke width with round caps and joins. Connected sources (Telegram `#269BD0`, Messenger `#E87776`) always pair a coloured dot with the platform name. Geometry (`src/lib/layout.css`, `LAYOUT_LIMITS`): 56px rail, sidebar 200–320 (default 240), details 320–420 (default 380), 52px header. Chrome type uses `--alloy-font-size-title` (15px), `-row` (13px), `-preview` (12px) and `-meta` (12px) with `--alloy-letter-spacing-caps` for uppercase headings.
 
 ### Conversation surface
 
-The chat keeps the shadcn chat *anatomy* without vendoring its React components (decision 0013), and
-its visual values now follow decision 0014. Bubbles are the default layout on every device; `modern`
-(flat rows) and `irc` remain choices in Settings > Appearance. Bubbles use
-`--alloy-bubble-radius` (20px), the sender-side tail `--alloy-bubble-radius-tail` (8px), and cap at
-`--alloy-bubble-max-width` (72%, 85% on phones). The sender side is the avatar side: left for received
-messages, right for own ones. Its corners tighten to the tail radius on every message, so a lone
-message shows the tail and a run from one sender joins into one column; bare pictures and albums are
-message surfaces too, so they take the same radius and tail. Cards nested inside a bubble (pictures,
-files, link and location cards, poll answers) use `--alloy-bubble-radius-nested` (12px) and never
-compete with the message surface around them. `modern` and `irc` draw no bubble, so a bare picture is
-the message surface there: it takes the 20px radius with no tail, because the avatar gutter already
-names the sender and there is no bubble corner to shape. Own bubbles are the one saturated surface; received
-bubbles use `--alloy-bubble-other-surface` over a 1px text-at-8% edge. Rhythm is tokenised
-(`--alloy-spacing-bubble-x/y`, `--alloy-avatar-grouped-size`), message meta is the xs token and sender
-names are `--alloy-font-size-preview`, semibold; date separators are centred pills. **Replies stack:**
-in the bubble layout a replied message is a header, a quote card and the reply bubble — three
-separately rounded surfaces with a 4px gap, each hugging its content and sharing only the sender
-edge (right for own, left for received), so a two-character reply beside a long quote cannot open a
-notch. The header reads `Reply to <Name>` above the cards; the quote card is `ReplyQuote` `stacked`
-(the name is not repeated inside it), takes the full 20px radius and carries the quoted sender's
-colour as a 2px inset spine, clamped to three lines. In a group the quote card is the first surface,
-so it takes the 8px tail on the outer corner and the bubble below keeps its own radius. Inline
-quotes remain for `modern` and `irc`. **A touch rule may raise a card's tap target and add outer
-spacing; it must never re-declare shorthand `padding`.** At ≤899px the interactive rule makes the
-card 44px tall, and a shorthand there resets the quote card's asymmetric left inset, which paints
-the 2px spine over the first glyph of the excerpt — the defect the 390 walk caught. The scroll
-engine (paging, anchoring, prepend) is untouched.
+The chat keeps the shadcn chat *anatomy* without vendoring its React components (decision 0013), styled with the Alloy brand kit (decision 0023). Bubbles are the default layout on every device; `modern` (flat rows) and `irc` remain choices in Settings > Appearance. Bubbles use `--alloy-bubble-radius` (16px), the sender-side tail `--alloy-bubble-radius-tail` (6px), and cap at `--alloy-bubble-max-width` (72%, 85% on phones). The sender side is the avatar side: left for received messages, right for own ones. Its corners tighten to the tail radius on every message, so a lone message shows the tail and a run from one sender joins into one column; bare pictures and albums are message surfaces too, so they take the same radius and tail. Cards nested inside a bubble (pictures, files, link and location cards, poll answers) use `--alloy-bubble-radius-nested` (10px) and never compete with the message surface around them. `modern` and `irc` draw no bubble, so a bare picture is the message surface there: it takes the 16px radius with no tail, because the avatar gutter already names the sender and there is no bubble corner to shape. Own bubbles paint a light Copper tint (`#F6DFCC` with Ink text in light, `#443223` with Paper text in dark), with nested file tiles on raised `--alloy-color-surface-elevated`; received bubbles use `--alloy-bubble-other-surface` (`#EFEEEA` subtle in light, `#222427` raised in dark). Message states (Draft, Sending, Failed with Retry/Discard, Sent) pair plain words with semantic state tints (`--alloy-color-status-{draft,sending,failed,sent}-bg`). Rhythm is tokenised (`--alloy-spacing-bubble-x/y`, `--alloy-avatar-grouped-size`), message meta is the xs token (12px) and sender names are `--alloy-font-size-preview`, semibold; date separators are centred rules. **Replies stack:** in the bubble layout a replied message is a header, a quote card and the reply bubble — three separately rounded surfaces with a 4px gap, each hugging its content and sharing only the sender edge (right for own, left for received), so a two-character reply beside a long quote cannot open a notch. The header reads `Reply to <Name>` above the cards; the quote card is `ReplyQuote` `stacked` (the name is not repeated inside it), takes the full 16px radius and carries the quoted sender's colour as a 2px inset spine, clamped to three lines. In a group the quote card is the first surface, so it takes the 6px tail on the outer corner and the bubble below keeps its own radius. Inline quotes remain for `modern` and `irc`. **A touch rule may raise a card's tap target and add outer spacing; it must never re-declare shorthand `padding`.** At ≤899px the interactive rule makes the card 44px tall, and a shorthand there resets the quote card's asymmetric left inset, which paints the 2px spine over the first glyph of the excerpt — the defect the 390 walk caught. The scroll engine (paging, anchoring, prepend) is untouched.
 
 ### Overlays
 
-Dialogs, menus and pickers are portalled to the document body. Panes are
-`overflow: hidden` and carry a backdrop-filter (the room list and the conversation are the two
-obvious ones), which makes them the containing block for `position: fixed` descendants — a dialog
-mounted in place is clipped to its pane. `Modal` portals its backdrop for that reason; the same rule
-applies to any new overlay that can be opened from inside a pane.
+Dialogs, menus and pickers are portalled to the document body so they are never clipped by `overflow: hidden` panes or stacking contexts. `Modal` portals its backdrop for that reason; the same rule applies to any new overlay that can be opened from inside a pane.
 
 ### Room list
 
@@ -91,47 +55,15 @@ the reported defect — and they use the same quiet chip, 44px tall on touch.
 
 ### Radius scale
 
-One scale for the whole interface: each step is a role, not a size, and a surface takes the step that
-matches its job. Two roles may share a value when they never appear in the same plane (the 12px
-nested message card and the 12px control inside a floating layer); a role may not have two values.
-The conversation steps are owned by decision 0014 (`--alloy-bubble-*`); the rest use the component and
-glass tokens in `tokens.css`.
+One scale for the whole interface based on the Alloy brand kit (decision 0023: small `6px`, control `10px`, card `16px`, pill `9999px`):
 
 | Step | Token | Job | Surfaces |
 |---|---|---|---|
-| 20px | `--alloy-bubble-radius` | message surface | text bubble; bare picture, video, sticker, album |
-| 8px | `--alloy-bubble-radius-tail` | sender-side corners | every message on the avatar side: bottom always, top when joined to a run |
-| 12px | `--alloy-bubble-radius-nested` | card inside a message | picture frame, file tile, link preview, location card, poll answer |
-| 16px | `--alloy-radii-2xl` | composer surface | composer field, staged attachment strip, composer banner |
-| 26px | `--alloy-glass-radius-shell` | floating shell | dialog, settings, command palette, onboarding, mobile tab bar |
-| 18px | `--alloy-glass-radius-panel` | floating panel | context menu, mention/emoji popover and sheet top, profile card, action sheet |
-| 12px | `--alloy-glass-radius-control` | control in a floating layer | message action bar, format/upload strip, settings nav item, side-panel inset |
-| 8px | `--alloy-radii-lg` | card or row | settings group, radio card, room-info card and rows, sidebar row, search and filter tabs, rail tile, menu row, list row, notice, thumbnail |
-| 6px | `--alloy-radii-md` | control | button, text field/area, select, segmented outer, small icon button, chip; a message row's hover band and the menu spotlight hole (they frame the row, not the bubble) |
-| 4px | `--alloy-radii-sm` | inline mark | tooltip, keyboard key, inline code, search hit, picker tab and cell, inline reply quote |
+| 16px | `--alloy-bubble-radius`, `--alloy-radii-xl`, `--alloy-radii-2xl`, `--alloy-glass-radius-shell`, `--alloy-glass-radius-panel` | card / bubble / floating shell | text bubble; bare picture/video/album; dialogs, settings, command palette, menus, popovers, sheets, staged strip |
+| 10px | `--alloy-radii-md`, `--alloy-radii-lg`, `--alloy-bubble-radius-nested`, `--alloy-glass-radius-control` | control / row / nested card | button, text field/area, select, chip, sidebar row, settings group, room-info row, picture/file card nested in bubble |
+| 6px | `--alloy-radii-sm`, `--alloy-bubble-radius-tail` | small / inline / tail | bubble sender-side tail, tooltip, keyboard key, inline code, status tint chip, inline reply quote |
 | 0 | — | flush junction | docked phone panel, narrow nav, composer attached state, quote-to-reply seam |
-| full | `--alloy-radii-full` | round affordance | avatar, badge, tag, dot, circular button |
-
-The 8px tail and the 12px nested card are deliberately distinct: the tail is an outer corner of the
-message surface against the avatar side; the nested card is inset 10–14px inside that surface. They
-never share a plane, so the four-pixel difference does not read as drift; unifying them would either
-erase the tail into the 20px bubble or pinch every attachment.
-
-**Normalization queue** (the scale above is the target; these are the places the tree still differs):
-
-| Area | Selector (file) | Now → target |
-|---|---|---|
-| Composer field | `.field` (`Composer.svelte`) | 12 → 16 |
-| Context menu shell | `.context-menu` (`ContextMenu.svelte`) | 16 → 18 |
-| Menu rows | `.item`, `.sheet .item` (`ContextMenu.svelte`); `.option` (`MentionPicker.svelte`); `button` (`CommandPalette.svelte`) | 12/6/6/6 → 8 |
-| Sheet tops | `.context-menu.sheet`, `.host.sheet` (`ProfileCardHost.svelte`), `.dialog` phone top (`Modal.svelte`) | 8/8/16 → 18 |
-| Mention popover | `.picker` (`MentionPicker.svelte`) | 12 → 18 |
-| Rows and cards | `.row` (`Tags.svelte`), `.list` (`PermissionsPanel.svelte`), `.media-cell`, `.notice` (`RoomInfoPanel.svelte`), `.choice` (`SettingRadioMatrix.svelte`), `.notice` (`UpdateNotice.svelte`), `.swipe` (`RoomSwipe.svelte`), `.picture img/video`, `.picture-icon` (`Composer.svelte`), `pre` (`ChangelogDialog.svelte`) | 6 → 8 |
-| Action bar | `.toolbar` (`MessageRow.svelte`) | 16 → 12 |
-| Legacy aliases | `MobileTabBar`, `Badge`, `UpdateNotice` | `--alloy-radius-*` → `--alloy-radii-*` (no visual change) |
-
-No other radius value is permitted; `0` is a junction, not a size. Values that are not in the table
-are a review finding.
+| full | `--alloy-radii-full` | round affordance | avatar, badge, tag, source dot, composer pill field, circular button |
 
 ### Settings surfaces
 

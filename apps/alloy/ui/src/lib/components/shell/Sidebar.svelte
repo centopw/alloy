@@ -535,7 +535,7 @@
       <span class="pinned avatar">
         <Avatar userId={r.id} displayName={roomTitle(r)} src={avatars[r.id] ?? null} size={36} shape={r.is_direct ? 'circle' : 'rounded'} />
         {#if multipleAccounts}
-          <span class="net"><NetworkIcon network={r.network} label={networkName(r.network)} /></span>
+          <span class="net" data-network={r.network}><NetworkIcon network={r.network} label={networkName(r.network)} /></span>
         {/if}
       </span>
       <span class="text">
@@ -699,13 +699,19 @@
           type="button"
           class="scope-pill"
           class:on={active}
+          data-network={scope.value ?? 'all'}
+          aria-label={scope.label}
+          title={scope.label}
           aria-pressed={active}
           onclick={() => {
             roomsStore.networkFilter = scope.value;
             roomsStore.accountFilter = null;
           }}
         >
-          {scope.label}
+          {#if scope.value !== null}
+            <span class="scope-dot" aria-hidden="true"></span>
+          {/if}
+          <span class="scope-label">{scope.label}</span>
         </button>
       {/each}
     </div>
@@ -935,38 +941,34 @@
   }
   .network-scope {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--alloy-spacing-scale-1);
     flex-shrink: 0;
     margin: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) 0;
   }
+  /* Wrap rather than scroll-clip so pill labels stay legible across font metrics, locales, and
+     resized sidebars; individual pills fall back to an ellipsis only when space truly runs out. */
   .scope-pills {
     display: flex;
     flex: 1 1 auto;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--alloy-spacing-scale-1);
     min-width: 0;
-    padding: 2px 0;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-    overscroll-behavior-x: contain;
-    touch-action: pan-x;
-  }
-  .scope-pills::-webkit-scrollbar {
-    display: none;
   }
   .scope-pill {
     display: inline-flex;
-    flex: 1 0 auto;
+    flex: 0 1 auto;
     align-items: center;
     justify-content: center;
+    gap: var(--alloy-spacing-scale-1);
+    max-width: 100%;
+    min-width: 0;
     height: 26px;
     padding: 0 var(--alloy-spacing-scale-2);
     border: 1px solid var(--alloy-chat-rim);
     border-radius: var(--alloy-radii-full);
-    background: var(--alloy-glass-control);
+    background: var(--alloy-color-surface-subtle);
     color: var(--alloy-color-text-secondary);
     font: inherit;
     font-size: var(--alloy-font-size-preview);
@@ -977,6 +979,25 @@
       background var(--alloy-motion-duration-fast) ease,
       border-color var(--alloy-motion-duration-fast) ease,
       color var(--alloy-motion-duration-fast) ease;
+  }
+  .scope-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .scope-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--alloy-radii-full);
+    background: var(--alloy-color-text-primary);
+    flex: none;
+  }
+  .scope-pill[data-network='telegram'] .scope-dot {
+    background: var(--alloy-color-source-telegram);
+  }
+  .scope-pill[data-network='messenger'] .scope-dot {
+    background: var(--alloy-color-source-messenger);
   }
   @media (hover: hover) {
     .scope-pill:not(.on):hover {
@@ -990,9 +1011,12 @@
     color: var(--alloy-color-text-primary);
   }
   .scope-pill.on {
-    border-color: var(--alloy-color-accent-fill);
-    background: var(--alloy-color-accent-fill);
-    color: var(--alloy-color-text-on-accent);
+    border-color: var(--alloy-color-text-primary);
+    background: var(--alloy-color-text-primary);
+    color: var(--alloy-color-surface-panel);
+  }
+  .scope-pill.on[data-network='all'] .scope-dot {
+    background: var(--alloy-color-surface-panel);
   }
   .scope-pill:focus-visible {
     outline: 2px solid var(--alloy-color-accent-primary);
@@ -1311,11 +1335,11 @@
       background: var(--alloy-glass-control);
     }
   }
-  /* The open room keeps the solid accent rail, but its fill stays neutral: an accent wash under an
-     accent unread badge is the one pair that reads as a rendering bug rather than a state. */
+  /* Selected chat row (ADR 0023): warm Copper tint (`accent.subtle`) with full-contrast Ink/Paper
+     text, matching the unified inbox brand mockup. */
   button.row.active {
-    background: var(--alloy-glass-control-hover);
-    border-color: var(--alloy-glass-rim);
+    background: var(--alloy-color-accent-subtle);
+    border-color: transparent;
     color: var(--alloy-color-text-primary);
   }
   button.row.active::before {
@@ -1326,7 +1350,7 @@
     width: 3px;
     height: var(--alloy-spacing-scale-5);
     border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-accent-primary);
+    background: var(--alloy-color-accent-fill);
     translate: 0 -50%;
   }
   .row.unread {
@@ -1377,6 +1401,12 @@
     border-radius: var(--alloy-radii-full);
     background: var(--alloy-color-surface-panel);
     color: var(--alloy-color-text-secondary);
+  }
+  .net[data-network='telegram'] {
+    color: var(--alloy-color-source-telegram);
+  }
+  .net[data-network='messenger'] {
+    color: var(--alloy-color-source-messenger);
   }
   .net:empty {
     display: none;
@@ -1544,7 +1574,12 @@
     }
   }
   .draft {
-    color: var(--alloy-color-accent-primary);
+    display: inline-block;
+    padding: 0 var(--alloy-spacing-scale-1);
+    border-radius: var(--alloy-radii-sm);
+    background: var(--alloy-color-status-draft-bg);
+    color: var(--alloy-color-text-primary);
+    font-weight: var(--alloy-typography-weight-medium);
   }
   .dot.accent {
     background: var(--alloy-color-accent-primary);

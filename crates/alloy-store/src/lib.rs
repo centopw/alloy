@@ -23,6 +23,7 @@ mod model;
 mod outbox;
 mod participants;
 mod read_markers;
+mod reclaim;
 mod rows;
 
 use std::path::Path;
@@ -38,6 +39,7 @@ pub use model::{
     NewMedia, NewMessage, NewOutboxItem, OutboxItem, OutboxOp, OutboxState, ParticipantRecord,
     ReactionRecord, ReadMarkerRecord, RoomMediaQuery, SendState,
 };
+pub use reclaim::{RECLAIM_MIN_FREELIST_BYTES, ReclaimAction, ReclaimOutcome};
 
 /// Shared handle to the local database.
 #[derive(Clone)]

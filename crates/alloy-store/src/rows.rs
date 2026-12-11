@@ -139,6 +139,9 @@ pub(crate) fn media(row: &Row<'_>) -> rusqlite::Result<MediaRecord> {
         local_path: row.get("local_path")?,
         sha256: row.get("sha256")?,
         fetched_at: row.get("fetched_at")?,
+        thumbnail_ref: row.get("thumbnail_ref")?,
+        thumbnail_mime: row.get("thumbnail_mime")?,
+        thumbnail_path: row.get("thumbnail_path")?,
     })
 }
 
@@ -177,14 +180,4 @@ pub(crate) fn message_by_id(
     )
     .optional()?
     .ok_or(StoreError::NotFound("message"))
-}
-
-pub(crate) fn account_for_chat(conn: &Connection, chat_id: &str) -> Result<String, StoreError> {
-    conn.query_row(
-        "SELECT account_id FROM chats WHERE chat_id = ?1",
-        [chat_id],
-        |row| row.get(0),
-    )
-    .optional()?
-    .ok_or(StoreError::NotFound("chat"))
 }

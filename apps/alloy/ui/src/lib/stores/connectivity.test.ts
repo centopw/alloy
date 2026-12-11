@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { connectivity, PROBE_INTERVAL_MS } from './connectivity.svelte';
+import {
+  connectivity,
+  PROBE_INTERVAL_MS,
+  RESUME_HIDDEN_THRESHOLD_MS,
+} from './connectivity.svelte';
 import { errorMessage, isNetworkError, OFFLINE_MESSAGE } from './errors';
 
 const RAW =
@@ -95,5 +99,78 @@ describe('connectivity', () => {
     expect(connectivity.offline).toBe(false);
     expect(hook).toHaveBeenCalledTimes(1);
     stop();
+  });
+
+  it('invokes reconnectAccount for offline accounts on retryNow and browser online (skipping live and terminated)', async () => {
+    const probe = vi.fn().mockResolvedValue(undefined);
+    const reconnectAccount = vi.fn().mockResolvedValue(undefined);
+    const stop = connectivity.start(probe, reconnectAccount);
+
+    connectivity.noteStatus('acc-live', 'Connected');
+    connectivity.noteStatus('acc-retry', { Reconnecting: { attempt: 2, next_retry_millis: 4000 } });
+    connectivity.noteStatus('acc-disc', 'Disconnected');
+    connectivity.noteStatus('acc-dead', 'Terminated');
+
+    await connectivity.retryNow();
+    expect(reconnectAccount).toHaveBeenCalledTimes(2);
+    expect(reconnectAccount).toHaveBeenCalledWith('acc-retry');
+    expect(reconnectAccount).toHaveBeenCalledWith('acc-disc');
+
+    reconnectAccount.mockClear();
+    window.dispatchEvent(new Event('offline'));
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reconnectAccount).toHaveBeenCalledTimes(2);
+    expect(reconnectAccount).toHaveBeenCalledWith('acc-retry');
+    expect(reconnectAccount).toHaveBeenCalledWith('acc-disc');
+    stop();
+  });
+
+  it('nudges offline accounts on visibilitychange only after a long hidden gap', async () => {
+    const probe = vi.fn().mockResolvedValue(undefined);
+    const reconnectAccount = vi.fn().mockResolvedValue(undefined);
+    const stop = connectivity.start(probe, reconnectAccount);
+
+    let hidden = false;
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'hidden');
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+
+    try {
+      connectivity.noteStatus('acc-offline', { Reconnecting: { attempt: 3, next_retry_millis: 8000 } });
+
+      // Short tab switch (< RESUME_HIDDEN_THRESHOLD_MS) must not trigger reconnect.
+      hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(RESUME_HIDDEN_THRESHOLD_MS - 1000);
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reconnectAccount).not.toHaveBeenCalled();
+
+      // Long hidden gap (>= RESUME_HIDDEN_THRESHOLD_MS, e.g. desktop sleep) triggers reconnect.
+      hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(RESUME_HIDDEN_THRESHOLD_MS + 5000);
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reconnectAccount).toHaveBeenCalledTimes(1);
+      expect(reconnectAccount).toHaveBeenCalledWith('acc-offline');
+
+      // When every account is live, a long hidden gap does not tear down healthy connections.
+      reconnectAccount.mockClear();
+      connectivity.noteStatus('acc-offline', 'Connected');
+      hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(RESUME_HIDDEN_THRESHOLD_MS + 5000);
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reconnectAccount).not.toHaveBeenCalled();
+    } finally {
+      if (descriptor) Object.defineProperty(document, 'hidden', descriptor);
+      else delete (document as unknown as Record<string, unknown>).hidden;
+      stop();
+    }
   });
 });

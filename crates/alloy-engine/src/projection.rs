@@ -5,8 +5,11 @@
 //! the subscription tasks re-query and emit a minimal [`VectorDiffDto`] against what they last
 //! sent.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use alloy_protocol::{
     AccountId, EngineEvent, EventId, HistoryLimit, MediaSource, NotificationCount, ReactionSummary,
@@ -24,7 +27,7 @@ use crate::context::EngineContext;
 use crate::convert;
 use crate::error::{EngineError, map_store};
 
-/// How many chats one room-list query may read per archive state.
+/// How many chats of each archive state the room list may show.
 const MAX_ROOM_LIST: u32 = 500;
 /// Messages loaded when a timeline opens.
 const PAGE_MESSAGES: u32 = 50;
@@ -72,6 +75,37 @@ impl Default for ChangeBus {
     }
 }
 
+/// Work the projections did, so a test can assert coalescing instead of guessing from timing.
+#[derive(Clone, Debug, Default)]
+pub struct ProjectionCounters {
+    timeline_requeries: Arc<AtomicU64>,
+    room_list_message_reads: Arc<AtomicU64>,
+}
+
+impl ProjectionCounters {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Store re-queries a timeline made after its subscription opened.
+    pub fn timeline_requeries(&self) -> u64 {
+        self.timeline_requeries.load(Ordering::Relaxed)
+    }
+
+    /// Message reads a room-list refresh made for the last-message previews.
+    pub fn room_list_message_reads(&self) -> u64 {
+        self.room_list_message_reads.load(Ordering::Relaxed)
+    }
+
+    fn record_timeline_requery(&self) {
+        self.timeline_requeries.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_room_list_message_read(&self) {
+        self.room_list_message_reads.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// One open timeline: what the UI last received plus where to send the next diff.
 pub struct TimelineWindow {
     pub subscription_id: SubscriptionId,
@@ -79,10 +113,68 @@ pub struct TimelineWindow {
     pub items: Mutex<Vec<TimelineItemDto>>,
 }
 
+/// The room list's last sent state, kept beside its subscription.
+///
+/// A lagged webview needs an absolute `Reset`; the projection task publishes every diff while
+/// holding `items`, so a reset captured under the same lock can never be reordered before a diff
+/// it does not contain.
+pub struct RoomListWindow {
+    pub subscription_id: SubscriptionId,
+    pub filter: Option<String>,
+    pub items: Mutex<Vec<RoomSummary>>,
+}
+
+/// The one room-list window, if the UI has it open.
+#[derive(Clone, Default)]
+pub struct RoomListRegistry {
+    window: Arc<std::sync::Mutex<Option<Arc<RoomListWindow>>>>,
+}
+
+impl RoomListRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Arc<RoomListWindow>>> {
+        self.window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub async fn get(&self) -> Option<Arc<RoomListWindow>> {
+        self.lock().clone()
+    }
+
+    /// Inserts `window`, returning the window it replaced.
+    pub async fn insert(&self, window: Arc<RoomListWindow>) -> Option<Arc<RoomListWindow>> {
+        self.lock().replace(window)
+    }
+
+    /// Forgets the window, returning it so the caller can cancel its subscription.
+    pub async fn clear(&self) -> Option<Arc<RoomListWindow>> {
+        self.lock().take()
+    }
+
+    /// Drops the window only when `subscription_id` still owns it.
+    fn remove_if_owner(&self, subscription_id: &SubscriptionId) -> bool {
+        let mut window = self.lock();
+        let owned = window
+            .as_ref()
+            .is_some_and(|window| window.subscription_id == *subscription_id);
+        if owned {
+            window.take();
+        }
+        owned
+    }
+}
+
 /// The open timeline windows, one per subscribed chat.
+///
+/// A plain `std::sync::Mutex`: every critical section is a map operation with no `await` inside it,
+/// and the projection task must be able to remove its own window from `Drop`, which cannot await.
 #[derive(Clone, Default)]
 pub struct TimelineRegistry {
-    windows: Arc<Mutex<HashMap<String, Arc<TimelineWindow>>>>,
+    windows: Arc<std::sync::Mutex<HashMap<String, Arc<TimelineWindow>>>>,
 }
 
 impl TimelineRegistry {
@@ -90,19 +182,27 @@ impl TimelineRegistry {
         Self::default()
     }
 
-    pub async fn get(&self, chat_id: &str) -> Option<Arc<TimelineWindow>> {
-        self.windows.lock().await.get(chat_id).cloned()
-    }
-
-    pub async fn insert(&self, window: Arc<TimelineWindow>) {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<TimelineWindow>>> {
         self.windows
             .lock()
-            .await
-            .insert(window.chat_id.clone(), window);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub async fn get(&self, chat_id: &str) -> Option<Arc<TimelineWindow>> {
+        self.lock().get(chat_id).cloned()
+    }
+
+    /// Inserts `window`, returning the window it replaced for the same chat.
+    ///
+    /// The swap is atomic, so two opens of one chat racing each other can never leave a window
+    /// the caller then has no handle to cancel. The caller cancels the returned window's
+    /// subscription.
+    pub async fn insert(&self, window: Arc<TimelineWindow>) -> Option<Arc<TimelineWindow>> {
+        self.lock().insert(window.chat_id.clone(), window)
     }
 
     pub async fn remove(&self, chat_id: &str) -> Option<Arc<TimelineWindow>> {
-        self.windows.lock().await.remove(chat_id)
+        self.lock().remove(chat_id)
     }
 
     /// Drops the window owning `subscription_id`, for `Unsubscribe`.
@@ -110,7 +210,7 @@ impl TimelineRegistry {
         &self,
         subscription_id: &SubscriptionId,
     ) -> Option<Arc<TimelineWindow>> {
-        let mut windows = self.windows.lock().await;
+        let mut windows = self.lock();
         let chat_id = windows
             .iter()
             .find(|(_, window)| window.subscription_id == *subscription_id)
@@ -120,12 +220,108 @@ impl TimelineRegistry {
             None => None,
         }
     }
+
+    /// Drops the window with `chat_id` only when `subscription_id` still owns it, returning
+    /// whether it was removed.
+    fn remove_if_owner(&self, chat_id: &str, subscription_id: &SubscriptionId) -> bool {
+        let mut windows = self.lock();
+        let owned = windows
+            .get(chat_id)
+            .is_some_and(|window| window.subscription_id == *subscription_id);
+        if owned {
+            windows.remove(chat_id);
+        }
+        owned
+    }
+
+    /// Forgets every open window, returning the subscriptions whose tasks the caller must abort.
+    pub async fn clear(&self) -> Vec<SubscriptionId> {
+        self.lock()
+            .drain()
+            .map(|(_, window)| window.subscription_id.clone())
+            .collect()
+    }
+
+    /// Every open window, for a lag reset of the whole UI.
+    pub async fn all(&self) -> Vec<Arc<TimelineWindow>> {
+        self.lock().values().cloned().collect()
+    }
 }
+
+/// Removes a chat's window when the projection task ends, unless a newer subscription owns it.
+struct TimelineGuard {
+    timelines: TimelineRegistry,
+    chat_id: String,
+    subscription_id: SubscriptionId,
+}
+
+impl Drop for TimelineGuard {
+    fn drop(&mut self) {
+        self.timelines
+            .remove_if_owner(&self.chat_id, &self.subscription_id);
+    }
+}
+
+/// Removes the room-list window when its projection task ends, unless a newer subscription owns
+/// it.
+struct RoomListGuard {
+    room_list: RoomListRegistry,
+    subscription_id: SubscriptionId,
+}
+
+impl Drop for RoomListGuard {
+    fn drop(&mut self) {
+        self.room_list.remove_if_owner(&self.subscription_id);
+    }
+}
+
+impl EngineContext {
+    /// Re-sends every open projection as an absolute `Reset`.
+    ///
+    /// The webview receives index-based diffs, so dropping any of them corrupts the vector it
+    /// applies the next one to. After `RecvError::Lagged` the only safe continuation is the full
+    /// current state: each window publishes its diffs while holding its item lock, and this
+    /// captures and emits under the same lock, so a reset is never ordered before a diff it does
+    /// not contain. The events go through the sink rather than straight to the channel for the
+    /// same reason: the sink still holds every event the webview has not read yet, and a reset
+    /// queued after them is applied last.
+    pub async fn resend_projections(&self) {
+        if let Some(window) = self.room_list.get().await {
+            let items = window.items.lock().await;
+            self.sink.emit(EngineEvent::RoomListDiff {
+                subscription_id: window.subscription_id.clone(),
+                diff: Box::new(VectorDiffDto::Reset {
+                    values: items.clone(),
+                }),
+            });
+        }
+        for window in self.timelines.all().await {
+            let items = window.items.lock().await;
+            self.sink.emit(EngineEvent::TimelineDiff {
+                subscription_id: window.subscription_id.clone(),
+                room_id: RoomId(window.chat_id.clone()),
+                diff: Box::new(VectorDiffDto::Reset {
+                    values: items.clone(),
+                }),
+            });
+        }
+    }
+}
+
+/// Runs between taking the change receiver and reading the snapshot, in tests only.
+///
+/// It is the seam the ordering test needs: a store write made here lands after the projection's
+/// receiver exists and before its first query, which is exactly the window an initial subscribe
+/// used to drop.
+pub type SnapshotHook =
+    Option<Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>>;
 
 /// Computes the diffs that turn `current` into `next`, identified by `id`.
 ///
-/// A simple ordered walk: removals from the tail, then inserts/sets/replacements front to back, so
-/// every diff keeps the client's vector identical to the engine's own view.
+/// The walk is keyed by id and linear in the two vectors: a set answers whether a row survives,
+/// and the survivors are compared by position without inserting into the middle of a `Vec` once
+/// per row. The emitted sequence is the one an ordered tail-remove then front-to-back walk
+/// produces, so a client applying it ends with exactly `next`.
 pub fn diff_values<T, F>(current: &[T], next: Vec<T>, id: F) -> Vec<VectorDiffDto<T>>
 where
     T: Clone + PartialEq,
@@ -139,49 +335,63 @@ where
         };
     }
 
-    let mut current = current.to_vec();
-    let mut diffs = Vec::new();
-
-    // Items the next state no longer has disappear from the tail first, so indices shift only
-    // towards the front.
-    let next_ids: Vec<String> = next.iter().map(&id).collect();
-    let mut index = current.len();
-    while index > 0 {
-        index -= 1;
-        if !next_ids.contains(&id(&current[index])) {
-            current.remove(index);
-            diffs.push(VectorDiffDto::Remove { index });
+    // Rows the next state no longer has disappear from the tail first, so indices shift only
+    // towards the front. The survivors keep their order.
+    let next_ids: HashSet<String> = next.iter().map(&id).collect();
+    let mut kept = Vec::with_capacity(current.len());
+    let mut removed = Vec::new();
+    for (index, item) in current.iter().enumerate() {
+        if next_ids.contains(&id(item)) {
+            kept.push(item.clone());
+        } else {
+            removed.push(index);
         }
     }
+    let mut diffs = Vec::new();
+    for index in removed.into_iter().rev() {
+        diffs.push(VectorDiffDto::Remove { index });
+    }
 
-    let mut position = 0;
-    while position < next.len() {
-        if position >= current.len() {
-            let values = next[position..].to_vec();
-            current.extend(values.iter().cloned());
+    // Front to back: an id that matches consumes the survivor, everything else is an insert at
+    // that position. Once the survivors run out the rest can only be an append.
+    let next_len = next.len();
+    let mut inserted = 0usize;
+    let mut appended = 0usize;
+    let mut source = 0usize;
+    let mut position = 0usize;
+    let mut next = next.into_iter();
+    while let Some(wanted) = next.next() {
+        if source >= kept.len() {
+            let mut values = vec![wanted];
+            values.extend(next.by_ref());
+            appended = values.len();
             diffs.push(VectorDiffDto::Append { values });
             break;
         }
-        if id(&current[position]) != id(&next[position]) {
-            current.insert(position, next[position].clone());
+        if id(&kept[source]) == id(&wanted) {
+            if kept[source] != wanted {
+                diffs.push(VectorDiffDto::Set {
+                    index: position,
+                    value: wanted,
+                });
+            }
+            source += 1;
+        } else {
+            inserted += 1;
             diffs.push(VectorDiffDto::Insert {
                 index: position,
-                value: next[position].clone(),
-            });
-        } else if current[position] != next[position] {
-            current[position] = next[position].clone();
-            diffs.push(VectorDiffDto::Set {
-                index: position,
-                value: next[position].clone(),
+                value: wanted,
             });
         }
         position += 1;
     }
 
-    while current.len() > next.len() {
-        let index = current.len() - 1;
-        current.remove(index);
-        diffs.push(VectorDiffDto::Remove { index });
+    // Inserts shifted the surplus survivors past `next_len`, where the ordered walk trims them.
+    let total = kept.len() + inserted + appended;
+    for offset in (0..total.saturating_sub(next_len)).rev() {
+        diffs.push(VectorDiffDto::Remove {
+            index: next_len + offset,
+        });
     }
 
     diffs
@@ -194,48 +404,106 @@ pub async fn subscribe_room_list(
     ctx: &EngineContext,
     filter: Option<String>,
 ) -> Result<SubscriptionId, EngineError> {
+    subscribe_room_list_with(ctx, filter, None).await
+}
+
+/// [`subscribe_room_list`], with a hook the ordering test runs between the receiver and the query.
+pub async fn subscribe_room_list_with(
+    ctx: &EngineContext,
+    filter: Option<String>,
+    hook: SnapshotHook,
+) -> Result<SubscriptionId, EngineError> {
     let subscription_id = SubscriptionId(Uuid::new_v4().to_string());
+    // Take the receiver before reading the snapshot: a chat written while the snapshot is read
+    // then reaches the loop below as a diff, instead of landing between the query and the
+    // subscription and staying invisible until some later, unrelated change.
+    let mut changes = ctx.bus.subscribe();
     let items = query_room_list(ctx, filter.as_deref()).await?;
+    // The seam sits after the snapshot and before the task starts listening: a change written
+    // here is queued in the receiver taken above, which is the exact window the ordering fixes.
+    if let Some(hook) = hook {
+        hook().await;
+    }
+    // The window is registered before the initial `Reset` is emitted so a webview lag right
+    // after the subscribe can be answered with exactly the state it was given.
+    let window = Arc::new(RoomListWindow {
+        subscription_id: subscription_id.clone(),
+        filter: filter.clone(),
+        items: Mutex::new(items.clone()),
+    });
+    if let Some(replaced) = ctx.room_list.insert(window.clone()).await {
+        ctx.subscriptions.cancel(&replaced.subscription_id).await;
+    }
     ctx.sink.emit(EngineEvent::RoomListDiff {
         subscription_id: subscription_id.clone(),
-        diff: Box::new(VectorDiffDto::Reset {
-            values: items.clone(),
-        }),
+        diff: Box::new(VectorDiffDto::Reset { values: items }),
     });
 
-    let mut changes = ctx.bus.subscribe();
+    // A room list is one view: replace the previous subscription instead of leaving a second task
+    // re-querying the store on every change.
     let task_ctx = ctx.clone();
     let task_id = subscription_id.clone();
+    let guard = ctx.subscriptions.guard(subscription_id.clone());
+    let window_guard = RoomListGuard {
+        room_list: ctx.room_list.clone(),
+        subscription_id: subscription_id.clone(),
+    };
     let handle = tokio::spawn(async move {
-        let mut current = items;
+        let _guard = guard;
+        let _window_guard = window_guard;
         loop {
-            match changes.recv().await {
-                Ok(Change::Chats) => {}
+            let mut lagged = match changes.recv().await {
+                Ok(Change::Chats) => false,
                 Ok(Change::Timeline(_)) => continue,
-                // A lagged receiver missed changes, so the next query already returns the truth.
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                // Everything the receiver missed is already reflected by the query below, but the
+                // diffs that reached the UI before this point are index-based and may now be
+                // inconsistent, so this pass publishes the whole list instead of a diff.
+                Err(broadcast::error::RecvError::Lagged(_)) => true,
                 Err(broadcast::error::RecvError::Closed) => break,
+            };
+            // Coalesce: a burst of writes lands as one query, and a lag is one too.
+            loop {
+                match changes.try_recv() {
+                    Ok(Change::Chats) | Ok(Change::Timeline(_)) => {}
+                    Err(broadcast::error::TryRecvError::Empty) => break,
+                    Err(broadcast::error::TryRecvError::Lagged(_)) => lagged = true,
+                    Err(broadcast::error::TryRecvError::Closed) => break,
+                }
             }
-            match query_room_list(&task_ctx, filter.as_deref()).await {
+            match query_room_list(&task_ctx, window.filter.as_deref()).await {
                 Ok(fresh) => {
-                    for diff in diff_values(&current, fresh.clone(), |summary: &RoomSummary| {
-                        summary.id.0.clone()
-                    }) {
+                    let mut items = window.items.lock().await;
+                    if lagged {
                         task_ctx.sink.emit(EngineEvent::RoomListDiff {
                             subscription_id: task_id.clone(),
-                            diff: Box::new(diff),
+                            diff: Box::new(VectorDiffDto::Reset {
+                                values: fresh.clone(),
+                            }),
                         });
+                    } else {
+                        for diff in diff_values(&items, fresh.clone(), |summary: &RoomSummary| {
+                            summary.id.0.clone()
+                        }) {
+                            task_ctx.sink.emit(EngineEvent::RoomListDiff {
+                                subscription_id: task_id.clone(),
+                                diff: Box::new(diff),
+                            });
+                        }
                     }
-                    current = fresh;
+                    *items = fresh;
                 }
                 Err(err) => tracing::warn!(error = %err.message, "room list projection failed"),
             }
         }
     });
-
-    ctx.subscriptions
-        .register(subscription_id.clone(), handle.abort_handle())
+    // The task may end before the registration below; the guard then drops the stale entry.
+    let _replaced = ctx
+        .subscriptions
+        .register_room_list(subscription_id.clone(), handle.abort_handle())
         .await;
+    if handle.is_finished() {
+        ctx.subscriptions.cancel(&subscription_id).await;
+    }
     Ok(subscription_id)
 }
 
@@ -250,37 +518,14 @@ pub async fn query_room_list(
         .map(|record| (record.account_id.clone(), record))
         .collect();
 
-    let mut chats = ctx
+    // The store returns live and archived chats in their final order, so the list is neither
+    // fetched twice nor sorted twice: pinned first in the order the network gave, then by the
+    // time of the latest message.
+    let chats = ctx
         .store
-        .list_chats(None, false, MAX_ROOM_LIST)
+        .list_room_list_chats(MAX_ROOM_LIST)
         .await
         .map_err(map_store)?;
-    chats.extend(
-        ctx.store
-            .list_chats(None, true, MAX_ROOM_LIST)
-            .await
-            .map_err(map_store)?,
-    );
-    // One list for people and groups alike: pinned chats first in the order the user (or the
-    // network) gave them, then everything else by the time of its latest message.
-    chats.sort_by(|left, right| {
-        right
-            .is_pinned
-            .cmp(&left.is_pinned)
-            .then_with(|| match (left.is_pinned, left.pin_order, right.pin_order) {
-                (true, Some(a), Some(b)) => a.cmp(&b),
-                (true, Some(_), None) => std::cmp::Ordering::Less,
-                (true, None, Some(_)) => std::cmp::Ordering::Greater,
-                _ => std::cmp::Ordering::Equal,
-            })
-            .then_with(|| {
-                right
-                    .last_activity_at
-                    .unwrap_or(0)
-                    .cmp(&left.last_activity_at.unwrap_or(0))
-            })
-            .then_with(|| left.chat_id.cmp(&right.chat_id))
-    });
 
     // A topic names its forum by the network's id; resolve each distinct forum once, not per row.
     let mut forums: HashMap<(String, String), Option<RoomId>> = HashMap::new();
@@ -305,6 +550,22 @@ pub async fn query_room_list(
         .map(|value| value.trim().to_lowercase())
         .filter(|value| !value.is_empty());
 
+    // One message read for the whole refresh: every last-message preview comes from a single
+    // `WHERE message_id IN (...)` query rather than one `get_message` per chat.
+    let latest_ids: Vec<String> = chats
+        .iter()
+        .filter_map(|chat| chat.last_message_id.clone())
+        .collect();
+    let latest = if latest_ids.is_empty() {
+        HashMap::new()
+    } else {
+        ctx.counters.record_room_list_message_read();
+        ctx.store
+            .messages_by_ids(&latest_ids)
+            .await
+            .map_err(map_store)?
+    };
+
     let mut summaries = Vec::with_capacity(chats.len());
     for chat in chats {
         let Some(account) = accounts.get(&chat.account_id) else {
@@ -322,21 +583,21 @@ pub async fn query_room_list(
                 .cloned()
                 .flatten()
         });
-        summaries.push(room_summary(ctx, &chat, account, parent_id).await?);
+        let last_message = chat
+            .last_message_id
+            .as_ref()
+            .and_then(|message_id| latest.get(message_id));
+        summaries.push(room_summary(&chat, account, parent_id, last_message));
     }
     Ok(summaries)
 }
 
-async fn room_summary(
-    ctx: &EngineContext,
+fn room_summary(
     chat: &ChatRecord,
     account: &AccountRecord,
     parent_id: Option<RoomId>,
-) -> Result<RoomSummary, EngineError> {
-    let latest = match &chat.last_message_id {
-        Some(message_id) => ctx.store.get_message(message_id).await.map_err(map_store)?,
-        None => None,
-    };
+    latest: Option<&MessageRecord>,
+) -> RoomSummary {
     let latest_event = latest.map(|message| TimelineItemPreview {
         sender: UserId(message.sender_remote_id.clone()),
         timestamp_millis: u64::try_from(message.sent_at).unwrap_or(0),
@@ -348,7 +609,7 @@ async fn room_summary(
 
     let is_topic = chat.parent_remote_chat_id.is_some();
 
-    Ok(RoomSummary {
+    RoomSummary {
         id: RoomId(chat.chat_id.clone()),
         account_id: AccountId(chat.account_id.clone()),
         network: convert::network_store_to_protocol(account.network),
@@ -377,7 +638,7 @@ async fn room_summary(
         marked_unread: chat.is_marked_unread,
         tags: chat.local_tags.clone(),
         draft: chat.draft.clone(),
-    })
+    }
 }
 
 fn muted_until(chat: &ChatRecord) -> Option<u64> {
@@ -414,6 +675,15 @@ pub async fn subscribe_timeline(
     ctx: &EngineContext,
     room_id: &RoomId,
 ) -> Result<SubscriptionId, EngineError> {
+    subscribe_timeline_with(ctx, room_id, None).await
+}
+
+/// [`subscribe_timeline`], with a hook the ordering test runs between the receiver and the query.
+pub async fn subscribe_timeline_with(
+    ctx: &EngineContext,
+    room_id: &RoomId,
+    hook: SnapshotHook,
+) -> Result<SubscriptionId, EngineError> {
     let chat = ctx
         .store
         .get_chat(&room_id.0)
@@ -421,26 +691,48 @@ pub async fn subscribe_timeline(
         .map_err(map_store)?
         .ok_or_else(|| EngineError::not_found(format!("chat '{}'", room_id.0)))?;
 
-    if let Some(existing) = ctx.timelines.remove(&chat.chat_id).await {
-        ctx.subscriptions.cancel(&existing.subscription_id).await;
-    }
-
+    // Take the receiver before reading the snapshot, for the reason `subscribe_room_list_with`
+    // documents: a message written during the query must still arrive as a diff.
+    let changes = ctx.bus.subscribe();
     let items = query_timeline(ctx, &chat.chat_id, PAGE_MESSAGES).await?;
+    // See `subscribe_room_list_with`: the hook lands in the window between the snapshot and the
+    // task's first poll, which is what the receiver taken above now covers.
+    if let Some(hook) = hook {
+        hook().await;
+    }
     let subscription_id = SubscriptionId(Uuid::new_v4().to_string());
-    ctx.sink.emit(EngineEvent::TimelineDiff {
-        subscription_id: subscription_id.clone(),
-        room_id: room_id.clone(),
-        diff: Box::new(VectorDiffDto::Reset {
-            values: items.clone(),
-        }),
-    });
-
     let window = Arc::new(TimelineWindow {
         subscription_id: subscription_id.clone(),
         chat_id: chat.chat_id.clone(),
-        items: Mutex::new(items),
+        items: Mutex::new(items.clone()),
     });
-    let task = tokio::spawn(run_timeline(ctx.clone(), room_id.clone(), window.clone()));
+    // Registered before the initial `Reset` so a webview lag right after the subscribe can be
+    // answered with exactly the state it was given.
+    // One window per chat: the insert swaps atomically, and the window it displaced is cancelled
+    // here, so two opens racing each other leave exactly one live task.
+    if let Some(replaced) = ctx.timelines.insert(window.clone()).await {
+        ctx.subscriptions.cancel(&replaced.subscription_id).await;
+    }
+    ctx.sink.emit(EngineEvent::TimelineDiff {
+        subscription_id: subscription_id.clone(),
+        room_id: room_id.clone(),
+        diff: Box::new(VectorDiffDto::Reset { values: items }),
+    });
+
+    let guard = ctx.subscriptions.guard(subscription_id.clone());
+    let window_guard = TimelineGuard {
+        timelines: ctx.timelines.clone(),
+        chat_id: chat.chat_id.clone(),
+        subscription_id: subscription_id.clone(),
+    };
+    let task = tokio::spawn(run_timeline(
+        ctx.clone(),
+        room_id.clone(),
+        window,
+        changes,
+        guard,
+        window_guard,
+    ));
     ctx.subscriptions
         .register_for_room(
             subscription_id.clone(),
@@ -448,39 +740,73 @@ pub async fn subscribe_timeline(
             task.abort_handle(),
         )
         .await;
-    ctx.timelines.insert(window).await;
+    if task.is_finished() {
+        ctx.subscriptions.cancel(&subscription_id).await;
+    }
     Ok(subscription_id)
 }
 
-async fn run_timeline(ctx: EngineContext, room_id: RoomId, window: Arc<TimelineWindow>) {
-    let mut changes = ctx.bus.subscribe();
+async fn run_timeline(
+    ctx: EngineContext,
+    room_id: RoomId,
+    window: Arc<TimelineWindow>,
+    mut changes: broadcast::Receiver<Change>,
+    _subscription_guard: crate::registry::SubscriptionGuard,
+    _window_guard: TimelineGuard,
+) {
     loop {
-        match changes.recv().await {
-            Ok(Change::Timeline(chat_id)) if chat_id == window.chat_id => {}
+        let mut lagged = match changes.recv().await {
+            Ok(Change::Timeline(chat_id)) if chat_id == window.chat_id => false,
             Ok(_) => continue,
-            Err(broadcast::error::RecvError::Lagged(_)) => {}
+            // The receiver missed changes: the query below covers all of them, but the diffs it
+            // still had queued were computed against a state the UI may not have fully received,
+            // so this pass must publish the whole window.
+            Err(broadcast::error::RecvError::Lagged(_)) => true,
             Err(broadcast::error::RecvError::Closed) => break,
+        };
+        // Coalesce a burst into one query: every change already queued is covered by it.
+        loop {
+            match changes.try_recv() {
+                Ok(_) => {}
+                Err(broadcast::error::TryRecvError::Empty) => break,
+                Err(broadcast::error::TryRecvError::Lagged(_)) => lagged = true,
+                Err(broadcast::error::TryRecvError::Closed) => break,
+            }
         }
 
-        let mut items = window.items.lock().await;
-        let loaded = items
-            .iter()
-            .filter(|item| !matches!(&item.content, TimelineItemContent::DayDivider { .. }))
-            .count();
-        let limit = u32::try_from(loaded)
-            .unwrap_or(u32::MAX)
-            .saturating_add(LIVE_SLACK)
-            .max(PAGE_MESSAGES);
+        let limit = {
+            let items = window.items.lock().await;
+            let loaded = items
+                .iter()
+                .filter(|item| !matches!(&item.content, TimelineItemContent::DayDivider { .. }))
+                .count();
+            u32::try_from(loaded)
+                .unwrap_or(u32::MAX)
+                .saturating_add(LIVE_SLACK)
+                .max(PAGE_MESSAGES)
+        };
+        ctx.counters.record_timeline_requery();
         match query_timeline(&ctx, &window.chat_id, limit).await {
             Ok(fresh) => {
-                for diff in diff_values(&items, fresh.clone(), |item: &TimelineItemDto| {
-                    item.internal_id.clone()
-                }) {
+                let mut items = window.items.lock().await;
+                if lagged {
                     ctx.sink.emit(EngineEvent::TimelineDiff {
                         subscription_id: window.subscription_id.clone(),
                         room_id: room_id.clone(),
-                        diff: Box::new(diff),
+                        diff: Box::new(VectorDiffDto::Reset {
+                            values: fresh.clone(),
+                        }),
                     });
+                } else {
+                    for diff in diff_values(&items, fresh.clone(), |item: &TimelineItemDto| {
+                        item.internal_id.clone()
+                    }) {
+                        ctx.sink.emit(EngineEvent::TimelineDiff {
+                            subscription_id: window.subscription_id.clone(),
+                            room_id: room_id.clone(),
+                            diff: Box::new(diff),
+                        });
+                    }
                 }
                 *items = fresh;
             }

@@ -15,6 +15,7 @@ import type {
   VectorDiffDto,
 } from '../generated/index.js';
 import type { EventHandler, Transport, Unsubscribe } from './transport.js';
+import { EventRouter, type EventScope } from './events.js';
 
 /**
  * Apply an eyeball-im VectorDiffDto operation to an array in-place.
@@ -75,13 +76,19 @@ export function applyDiff<T>(target: T[], diff: VectorDiffDto<T>): T[] {
  * a caller that does not need them keeps the call short.
  */
 export class AlloyClient {
-  constructor(private transport: Transport) {}
+  /** One transport subscription fanned out by what each event is about. */
+  private events: EventRouter;
+
+  constructor(private transport: Transport) {
+    this.events = new EventRouter(transport);
+  }
 
   /**
-   * Subscribe to events from the backend.
+   * Subscribe to events from the backend. `scope` narrows it to one room or one subscription;
+   * without one the handler receives every event, as before.
    */
-  subscribe(handler: EventHandler): Unsubscribe {
-    return this.transport.subscribe(handler);
+  subscribe(handler: EventHandler, scope?: EventScope): Unsubscribe {
+    return this.events.subscribe(handler, scope);
   }
 
   /**

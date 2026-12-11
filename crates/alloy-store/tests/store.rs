@@ -5,8 +5,8 @@
 
 use alloy_store::{
     AccountState, CURRENT_SCHEMA_VERSION, ChatFlagsUpdate, ChatKind, ChatUpsert, MessageKind,
-    Network, NewAccount, NewMessage, NewOutboxItem, OutboxOp, OutboxState, SendState, Store,
-    StoreError,
+    Network, NewAccount, NewEvent, NewMedia, NewMessage, NewOutboxItem, OutboxOp, OutboxState,
+    ReclaimOutcome, SendState, Store, StoreError,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -151,6 +151,17 @@ async fn deleting_an_account_cascades_everything_it_owns() {
         })
         .await
         .expect("outbox");
+    // Mutations no longer append on their own, so plant one explicitly: deleting the account
+    // must still cascade its change-feed rows away.
+    store
+        .append_event(NewEvent {
+            account_id: account_id.clone(),
+            chat_id: Some(chat_id.clone()),
+            kind: "chat.upsert".to_owned(),
+            payload: json!({ "planted": true }),
+        })
+        .await
+        .expect("plant an event");
     assert!(!store.events_since(0, 100).await.expect("events").is_empty());
 
     store
@@ -182,7 +193,7 @@ async fn deleting_an_account_cascades_everything_it_owns() {
     );
     assert!(
         store
-            .claim_due_outbox(i64::MAX, 10)
+            .claim_due_outbox(&account_id, i64::MAX, 10)
             .await
             .expect("outbox")
             .is_empty()
@@ -390,7 +401,7 @@ async fn outbox_claims_each_row_once_and_retries_increment_attempts() {
     let second_txn = store
         .enqueue_outbox(NewOutboxItem {
             txn_id: Some("txn-b".to_owned()),
-            account_id,
+            account_id: account_id.clone(),
             chat_id,
             op: OutboxOp::Read,
             payload: json!({ "up_to_message_id": "m1" }),
@@ -400,7 +411,10 @@ async fn outbox_claims_each_row_once_and_retries_increment_attempts() {
         .await
         .expect("enqueue b");
 
-    let claimed = store.claim_due_outbox(1_000, 10).await.expect("claim");
+    let claimed = store
+        .claim_due_outbox(&account_id, 1_000, 10)
+        .await
+        .expect("claim");
     assert_eq!(claimed.len(), 2);
     assert_eq!(claimed[0].txn_id, first_txn);
     assert_eq!(claimed[1].txn_id, second_txn);
@@ -411,7 +425,7 @@ async fn outbox_claims_each_row_once_and_retries_increment_attempts() {
     );
     assert!(
         store
-            .claim_due_outbox(1_000, 10)
+            .claim_due_outbox(&account_id, 1_000, 10)
             .await
             .expect("claim again")
             .is_empty(),
@@ -424,12 +438,15 @@ async fn outbox_claims_each_row_once_and_retries_increment_attempts() {
         .expect("fail");
     assert!(
         store
-            .claim_due_outbox(1_999, 10)
+            .claim_due_outbox(&account_id, 1_999, 10)
             .await
             .expect("too early")
             .is_empty()
     );
-    let retried = store.claim_due_outbox(2_000, 10).await.expect("retry");
+    let retried = store
+        .claim_due_outbox(&account_id, 2_000, 10)
+        .await
+        .expect("retry");
     assert_eq!(retried.len(), 1);
     assert_eq!(retried[0].attempts, 1);
     assert_eq!(retried[0].last_error.as_deref(), Some("flood wait"));
@@ -437,7 +454,7 @@ async fn outbox_claims_each_row_once_and_retries_increment_attempts() {
     store.complete_outbox(&second_txn).await.expect("complete");
     assert!(
         store
-            .claim_due_outbox(i64::MAX, 10)
+            .claim_due_outbox(&account_id, i64::MAX, 10)
             .await
             .expect("after complete")
             .is_empty()
@@ -445,14 +462,89 @@ async fn outbox_claims_each_row_once_and_retries_increment_attempts() {
 }
 
 #[tokio::test]
-async fn events_since_returns_newer_events_in_order() {
+async fn an_account_claims_only_its_own_due_rows() {
+    // Each account has its own outbox worker. A cross-account claim is what strands a sibling's
+    // rows in `in_flight` when one account is stopped mid-batch (ENG-9).
     let store = Store::open_in_memory(KEY).expect("open");
-    let (_account_id, chat_id) = account_and_chat(&store).await;
+    let (account_a, chat_a) = account_and_chat(&store).await;
+    let other = store
+        .insert_account(NewAccount {
+            account_id: None,
+            network: Network::Telegram,
+            remote_user_id: Some("remote-user-2".to_owned()),
+            display_name: Some("Tester 2".to_owned()),
+            state: AccountState::Active,
+        })
+        .await
+        .expect("insert second account");
+    let chat_b = store
+        .upsert_chat(ChatUpsert {
+            account_id: other.account_id.clone(),
+            remote_chat_id: "remote-chat-2".to_owned(),
+            kind: ChatKind::Direct,
+            title: Some("Chat 2".to_owned()),
+            avatar_media_id: None,
+            last_message_id: None,
+            last_activity_at: Some(1_000),
+            parent_remote_chat_id: None,
+            is_forum: false,
+        })
+        .await
+        .expect("upsert chat 2");
+    for (txn_id, account, chat) in [
+        ("txn-a", account_a.as_str(), chat_a.as_str()),
+        ("txn-b", other.account_id.as_str(), chat_b.as_str()),
+    ] {
+        store
+            .enqueue_outbox(NewOutboxItem {
+                txn_id: Some(txn_id.to_owned()),
+                account_id: account.to_owned(),
+                chat_id: chat.to_owned(),
+                op: OutboxOp::Send,
+                payload: json!({ "text": txn_id }),
+                next_attempt_at: 900,
+                created_at: 900,
+            })
+            .await
+            .expect("enqueue");
+    }
 
-    let seen = store.events_since(0, 100).await.expect("initial events");
-    assert!(!seen.is_empty());
-    let last_seq = seen.last().expect("last event").seq;
+    let mine = store
+        .claim_due_outbox(&account_a, 1_000, 10)
+        .await
+        .expect("claim mine");
+    assert_eq!(
+        mine.iter()
+            .map(|item| item.txn_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["txn-a"],
+        "a worker must not claim a sibling account's rows"
+    );
+    let theirs = store
+        .claim_due_outbox(&other.account_id, 1_000, 10)
+        .await
+        .expect("claim theirs");
+    assert_eq!(
+        theirs
+            .iter()
+            .map(|item| item.txn_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["txn-b"],
+        "the sibling's rows stay pending for its own worker"
+    );
+}
 
+#[tokio::test]
+async fn mutations_leave_the_change_feed_empty() {
+    // PERF-2: the write-amplification appends are gone. Every mutation that used to append now
+    // writes only its own row, and the feed stays empty until a caller appends explicitly.
+    let store = Store::open_in_memory(KEY).expect("open");
+    let (account_id, chat_id) = account_and_chat(&store).await;
+
+    let message = store
+        .upsert_message(text_message(&chat_id, 1_000))
+        .await
+        .expect("message");
     store
         .update_chat_flags(
             &chat_id,
@@ -464,23 +556,74 @@ async fn events_since_returns_newer_events_in_order() {
         .await
         .expect("pin");
     store
-        .update_chat_flags(
-            &chat_id,
-            ChatFlagsUpdate {
-                note: Some(Some("later".to_owned())),
-                ..ChatFlagsUpdate::default()
-            },
-        )
+        .upsert_participant(&chat_id, "u1", Some("Tester".to_owned()), None, None)
         .await
-        .expect("note");
+        .expect("participant");
+    store
+        .set_read_marker(&chat_id, "u1", &message.message_id, 2_000)
+        .await
+        .expect("read marker");
 
-    let events = store.events_since(last_seq, 100).await.expect("new events");
+    assert!(
+        store.events_since(0, 100).await.expect("events").is_empty(),
+        "no mutation may append to event_log"
+    );
+    assert_eq!(store.latest_event_seq().await.expect("latest seq"), 0);
+
+    let seq = store
+        .append_event(NewEvent {
+            account_id,
+            chat_id: Some(chat_id),
+            kind: "explicit".to_owned(),
+            payload: json!({ "note": "later" }),
+        })
+        .await
+        .expect("append");
+    assert_eq!(seq, 1);
+    assert_eq!(store.latest_event_seq().await.expect("latest seq"), 1);
+}
+
+#[tokio::test]
+async fn events_since_returns_newer_events_in_order() {
+    let store = Store::open_in_memory(KEY).expect("open");
+    let (account_id, chat_id) = account_and_chat(&store).await;
+
+    assert!(
+        store
+            .events_since(0, 100)
+            .await
+            .expect("initial events")
+            .is_empty(),
+        "mutations append nothing"
+    );
+
+    for (kind, payload) in [
+        ("chat.flags", json!({ "is_pinned": true })),
+        ("chat.flags", json!({ "note": "later" })),
+    ] {
+        store
+            .append_event(NewEvent {
+                account_id: account_id.clone(),
+                chat_id: Some(chat_id.clone()),
+                kind: kind.to_owned(),
+                payload,
+            })
+            .await
+            .expect("append");
+    }
+
+    let events = store.events_since(0, 100).await.expect("new events");
     assert_eq!(events.len(), 2);
-    assert!(events[0].seq > last_seq);
-    assert!(events[0].seq < events[1].seq);
     assert_eq!(events[0].kind, "chat.flags");
-    assert_eq!(events[1].kind, "chat.flags");
+    assert!(events[0].seq < events[1].seq);
     assert_eq!(events[1].payload["note"], "later");
+
+    let newer = store
+        .events_since(events[0].seq, 100)
+        .await
+        .expect("since the first");
+    assert_eq!(newer.len(), 1);
+    assert_eq!(newer[0].seq, events[1].seq);
 }
 
 #[tokio::test]
@@ -1075,5 +1218,387 @@ async fn a_tag_write_stamps_the_set_and_only_tagged_chats_are_listed() {
             .await
             .expect("tagged chats")
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn media_thumbnails_refresh_on_insert_and_clear_independently() {
+    let store = Store::open_in_memory(KEY).expect("open");
+    let (account_id, _chat_id) = account_and_chat(&store).await;
+
+    let media_id = store
+        .insert_media(NewMedia {
+            account_id: account_id.clone(),
+            remote_ref: "tg:photo-7".to_owned(),
+            mime: Some("image/jpeg".to_owned()),
+            size_bytes: None,
+            width: Some(1_280),
+            height: Some(720),
+            duration_ms: None,
+            file_name: None,
+            thumbnail_ref: Some("tg:photo-7:small".to_owned()),
+            thumbnail_mime: Some("image/jpeg".to_owned()),
+        })
+        .await
+        .expect("insert photo");
+
+    let row = store
+        .get_media(&media_id)
+        .await
+        .expect("read")
+        .expect("row");
+    assert_eq!(row.thumbnail_ref.as_deref(), Some("tg:photo-7:small"));
+    assert_eq!(row.thumbnail_mime.as_deref(), Some("image/jpeg"));
+    assert!(row.thumbnail_path.is_none(), "nothing cached yet");
+
+    store
+        .set_media_local_path(
+            &media_id,
+            Some("/cache/photo.jpg".to_owned()),
+            Some("sha-photo".to_owned()),
+            Some(5_000),
+        )
+        .await
+        .expect("cache the full file");
+
+    // A re-sync of the same network file refreshes the thumbnail reference without touching the
+    // cache columns.
+    let same = store
+        .insert_media(NewMedia {
+            account_id: account_id.clone(),
+            remote_ref: "tg:photo-7".to_owned(),
+            mime: None,
+            size_bytes: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+            file_name: None,
+            thumbnail_ref: Some("tg:photo-7:smaller".to_owned()),
+            thumbnail_mime: Some("image/webp".to_owned()),
+        })
+        .await
+        .expect("re-sync");
+    assert_eq!(same, media_id, "identity stays (account_id, remote_ref)");
+
+    let row = store
+        .get_media(&media_id)
+        .await
+        .expect("read")
+        .expect("row");
+    assert_eq!(row.thumbnail_ref.as_deref(), Some("tg:photo-7:smaller"));
+    assert_eq!(row.thumbnail_mime.as_deref(), Some("image/webp"));
+    assert_eq!(
+        row.local_path.as_deref(),
+        Some("/cache/photo.jpg"),
+        "an insert never touches the cache columns"
+    );
+
+    // A row that has no network thumbnail keeps `None` through a re-sync that carries none.
+    let doc = store
+        .insert_media(NewMedia {
+            account_id: account_id.clone(),
+            remote_ref: "tg:doc-1".to_owned(),
+            mime: Some("application/pdf".to_owned()),
+            size_bytes: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+            file_name: None,
+            thumbnail_ref: None,
+            thumbnail_mime: None,
+        })
+        .await
+        .expect("insert document");
+    let doc_row = store.get_media(&doc).await.expect("read").expect("row");
+    assert!(doc_row.thumbnail_ref.is_none());
+    assert!(doc_row.thumbnail_mime.is_none());
+
+    let row = store
+        .set_media_thumbnail_path(
+            &media_id,
+            Some("/cache/photo.t.jpg".to_owned()),
+            Some("image/jpeg".to_owned()),
+        )
+        .await
+        .expect("cache the thumbnail");
+    assert_eq!(row.thumbnail_path.as_deref(), Some("/cache/photo.t.jpg"));
+    assert_eq!(row.thumbnail_mime.as_deref(), Some("image/jpeg"));
+
+    let row = store
+        .set_media_thumbnail_path(&media_id, None, None)
+        .await
+        .expect("clear the thumbnail path");
+    assert!(row.thumbnail_path.is_none());
+    assert_eq!(
+        row.local_path.as_deref(),
+        Some("/cache/photo.jpg"),
+        "clearing the thumbnail leaves the full-file columns alone"
+    );
+    assert_eq!(row.sha256.as_deref(), Some("sha-photo"));
+    assert_eq!(row.fetched_at, Some(5_000));
+
+    assert!(matches!(
+        store.set_media_thumbnail_path("missing", None, None).await,
+        Err(StoreError::NotFound("media"))
+    ));
+}
+
+#[tokio::test]
+async fn media_ids_for_account_returns_evicted_rows_too() {
+    let store = Store::open_in_memory(KEY).expect("open");
+    let (account_id, _chat_id) = account_and_chat(&store).await;
+    let other = store
+        .insert_account(NewAccount {
+            account_id: None,
+            network: Network::Telegram,
+            remote_user_id: Some("remote-user-2".to_owned()),
+            display_name: Some("Other".to_owned()),
+            state: AccountState::Active,
+        })
+        .await
+        .expect("second account");
+
+    let insert = |account_id: String, remote_ref: &'static str| {
+        let store = &store;
+        async move {
+            store
+                .insert_media(NewMedia {
+                    account_id,
+                    remote_ref: remote_ref.to_owned(),
+                    mime: None,
+                    size_bytes: None,
+                    width: None,
+                    height: None,
+                    duration_ms: None,
+                    file_name: None,
+                    thumbnail_ref: None,
+                    thumbnail_mime: None,
+                })
+                .await
+                .expect("insert media")
+        }
+    };
+    let cached = insert(account_id.clone(), "tg:cached").await;
+    let evicted = insert(account_id.clone(), "tg:evicted").await;
+    let unrelated = insert(other.account_id.clone(), "tg:other").await;
+    // The archive purge needs the row whose cache file was evicted long ago.
+    store
+        .set_media_local_path(&evicted, Some("/cache/gone.bin".to_owned()), None, Some(1))
+        .await
+        .expect("cache then evict");
+    store
+        .clear_media_local_paths(None)
+        .await
+        .expect("clear every cache path");
+    store
+        .set_media_local_path(&cached, Some("/cache/live.bin".to_owned()), None, Some(2))
+        .await
+        .expect("cache one file");
+
+    let ids = store
+        .media_ids_for_account(&account_id)
+        .await
+        .expect("list the account's media");
+    // Ids are UUIDs, so the order is the store's `media_id` sort, not insertion order.
+    let mut expected = vec![cached, evicted];
+    expected.sort();
+    assert_eq!(ids, expected, "ordered, including the evicted row");
+    assert!(
+        !ids.contains(&unrelated),
+        "another account's rows are not returned"
+    );
+}
+
+#[tokio::test]
+async fn cached_media_returns_only_rows_with_something_on_disk() {
+    let store = Store::open_in_memory(KEY).expect("open");
+    let (account_id, _chat_id) = account_and_chat(&store).await;
+
+    let insert = |remote_ref: &'static str| {
+        let store = &store;
+        let account_id = account_id.clone();
+        async move {
+            store
+                .insert_media(NewMedia {
+                    account_id,
+                    remote_ref: remote_ref.to_owned(),
+                    mime: None,
+                    size_bytes: None,
+                    width: None,
+                    height: None,
+                    duration_ms: None,
+                    file_name: None,
+                    thumbnail_ref: None,
+                    thumbnail_mime: None,
+                })
+                .await
+                .expect("insert media")
+        }
+    };
+    let downloaded = insert("tg:downloaded").await;
+    let thumbnailed = insert("tg:thumbnailed").await;
+    let pending = insert("tg:pending").await;
+
+    store
+        .set_media_local_path(
+            &downloaded,
+            Some("/cache/file.bin".to_owned()),
+            Some("sha".to_owned()),
+            Some(1),
+        )
+        .await
+        .expect("cache the full file");
+    store
+        .set_media_thumbnail_path(
+            &thumbnailed,
+            Some("/cache/file.t.jpg".to_owned()),
+            Some("image/jpeg".to_owned()),
+        )
+        .await
+        .expect("cache the thumbnail");
+
+    let mut expected = vec![downloaded.clone(), thumbnailed.clone()];
+    expected.sort();
+    let cached = store.cached_media().await.expect("list cached media");
+    let ids: Vec<String> = cached.into_iter().map(|row| row.media_id).collect();
+    assert_eq!(ids, expected, "only rows with a path, ordered by media_id");
+    assert!(
+        !ids.contains(&pending),
+        "a media row with nothing cached is not returned"
+    );
+}
+
+#[tokio::test]
+async fn purge_event_log_deletes_every_row_and_reports_the_count() {
+    let store = Store::open_in_memory(KEY).expect("open");
+    let (account_id, chat_id) = account_and_chat(&store).await;
+    for index in 0..3 {
+        store
+            .append_event(NewEvent {
+                account_id: account_id.clone(),
+                chat_id: Some(chat_id.clone()),
+                kind: "planted".to_owned(),
+                payload: json!({ "index": index }),
+            })
+            .await
+            .expect("append");
+    }
+    assert_eq!(store.events_since(0, 100).await.expect("events").len(), 3);
+
+    let deleted = store.purge_event_log().await.expect("purge");
+    assert_eq!(deleted, 3);
+    assert!(store.events_since(0, 100).await.expect("events").is_empty());
+    assert_eq!(store.latest_event_seq().await.expect("seq"), 0);
+    assert_eq!(store.purge_event_log().await.expect("second purge"), 0);
+}
+
+#[tokio::test]
+async fn reclaim_space_compacts_a_file_database() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("alloy.db");
+    let store = Store::open(&path, KEY).expect("open");
+    let (account_id, chat_id) = account_and_chat(&store).await;
+
+    // Grow the file, then delete the rows so SQLite holds free pages instead of returning them.
+    for index in 0..400 {
+        store
+            .append_event(NewEvent {
+                account_id: account_id.clone(),
+                chat_id: Some(chat_id.clone()),
+                kind: "ballast".to_owned(),
+                payload: json!({ "padding": "x".repeat(4_096), "index": index }),
+            })
+            .await
+            .expect("append");
+    }
+    drop(store);
+    let before_size = std::fs::metadata(&path).expect("metadata").len();
+
+    let store = Store::open(&path, KEY).expect("reopen");
+    store.purge_event_log().await.expect("purge");
+
+    // The real 256 MiB gate keeps a small test database out of the rewrite; a permissive
+    // threshold exercises the same code path the gate lets through in production.
+    let outcome = store
+        .reclaim_space_with(0, u64::MAX)
+        .await
+        .expect("reclaim");
+    assert!(
+        matches!(outcome, ReclaimOutcome::Vacuumed { .. }),
+        "a small test database reclaims with a permissive free-disk budget: {outcome:?}"
+    );
+    assert_eq!(
+        store.freelist_byte_count().await.expect("freelist"),
+        0,
+        "VACUUM compacts every free page away"
+    );
+
+    let after_size = std::fs::metadata(&path).expect("metadata").len();
+    assert!(
+        after_size < before_size,
+        "the file shrinks back to its live rows ({after_size} < {before_size})"
+    );
+
+    // A second call has nothing to reclaim and says so instead of rewriting again.
+    let again = store
+        .reclaim_space_with(1, u64::MAX)
+        .await
+        .expect("second reclaim");
+    assert!(matches!(again, ReclaimOutcome::Skipped(_)));
+}
+
+#[tokio::test]
+async fn pending_attachment_paths_lists_only_unfinished_sends() {
+    let store = Store::open_in_memory(KEY).expect("open");
+    let (account_id, chat_id) = account_and_chat(&store).await;
+
+    let queued = store
+        .enqueue_outbox(NewOutboxItem {
+            txn_id: Some("txn-photo".to_owned()),
+            account_id: account_id.clone(),
+            chat_id: chat_id.clone(),
+            op: OutboxOp::Send,
+            payload: json!({
+                "body": null,
+                "attachment": { "path": "/pick/cached/photo.jpg", "mime": "image/jpeg" },
+            }),
+            next_attempt_at: 1_000,
+            created_at: 1_000,
+        })
+        .await
+        .expect("queue a photo");
+    let done = store
+        .enqueue_outbox(NewOutboxItem {
+            txn_id: Some("txn-sent".to_owned()),
+            account_id: account_id.clone(),
+            chat_id: chat_id.clone(),
+            op: OutboxOp::Send,
+            payload: json!({ "attachment": { "path": "/pick/cached/sent.pdf" } }),
+            next_attempt_at: 1_000,
+            created_at: 1_000,
+        })
+        .await
+        .expect("queue a file");
+    store
+        .enqueue_outbox(NewOutboxItem {
+            txn_id: Some("txn-text".to_owned()),
+            account_id,
+            chat_id,
+            op: OutboxOp::Send,
+            payload: json!({ "body": "no attachment here" }),
+            next_attempt_at: 1_000,
+            created_at: 1_000,
+        })
+        .await
+        .expect("queue text");
+    store.complete_outbox(&done).await.expect("complete");
+
+    assert_eq!(
+        store
+            .pending_attachment_paths()
+            .await
+            .expect("pending attachments"),
+        vec!["/pick/cached/photo.jpg".to_owned()],
+        "only the unfinished send's attachment is still needed: {queued}"
     );
 }

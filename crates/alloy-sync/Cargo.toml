@@ -18,6 +18,8 @@ ed25519-dalek = "2.2"
 x25519-dalek = { version = "2.0", features = ["static_secrets", "zeroize"] }
 # Every key in the hierarchy is HKDF-SHA256 output with a version-labelled info string.
 hkdf = "0.12"
+# Archive file names: HMAC-SHA256(addr_key, media_id) (ADR 0024).
+hmac = "0.12"
 # Master-key generation only; no crate-local RNG.
 rand = "0.9"
 serde = { version = "1.0", features = ["derive"] }

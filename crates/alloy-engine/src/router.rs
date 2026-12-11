@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use alloy_protocol::{EngineCommand, EngineResponse};
-use alloy_store::AccountState as StoreAccountState;
+use alloy_store::{AccountRecord, AccountState as StoreAccountState};
 
 use crate::accounts::start_stored_account;
 use crate::context::EngineContext;
@@ -200,28 +200,23 @@ impl AppEngine {
 
     /// Starts one actor and one outbox worker per stored, active account.
     ///
-    /// Errors are logged per account: one broken session must not prevent the others from
-    /// syncing, and the account is marked for a fresh login instead.
+    /// Errors are handled per account inside `start_stored_account`: expired or unreadable
+    /// sessions are marked for a fresh login, while transient transport failures keep the account
+    /// active and retry in the background so one outage never blocks other accounts.
     pub async fn start(&self) -> Result<(), EngineError> {
         let ctx = self.router.context();
         if !ctx.background {
             return Ok(());
         }
+        // One restore pass at a time: `RefreshSync` runs the same pass and the two used to
+        // interleave stop-all with start-each.
+        let _restore = ctx.accounts.lock_restore().await;
         // No worker is running yet, so recovering rows a previous run claimed cannot steal a live
         // send: the store-wide reset is only safe before the workers start.
         if let Err(err) = ctx.store.reset_in_flight_outbox().await {
             tracing::warn!(error = %err, "cannot recover interrupted outbox rows");
         }
-        let records = ctx.store.list_accounts().await.map_err(map_store)?;
-        for record in records {
-            if record.state != StoreAccountState::Active {
-                continue;
-            }
-            if let Err(err) = start_stored_account(ctx, record).await {
-                tracing::warn!(error = %err.message, "account could not be started");
-            }
-        }
-        Ok(())
+        restore_accounts(ctx).await
     }
 
     /// Stops every account actor; the stored data stays untouched.
@@ -236,6 +231,35 @@ impl AppEngine {
     pub fn router_mut(&mut self) -> &mut RouterEngine {
         &mut self.router
     }
+}
+
+/// Starts every stored `Active` account, one task per account.
+///
+/// The accounts run concurrently: each one's first sync can take tens of seconds (chat pages plus
+/// history backfill), and running them one after another left account 2+ reporting "the account is
+/// not connected" until account 1 finished. `start_stored_account` serialises per account, so two
+/// passes over the same account still cannot double-start it.
+pub(crate) async fn restore_accounts(ctx: &EngineContext) -> Result<(), EngineError> {
+    let records = ctx.store.list_accounts().await.map_err(map_store)?;
+    let accounts: Vec<AccountRecord> = records
+        .into_iter()
+        .filter(|record| record.state == StoreAccountState::Active)
+        .collect();
+    let mut tasks = Vec::with_capacity(accounts.len());
+    for record in accounts {
+        let ctx = ctx.clone();
+        tasks.push(tokio::spawn(async move {
+            if let Err(err) = start_stored_account(&ctx, record).await {
+                tracing::warn!(error = %err.message, "account could not be started");
+            }
+        }));
+    }
+    for task in tasks {
+        if let Err(err) = task.await {
+            tracing::warn!(error = %err, "an account restore task failed");
+        }
+    }
+    Ok(())
 }
 
 #[async_trait::async_trait]

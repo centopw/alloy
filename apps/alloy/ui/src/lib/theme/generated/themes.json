@@ -10,7 +10,7 @@
     "contrast": {
       "passes_aa": true,
       "passes_aaa": false,
-      "checks_count": 70,
+      "checks_count": 79,
       "failures": []
     }
   },
@@ -25,7 +25,7 @@
     "contrast": {
       "passes_aa": true,
       "passes_aaa": false,
-      "checks_count": 70,
+      "checks_count": 79,
       "failures": []
     }
   },
@@ -40,7 +40,7 @@
     "contrast": {
       "passes_aa": true,
       "passes_aaa": false,
-      "checks_count": 70,
+      "checks_count": 79,
       "failures": []
     }
   },
@@ -55,7 +55,7 @@
     "contrast": {
       "passes_aa": true,
       "passes_aaa": false,
-      "checks_count": 70,
+      "checks_count": 79,
       "failures": []
     }
   },
@@ -70,7 +70,7 @@
     "contrast": {
       "passes_aa": true,
       "passes_aaa": false,
-      "checks_count": 70,
+      "checks_count": 79,
       "failures": []
     }
   },
@@ -85,7 +85,7 @@
     "contrast": {
       "passes_aa": true,
       "passes_aaa": false,
-      "checks_count": 70,
+      "checks_count": 79,
       "failures": []
     }
   },
@@ -100,7 +100,7 @@
     "contrast": {
       "passes_aa": true,
       "passes_aaa": false,
-      "checks_count": 70,
+      "checks_count": 79,
       "failures": []
     }
   },
@@ -115,7 +115,7 @@
     "contrast": {
       "passes_aa": true,
       "passes_aaa": false,
-      "checks_count": 70,
+      "checks_count": 79,
       "failures": []
     }
   },
@@ -130,7 +130,7 @@
     "contrast": {
       "passes_aa": true,
       "passes_aaa": false,
-      "checks_count": 70,
+      "checks_count": 79,
       "failures": []
     }
   },
@@ -145,7 +145,7 @@
     "contrast": {
       "passes_aa": true,
       "passes_aaa": false,
-      "checks_count": 70,
+      "checks_count": 79,
       "failures": []
     }
   },
@@ -160,7 +160,7 @@
     "contrast": {
       "passes_aa": true,
       "passes_aaa": false,
-      "checks_count": 70,
+      "checks_count": 79,
       "failures": []
     }
   },
@@ -175,7 +175,7 @@
     "contrast": {
       "passes_aa": true,
       "passes_aaa": false,
-      "checks_count": 70,
+      "checks_count": 79,
       "failures": []
     }
   }

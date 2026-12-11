@@ -39,6 +39,13 @@ pub struct LocalAttachment {
     pub mime: Option<String>,
     /// File name to present to recipients; defaults to the path's file name.
     pub file_name: Option<String>,
+    /// Whether the file is a voice note rather than an ordinary audio file. Networks that render
+    /// the distinction (Telegram) send it as one; the rest ignore the field.
+    #[serde(default)]
+    pub voice: bool,
+    /// Recorded length of the clip. A voice note needs it: Telegram renders no duration otherwise.
+    #[serde(default)]
+    pub duration_ms: Option<u32>,
 }
 
 /// A message the host asks the connector to send.

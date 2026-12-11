@@ -1,4 +1,6 @@
 <script lang="ts">
+  import "@fontsource-variable/inter";
+  import "@fontsource-variable/jetbrains-mono";
   import "../lib/tokens.css";
   import "../lib/layout.css";
   import "../lib/mobile.css";

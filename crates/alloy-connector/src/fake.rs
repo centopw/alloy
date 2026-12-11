@@ -105,9 +105,45 @@ impl FakeConnector {
         self.inner.lock().await.enrolment_error = error;
     }
 
+    /// Makes every `fetch_media` fail with `error` until reset; `None` restores success.
+    pub async fn fail_media(&self, error: Option<ConnectorError>) {
+        self.inner.lock().await.media_error = error.map(|error| MediaFailure {
+            fragment: None,
+            error,
+        });
+    }
+
+    /// Makes `fetch_media` fail with `error` only for references containing `fragment`, until
+    /// reset; `None` restores success.
+    ///
+    /// This is what an expired preview URL looks like: the preview pointer is dead while the
+    /// message's own file still fetches, so the host must fall back rather than fail.
+    pub async fn fail_media_containing(&self, fragment: &str, error: Option<ConnectorError>) {
+        self.inner.lock().await.media_error = error.map(|error| MediaFailure {
+            fragment: Some(fragment.to_string()),
+            error,
+        });
+    }
+
+    /// Makes every `send` fail with `error` until reset; `None` restores success.
+    ///
+    /// Used to hold an outbox row in a retry state so a test can inspect what the queue still
+    /// points at before the upload is attempted.
+    pub async fn fail_sends(&self, error: Option<ConnectorError>) {
+        self.inner.lock().await.send_error = error;
+    }
+
     /// How many times `enrol_history` was called, including rejected attempts.
     pub async fn history_enrolment_calls(&self) -> usize {
         self.inner.lock().await.enrolment_calls
+    }
+
+    /// Every message `send` accepted, in order: what the network was handed.
+    ///
+    /// The trait returns only an ack, so this accessor exists for tests that assert the shape the
+    /// network actually received — an attachment's voice flag, MIME and duration.
+    pub async fn sent_messages(&self) -> Vec<OutgoingMessage> {
+        self.inner.lock().await.sends.clone()
     }
 
     /// Injects an incoming message from another participant, as a live update would.
@@ -470,6 +506,9 @@ impl Connector for FakeConnector {
 
     async fn send(&self, message: OutgoingMessage) -> Result<SendAck, ConnectorError> {
         let mut inner = self.inner.lock().await;
+        if let Some(error) = &inner.send_error {
+            return Err(error.clone());
+        }
         let sender_remote_id = logged_in_user(&inner)?.remote_user_id.clone();
 
         if message.txn_id.trim().is_empty() {
@@ -500,6 +539,8 @@ impl Connector for FakeConnector {
                     MessageKind::Image
                 } else if mime.starts_with("video/") {
                     MessageKind::Video
+                } else if attachment.voice {
+                    MessageKind::Voice
                 } else if mime.starts_with("audio/") {
                     MessageKind::Audio
                 } else {
@@ -513,28 +554,41 @@ impl Connector for FakeConnector {
                         size_bytes: None,
                         width: None,
                         height: None,
-                        duration_ms: None,
+                        duration_ms: attachment.duration_ms.map(u64::from),
                         file_name: attachment.file_name.clone(),
+                        thumbnail: None,
                     }),
                 )
             }
             None => (MessageKind::Text, None),
         };
 
-        let chat_messages = inner
-            .messages
-            .entry(message.remote_chat_id.clone())
-            .or_default();
+        let upload_total = message.attachment.as_ref().map(|attachment| {
+            std::fs::metadata(&attachment.path)
+                .map(|metadata| metadata.len())
+                .unwrap_or_default()
+        });
         if let Some(reply_to) = &message.reply_to {
-            let known = chat_messages
-                .iter()
-                .any(|stored| stored.remote_msg_id == *reply_to);
+            let known = inner
+                .messages
+                .get(&message.remote_chat_id)
+                .is_some_and(|messages| {
+                    messages
+                        .iter()
+                        .any(|stored| stored.remote_msg_id == *reply_to)
+                });
             if !known {
                 return Err(ConnectorError::InvalidInput {
                     message: format!("unknown reply target: {reply_to}"),
                 });
             }
         }
+        inner.sends.push(message.clone());
+
+        let chat_messages = inner
+            .messages
+            .entry(message.remote_chat_id.clone())
+            .or_default();
 
         let echo = RemoteMessage {
             remote_chat_id: message.remote_chat_id.clone(),
@@ -557,6 +611,28 @@ impl Connector for FakeConnector {
         let events = inner.events.clone();
         drop(inner);
 
+        // An upload reports where it stands before the message exists, as a real network does, so
+        // a host can be tested against progress without a multi-megabyte fixture: half, then all.
+        if let Some(total) = upload_total {
+            let mut progress = Vec::new();
+            if total > 0 {
+                progress.push(ConnectorEvent::UploadProgress {
+                    txn_id: message.txn_id.clone(),
+                    sent_bytes: total / 2,
+                    total_bytes: total,
+                });
+            }
+            progress.push(ConnectorEvent::UploadProgress {
+                txn_id: message.txn_id.clone(),
+                sent_bytes: total,
+                total_bytes: total,
+            });
+            if let Some(events) = &events {
+                for event in progress {
+                    emit(events, event).await?;
+                }
+            }
+        }
         if let Some(events) = events {
             emit(&events, ConnectorEvent::Message { message: echo }).await?;
         }
@@ -899,6 +975,14 @@ impl Connector for FakeConnector {
         {
             let inner = self.inner.lock().await;
             logged_in_user(&inner)?;
+            if let Some(failure) = &inner.media_error
+                && failure
+                    .fragment
+                    .as_deref()
+                    .is_none_or(|fragment| media.remote_ref.contains(fragment))
+            {
+                return Err(failure.error.clone());
+            }
         }
 
         let remote_ref = &media.remote_ref;
@@ -920,6 +1004,12 @@ impl Connector for FakeConnector {
     }
 }
 
+/// A forced `fetch_media` failure, optionally limited to references naming a fragment.
+struct MediaFailure {
+    fragment: Option<String>,
+    error: ConnectorError,
+}
+
 enum LoginState {
     Idle,
     AwaitingCode,
@@ -938,6 +1028,10 @@ struct Inner {
     history: HistoryCapabilities,
     enrolment_error: Option<ConnectorError>,
     enrolment_calls: usize,
+    send_error: Option<ConnectorError>,
+    /// Every message `send` accepted, in order: what the network was handed.
+    sends: Vec<OutgoingMessage>,
+    media_error: Option<MediaFailure>,
 }
 
 impl Inner {
@@ -1091,6 +1185,9 @@ impl Inner {
             history: HistoryCapabilities::default(),
             enrolment_error: None,
             enrolment_calls: 0,
+            send_error: None,
+            sends: Vec::new(),
+            media_error: None,
         }
     }
 

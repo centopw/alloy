@@ -555,6 +555,156 @@ async fn send_text_reaches_sent_once_and_reconciles_the_echo() {
 }
 
 #[tokio::test]
+async fn a_voice_send_reaches_the_connector_as_a_voice_note() {
+    let harness = Harness::new();
+    login(&harness.engine).await;
+    let room = chat_id_by_title(&harness.engine, "Ada Lovelace").await;
+    let clip = harness._dir.path().join("clip.webm");
+    std::fs::write(&clip, b"webm/opus bytes the recorder wrote").expect("write the clip");
+    harness
+        .engine
+        .context()
+        .allow_attachment_path(&clip)
+        .expect("allow the recording for the engine");
+    let mut events = harness.events();
+
+    let response = harness
+        .engine
+        .handle(EngineCommand::SendVoice {
+            room_id: room.clone(),
+            file_path: clip.to_string_lossy().into_owned(),
+            duration_ms: 2_400,
+            txn_id: None,
+        })
+        .await
+        .expect("queue the voice note");
+    let EngineResponse::MessageQueued { txn_id } = response else {
+        panic!("unexpected response: {response:?}");
+    };
+
+    // The fake reports progress before the echo, so this event proves the upload happened.
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::UploadProgress { txn_id: sent, .. } if *sent == txn_id
+        )
+    })
+    .await;
+
+    let sent = harness
+        .factory
+        .last()
+        .expect("the running connector")
+        .sent_messages()
+        .await;
+    let attachment = sent
+        .iter()
+        .find(|message| message.txn_id == txn_id)
+        .and_then(|message| message.attachment.clone())
+        .expect("the connector received the clip");
+    assert!(
+        attachment.voice,
+        "the clip is a voice note, not an audio file"
+    );
+    assert_eq!(attachment.mime.as_deref(), Some("audio/webm"));
+    assert_eq!(attachment.duration_ms, Some(2_400));
+}
+
+#[tokio::test]
+async fn upload_progress_reaches_the_ui_for_the_room_the_send_was_queued_in() {
+    let harness = Harness::new();
+    login(&harness.engine).await;
+    let room = chat_id_by_title(&harness.engine, "Ada Lovelace").await;
+    let picked = harness._dir.path().join("picked.bin");
+    std::fs::write(&picked, vec![7u8; 4_096]).expect("write the picked file");
+    harness
+        .engine
+        .context()
+        .allow_attachment_path(&picked)
+        .expect("allow the pick");
+    let mut events = harness.events();
+
+    let response = harness
+        .engine
+        .handle(EngineCommand::SendAttachment {
+            room_id: room.clone(),
+            file_path: picked.to_string_lossy().into_owned(),
+            mime_type: Some("application/octet-stream".to_string()),
+            body: None,
+            txn_id: None,
+        })
+        .await
+        .expect("queue the attachment");
+    let EngineResponse::MessageQueued { txn_id } = response else {
+        panic!("unexpected response: {response:?}");
+    };
+
+    let event = wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::UploadProgress { txn_id: sent, .. } if *sent == txn_id
+        )
+    })
+    .await;
+    let EngineEvent::UploadProgress {
+        room_id: progress_room,
+        sent_bytes,
+        total_bytes,
+        ..
+    } = event
+    else {
+        unreachable!("wait_for matched an upload progress event");
+    };
+    assert_eq!(
+        progress_room, room,
+        "progress names the room of the queued send"
+    );
+    assert_eq!(total_bytes, 4_096);
+    assert_eq!(
+        sent_bytes, 2_048,
+        "the fake reports the half-way point first"
+    );
+}
+
+#[tokio::test]
+async fn upload_progress_for_an_unknown_transaction_is_dropped() {
+    let harness = Harness::new();
+    login(&harness.engine).await;
+    let mut events = harness.events();
+    let fake = harness.factory.last().expect("the running connector");
+
+    fake.emit_event(ConnectorEvent::UploadProgress {
+        txn_id: "no-such-transaction".to_string(),
+        sent_bytes: 1,
+        total_bytes: 2,
+    })
+    .await
+    .expect("emit progress for an unknown transaction");
+    // The actor applies connector events in order, so the typing notice that follows can only
+    // arrive after the progress above was handled.
+    fake.emit_event(ConnectorEvent::Typing {
+        remote_chat_id: FAKE_CHAT_DIRECT.to_string(),
+        remote_user_id: "fake-user-ada".to_string(),
+        typing: true,
+    })
+    .await
+    .expect("emit a following event");
+
+    wait_for(&mut events, |event| match event {
+        EngineEvent::UploadProgress { txn_id, .. } => {
+            assert_ne!(
+                txn_id, "no-such-transaction",
+                "an unknown transaction has no room and must not reach the UI"
+            );
+            false
+        }
+        EngineEvent::TypingNotice { .. } => true,
+        _ => false,
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn incoming_message_updates_timeline_and_unread() {
     let harness = Harness::new();
     login(&harness.engine).await;
@@ -843,6 +993,8 @@ async fn get_media_caches_the_whole_file_under_its_final_name() {
             height: None,
             duration_ms: None,
             file_name: None,
+            thumbnail_ref: None,
+            thumbnail_mime: None,
         })
         .await
         .expect("insert media");

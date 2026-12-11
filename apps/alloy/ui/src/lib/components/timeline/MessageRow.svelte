@@ -38,6 +38,7 @@
   import AudioPlayer from './AudioPlayer.svelte';
   import ReplyQuote, { quote } from './ReplyQuote.svelte';
   import ReactionsSheet from './ReactionsSheet.svelte';
+  import { roomMemberNames } from './memberNames';
   import { timelineActionForKey, type CursorMove } from './a11y';
 
   import { t } from '$lib/i18n';
@@ -153,7 +154,7 @@
   );
   const canCopyPicture = $derived(isImageMedia && canCopyImage());
   const highlighted = $derived(!!item.event_id && timelineStore.highlightedEventId === item.event_id);
-  const selected = $derived(!!item.event_id && timelineStore.selectedIds.includes(item.event_id));
+  const selected = $derived(!!item.event_id && timelineStore.selectedIdSet.has(item.event_id));
 
   let rowEl = $state<HTMLElement | undefined>();
   let senderAvatarSrc = $state<string | null>(null);
@@ -513,10 +514,13 @@
     void timelineStore.toggleReaction(item, emoji);
   }
 
+  /** Display name of a room member: one index per member list, shared by every row. */
+  function memberDisplayName(userId: string): string | null {
+    return roomMemberNames.lookup(membersStore.membersOf(timelineStore.roomId), userId);
+  }
   /** Display name of a room member for tooltips and the who-reacted list. */
   function nameOf(userId: string): string {
-    const m = membersStore.membersOf(timelineStore.roomId).find((x) => x.user_id === userId);
-    return displayNameFor(userId, null, m?.display_name ?? null);
+    return displayNameFor(userId, null, memberDisplayName(userId));
   }
 
   /** Other people who have read this message of yours (the engine reports per-message readers). */
@@ -1072,8 +1076,7 @@
       {#if seenAvatars}
         <div class="seen" data-tooltip={t('message-row-seen-by', { names: joinNames(readerNames) })}>
           {#each readers.slice(0, 3) as userId (userId)}
-            {@const m = membersStore.membersOf(timelineStore.roomId).find((x) => x.user_id === userId)}
-            <Avatar {userId} displayName={m?.display_name ?? null} size={16} />
+            <Avatar {userId} displayName={memberDisplayName(userId)} size={16} />
           {/each}
           {#if readers.length > 3}<span class="seen-more">+{readers.length - 3}</span>{/if}
         </div>
@@ -1159,8 +1162,8 @@
     color: transparent;
   }
   .row.selected .select-dot {
-    border-color: var(--alloy-color-accent-primary);
-    background: var(--alloy-color-accent-primary);
+    border-color: var(--alloy-color-accent-fill);
+    background: var(--alloy-color-accent-fill);
     color: var(--alloy-color-text-on-accent);
   }
   /* Phone swipe-to-reply: the row follows the finger and springs back on release. */
@@ -1357,8 +1360,14 @@
     display: inline-flex;
     align-items: center;
     gap: var(--alloy-spacing-scale-2);
+    width: fit-content;
+    margin-top: var(--alloy-spacing-scale-1);
+    padding: 2px var(--alloy-spacing-scale-2);
+    border-radius: var(--alloy-radii-sm);
+    background: var(--alloy-color-status-sending-bg);
     font-size: var(--alloy-typography-size-xs);
-    color: var(--alloy-color-text-muted);
+    font-weight: var(--alloy-typography-weight-medium);
+    color: var(--alloy-color-text-primary);
   }
   .state-cancel {
     padding: 0;
@@ -1376,7 +1385,7 @@
   @keyframes sending-pulse {
     0%,
     100% {
-      opacity: 0.5;
+      opacity: 0.65;
     }
     50% {
       opacity: 1;
@@ -1385,16 +1394,23 @@
   @media (prefers-reduced-motion: reduce) {
     .state.sending {
       animation: none;
-      opacity: 0.85;
+      opacity: 0.9;
     }
   }
   .failed-actions {
-    display: flex;
+    display: inline-flex;
     align-items: center;
     gap: var(--alloy-spacing-scale-3);
-    font-size: var(--alloy-typography-size-sm);
+    width: fit-content;
+    margin-top: var(--alloy-spacing-scale-1);
+    padding: var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
+    border-radius: var(--alloy-radii-sm);
+    background: var(--alloy-color-status-failed-bg);
+    color: var(--alloy-color-text-primary);
+    font-size: var(--alloy-typography-size-xs);
   }
   .err {
+    font-weight: var(--alloy-typography-weight-semibold);
     color: var(--alloy-color-status-error);
   }
   .failed-actions button {
@@ -1479,12 +1495,10 @@
     align-items: center;
     gap: 2px;
     padding: 3px;
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter);
-    backdrop-filter: var(--alloy-glass-filter);
+    background: var(--alloy-glass-fill-strong);
     border: 1px solid var(--alloy-glass-rim);
     border-radius: var(--alloy-radii-full);
-    box-shadow: var(--alloy-glass-shadow-soft), var(--alloy-glass-highlight);
+    box-shadow: var(--alloy-glass-shadow-soft);
     z-index: 2;
   }
 
@@ -1613,12 +1627,10 @@
       opacity 80ms cubic-bezier(0.4, 0, 1, 1),
       visibility 0s linear 80ms;
     padding: 3px;
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter);
-    backdrop-filter: var(--alloy-glass-filter);
+    background: var(--alloy-glass-fill-strong);
     border: 1px solid var(--alloy-glass-rim);
     border-radius: var(--alloy-radii-full);
-    box-shadow: var(--alloy-glass-shadow-soft), var(--alloy-glass-highlight);
+    box-shadow: var(--alloy-glass-shadow-soft);
     z-index: 2;
   }
   .row.own[data-layout='bubbles'] .quick-float {
@@ -1893,29 +1905,25 @@
     gap: 2px;
     max-width: var(--alloy-bubble-max-width);
     padding: var(--alloy-spacing-bubble-y) var(--alloy-spacing-bubble-x);
-    border: 1px solid color-mix(in srgb, var(--alloy-color-text-primary) 8%, transparent);
+    border: 1px solid transparent;
     border-radius: var(--alloy-bubble-radius);
     background: var(--alloy-bubble-other-surface);
     color: var(--alloy-color-bubble-other-text);
   }
-  /* One flat saturated surface: no gradient, no top highlight, no coloured halo. The rim is the
-     only edge treatment, so the bubble reads as ink on the canvas rather than as a glass bead. */
+  /* Own bubble (ADR 0023): flat light Copper tint with Ink text (warm Copper with Paper text in
+     dark), never a gradient or glass bead. Nested file cards sit on a raised surface like the
+     brand desktop mockup. */
   .row.own[data-layout='bubbles'] .bubble {
-    border-color: color-mix(in srgb, var(--alloy-color-bubble-own-text) 12%, transparent);
+    border-color: transparent;
     background: var(--alloy-color-bubble-own-background);
     color: var(--alloy-color-bubble-own-text);
     box-shadow: none;
-    /* A voice note on the own bubble inverts its controls: an accent play button would vanish
-       against the accent surface, and the played waveform follows the own text instead. */
     --audio-play-bg: var(--alloy-color-bubble-own-text);
     --audio-play-fg: var(--alloy-color-bubble-own-background);
     --audio-wave-played: var(--alloy-color-bubble-own-text);
-    /* A file card is a plate on the bubble, so it takes the bubble's own tint rather than the
-       grey elevated surface used on a received message. */
-    --file-surface: color-mix(in srgb, var(--alloy-color-bubble-own-text) 12%, transparent);
-    /* Hover has to add light to the plate: a tinted hover on top of a 12% plate would fade it. */
-    --file-surface-hover: color-mix(in srgb, var(--alloy-color-bubble-own-text) 18%, transparent);
-    --file-border: color-mix(in srgb, var(--alloy-color-bubble-own-text) 18%, transparent);
+    --file-surface: var(--alloy-color-surface-elevated);
+    --file-surface-hover: color-mix(in srgb, var(--alloy-color-surface-elevated) 92%, var(--alloy-color-text-primary));
+    --file-border: var(--alloy-color-border-hairline, var(--alloy-color-border-subtle));
   }
   /* Own bubbles end where the composer ends: the stack aligns the anchor to its right edge, and the
      auto margins keep the replied column on that edge when the quote and bubble share one column. */

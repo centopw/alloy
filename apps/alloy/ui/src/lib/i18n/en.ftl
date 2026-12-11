@@ -111,6 +111,10 @@ composer-add-attachment = Add attachment
 composer-add-attachment-poll-or-location = Add attachment, poll or location
 composer-add-link = Add link
 composer-attachments-ready-to-send = Attachments ready to send
+composer-attachment-over-limit = { $count ->
+    [one] { $size } is over the { $limit } limit for this chat. Choose a smaller file.
+   *[other] { $count } files are over the { $limit } limit for this chat. Choose smaller files.
+}
 composer-cancel-edit = Cancel edit
 composer-cancel-reply = Cancel reply
 composer-could-not-save-recording = Could not save the recording
@@ -882,6 +886,21 @@ security-privacy-clearing = Clearing…
 security-privacy-privacy-description = Control what others can see about you.
 security-privacy-send-typing-notifications-description = Others in a chat can see when you are typing.
 security-privacy-storage-description = Media is cached on this device so it opens faster.
+settings-storage-cache-title = Download cache
+settings-storage-cache-description = Downloads are kept on this device up to the size below; the oldest files are removed first.
+settings-storage-cache-size = Cache size
+settings-storage-cache-unit = MiB
+settings-storage-cache-not-integer = Enter a whole number of megabytes.
+settings-storage-cache-too-small = The cache must be at least { $min } MiB.
+settings-storage-cache-too-large = The cache cannot be larger than { $max } MiB (1 TiB).
+settings-storage-archive-title = Archive
+settings-storage-archive-description = An optional copy of every full-size download, kept outside the cache.
+settings-storage-folder = Folder
+settings-storage-no-folder = No folder chosen
+settings-storage-choose = Choose…
+settings-storage-archive-toggle = Archive downloads to a folder
+settings-storage-archive-note = Downloads are copied to the folder in encrypted form, so the folder is safe to keep in a cloud-synced location.
+settings-storage-choose-folder-first = Choose a folder first.
 sidebar-prefs-show-message-previews-description = Show the latest message under each chat name.
 user-panel-copy-account-id = Copy account id
 chat-background-title = Chat background

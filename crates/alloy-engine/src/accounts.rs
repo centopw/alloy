@@ -1,15 +1,22 @@
 //! Running accounts: one connector, one event actor and one outbox worker per connected account.
 
+use std::any::Any;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use alloy_connector::{Capabilities, Connector, ConnectorError, ConnectorEvent, SessionBlob};
-use alloy_protocol::{Account as AccountDto, AccountId, EngineEvent, MediaSource, UserId};
-use alloy_store::{AccountRecord, AccountState as StoreAccountState, Network as StoreNetwork};
-use tokio::sync::{Notify, RwLock, mpsc};
-use tokio::task::AbortHandle;
+use alloy_protocol::{
+    Account as AccountDto, AccountId, ConnectionStatus as ConnectionStatusDto, EngineEvent,
+    MediaSource, UserId,
+};
+use alloy_store::{
+    AccountRecord, AccountState as StoreAccountState, Network as StoreNetwork, StoreError,
+};
+use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard, RwLock, mpsc};
+use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::context::EngineContext;
 use crate::convert;
@@ -23,6 +30,37 @@ const BACKFILL_CHATS: u32 = 20;
 const BACKFILL_MESSAGES: usize = 30;
 /// Chat page size for the startup sync.
 const SYNC_PAGE: usize = 100;
+
+/// Timing and wall-clock source for per-account startup retries.
+///
+/// Production code uses [`RetryPolicy::default`]; tests can inject shorter backoffs and a
+/// controllable wall clock to verify retry recovery and sleep/wake wall-clock jump detection
+/// without real sleeps.
+#[derive(Clone)]
+pub struct RetryPolicy {
+    /// Initial backoff delay before the first startup retry (jittered ±25%).
+    pub initial_backoff: Duration,
+    /// Upper bound on exponential backoff (jittered ±25%).
+    pub max_backoff: Duration,
+    /// How often the retry sleep checks for a wall-clock jump (sleep/wake).
+    pub poll_interval: Duration,
+    /// Minimum forward wall-clock drift over monotonic time that counts as a sleep/wake jump.
+    pub wall_jump_threshold: Duration,
+    /// Wall-clock source; defaults to [`SystemTime::now`].
+    pub wall_clock: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            initial_backoff: Duration::from_secs(2),
+            max_backoff: Duration::from_secs(300),
+            poll_interval: Duration::from_secs(2),
+            wall_jump_threshold: Duration::from_secs(5),
+            wall_clock: Arc::new(SystemTime::now),
+        }
+    }
+}
 
 /// One connected account: its connector and the tasks driving it.
 pub struct AccountRuntime {
@@ -42,7 +80,33 @@ pub struct AccountRuntime {
     /// Whether the connector's last reported state was `Offline`; see
     /// [`AccountRuntime::mark_connection_lost`].
     offline: AtomicBool,
-    tasks: Mutex<Vec<AbortHandle>>,
+    /// Latest connection status emitted for this account, replayed to late subscribers and after
+    /// broadcast lag.
+    status: Mutex<Option<ConnectionStatusDto>>,
+    tasks: Mutex<Vec<TaskSlot>>,
+    /// The startup chat sync, when it is still running; awaited by
+    /// [`AccountRuntime::wait_initial_sync`] and by shutdown.
+    sync: Mutex<Option<(AbortHandle, JoinHandle<()>)>>,
+}
+
+/// Best-effort text of a caught panic payload, for the log line that names it.
+fn panic_message(payload: Box<dyn Any + Send>) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "non-string panic payload".to_string()
+    }
+}
+
+/// One supervised background task: the body's abort handle and the watcher that awaits it.
+///
+/// The watcher is what makes a panic visible: it logs the payload and reports the account as
+/// disconnected instead of letting the task die silently while the account still says "connected".
+struct TaskSlot {
+    abort: AbortHandle,
+    watcher: JoinHandle<()>,
 }
 
 impl AccountRuntime {
@@ -58,6 +122,19 @@ impl AccountRuntime {
     /// Records that the connector is live again, so the next outage notifies once more.
     pub fn mark_connection_live(&self) {
         self.offline.store(false, Ordering::SeqCst);
+    }
+
+    /// Stores the latest connection status reported for this account.
+    pub fn set_connection_status(&self, status: ConnectionStatusDto) {
+        *self.status.lock().unwrap_or_else(PoisonError::into_inner) = Some(status);
+    }
+
+    /// The latest connection status reported for this account, if any.
+    pub fn connection_status(&self) -> Option<ConnectionStatusDto> {
+        self.status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Restarts the connector after the user asked it to reconnect.
@@ -85,27 +162,187 @@ impl AccountRuntime {
         self.wake.notified().await;
     }
 
-    fn track(&self, handle: AbortHandle) {
+    /// Aborts the account's tasks without waiting for them; teardown at the end of a test.
+    ///
+    /// `abort_tasks` returns immediately, so a caller that is about to delete the account's rows or
+    /// its directory must use [`AccountRuntime::stop_tasks`] instead.
+    pub fn abort_tasks(&self) {
+        let slots: Vec<TaskSlot> = {
+            let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+            tasks.drain(..).collect()
+        };
+        if let Some(sync) = self
+            .sync
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            sync.0.abort();
+            sync.1.abort();
+        }
+        for slot in slots {
+            slot.abort.abort();
+            slot.watcher.abort();
+        }
+    }
+
+    /// Stops the account's tasks and waits until they have really ended, so nothing of the account
+    /// is still running (or still writing to the store) when its rows and directory are deleted.
+    ///
+    /// The connector itself is stopped by the caller when it still matters (logout).
+    pub async fn stop_tasks(&self) {
+        let slots: Vec<TaskSlot> = {
+            let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+            tasks.drain(..).collect()
+        };
+        let sync = self
+            .sync
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some((abort, watcher)) = sync {
+            abort.abort();
+            let _ = watcher.await;
+        }
+        for slot in &slots {
+            slot.abort.abort();
+        }
+        for slot in slots {
+            // The task was aborted, so its watcher returns as soon as tokio has dropped the task.
+            let _ = slot.watcher.await;
+        }
+    }
+
+    /// Waits for the startup chat sync to finish, if it is still running.
+    pub async fn wait_initial_sync(&self) {
+        let sync = self
+            .sync
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some((_abort, watcher)) = sync {
+            let _ = watcher.await;
+        }
+    }
+
+    /// Spawns one of the account's long-running tasks under a supervisor.
+    ///
+    /// A panic in any of these tasks used to disappear: the handle was dropped, so nobody awaited
+    /// it, and the account kept claiming to be connected while its actor, outbox or sync was dead.
+    /// The watcher awaits the body, logs a panic (or an unexpected return) through `tracing`, and
+    /// reports the account as disconnected so the UI stops pretending it is live.
+    fn spawn_supervised(
+        self: &Arc<Self>,
+        ctx: &EngineContext,
+        what: &'static str,
+        future: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let body = tokio::spawn(future);
+        let abort = body.abort_handle();
+        let account_id = self.account_id.clone();
+        let watcher = {
+            let ctx = ctx.clone();
+            let runtime = Arc::clone(self);
+            tokio::spawn(async move {
+                match body.await {
+                    Ok(()) => tracing::warn!(
+                        account = %account_id,
+                        task = what,
+                        "an account task ended on its own; the account is reported disconnected"
+                    ),
+                    Err(err) if err.is_panic() => tracing::error!(
+                        account = %account_id,
+                        task = what,
+                        panic = %panic_message(err.into_panic()),
+                        "an account task panicked; the account is reported disconnected"
+                    ),
+                    Err(err) if err.is_cancelled() => return,
+                    Err(err) => tracing::error!(
+                        account = %account_id,
+                        task = what,
+                        error = %err,
+                        "an account task failed; the account is reported disconnected"
+                    ),
+                }
+                let status = ConnectionStatusDto::Disconnected;
+                runtime.set_connection_status(status.clone());
+                ctx.sink.emit(EngineEvent::ConnectionStatus {
+                    account_id: AccountId(account_id),
+                    status,
+                });
+            })
+        };
         self.tasks
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(handle);
+            .push(TaskSlot { abort, watcher });
     }
 
-    /// Stops the account's tasks. The connector itself is stopped by the caller when it still
-    /// matters (logout); aborting the actor only ends local processing.
-    pub fn abort_tasks(&self) {
-        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
-        for handle in tasks.drain(..) {
-            handle.abort();
-        }
+    /// Test seam: runs `future` through the same supervisor as the account's own tasks.
+    #[cfg(feature = "testing")]
+    pub fn spawn_test_task(
+        self: &Arc<Self>,
+        ctx: &EngineContext,
+        what: &'static str,
+        future: impl Future<Output = ()> + Send + 'static,
+    ) {
+        self.spawn_supervised(ctx, what, future);
     }
+
+    /// Runs the startup sync as a supervised task; its normal end is not a failure, only a panic.
+    fn spawn_initial_sync(self: &Arc<Self>, ctx: &EngineContext) {
+        let sync = {
+            let ctx = ctx.clone();
+            let runtime = Arc::clone(self);
+            tokio::spawn(async move { initial_sync(&ctx, &runtime).await })
+        };
+        let sync_abort = sync.abort_handle();
+        let account_id = self.account_id.clone();
+        let ctx = ctx.clone();
+        let runtime = Arc::clone(self);
+        let watcher = tokio::spawn(async move {
+            if let Err(err) = sync.await
+                && err.is_panic()
+            {
+                tracing::error!(
+                    account = %account_id,
+                    task = "initial sync",
+                    panic = %panic_message(err.into_panic()),
+                    "the startup sync panicked; the account is reported disconnected"
+                );
+                let status = ConnectionStatusDto::Disconnected;
+                runtime.set_connection_status(status.clone());
+                ctx.sink.emit(EngineEvent::ConnectionStatus {
+                    account_id: AccountId(account_id),
+                    status,
+                });
+            }
+        });
+        *self.sync.lock().unwrap_or_else(PoisonError::into_inner) = Some((sync_abort, watcher));
+    }
+}
+
+struct RetryHandle {
+    generation: u64,
+    task_id: tokio::task::Id,
+    abort: AbortHandle,
 }
 
 /// The connected accounts of this engine process.
 #[derive(Clone, Default)]
 pub struct AccountManager {
     running: Arc<RwLock<HashMap<String, Arc<AccountRuntime>>>>,
+    retries: Arc<RwLock<HashMap<String, RetryHandle>>>,
+    retry_generation: Arc<AtomicU64>,
+    pending_statuses: Arc<RwLock<HashMap<String, ConnectionStatusDto>>>,
+    retry_policy: Arc<RwLock<RetryPolicy>>,
+    /// One lifecycle lock per account id. Every operation that starts, relinks, reconnects, stops
+    /// or removes an account holds it, so an account never runs two connectors, two actors or two
+    /// outbox workers, and a login or logout cannot race a startup restore.
+    lifecycle: Arc<RwLock<HashMap<String, Arc<AsyncMutex<()>>>>>,
+    /// Engine-wide gate held by a full restore pass (`start`, `RefreshSync`) so two passes do not
+    /// interleave their stop-all / start-each phases.
+    restore_gate: Arc<AsyncMutex<()>>,
 }
 
 impl AccountManager {
@@ -117,44 +354,203 @@ impl AccountManager {
         self.running.read().await.get(account_id).cloned()
     }
 
+    /// The account's lifecycle lock, held by every start/relink/reconnect/remove/stop of it.
+    ///
+    /// Entries are never removed: an account id is never reused, and a guard that outlived its map
+    /// entry is exactly the race this exists to prevent.
+    pub async fn lock_lifecycle(&self, account_id: &str) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.lifecycle.write().await;
+            locks
+                .entry(account_id.to_string())
+                .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+                .clone()
+        };
+        lock.lock_owned().await
+    }
+
+    /// The engine-wide restore gate, held by a whole `start`/`RefreshSync` pass.
+    pub async fn lock_restore(&self) -> OwnedMutexGuard<()> {
+        self.restore_gate.clone().lock_owned().await
+    }
+
+    /// Overrides the startup-retry timing/clock policy (used by tests).
+    pub async fn set_retry_policy(&self, policy: RetryPolicy) {
+        *self.retry_policy.write().await = policy;
+    }
+
+    /// Current startup-retry timing/clock policy.
+    pub async fn retry_policy(&self) -> RetryPolicy {
+        self.retry_policy.read().await.clone()
+    }
+
+    /// True while a background startup-retry task is active for `account_id`.
+    pub async fn is_retrying(&self, account_id: &str) -> bool {
+        self.retries.read().await.contains_key(account_id)
+    }
+
+    /// Records the latest connection status for an account that has no running runtime yet.
+    pub async fn set_pending_status(&self, account_id: &str, status: ConnectionStatusDto) {
+        self.pending_statuses
+            .write()
+            .await
+            .insert(account_id.to_string(), status);
+    }
+
+    /// Latest known connection status for `account_id` (running runtime first, then pending).
+    pub async fn connection_status(&self, account_id: &str) -> Option<ConnectionStatusDto> {
+        if let Some(runtime) = self.running.read().await.get(account_id)
+            && let Some(status) = runtime.connection_status()
+        {
+            return Some(status);
+        }
+        self.pending_statuses.read().await.get(account_id).cloned()
+    }
+
+    /// Snapshot of every account's latest [`EngineEvent::ConnectionStatus`], sorted by account id.
+    ///
+    /// Replayed to new `alloy_subscribe` subscribers and after `RecvError::Lagged` so early or
+    /// dropped status transitions never leave the UI stale.
+    pub async fn connection_status_events(&self) -> Vec<EngineEvent> {
+        let mut by_account: HashMap<String, ConnectionStatusDto> =
+            self.pending_statuses.read().await.clone();
+        {
+            let running = self.running.read().await;
+            for (account_id, runtime) in running.iter() {
+                if let Some(status) = runtime.connection_status() {
+                    by_account.insert(account_id.clone(), status);
+                }
+            }
+        }
+        let mut entries: Vec<(String, ConnectionStatusDto)> = by_account.into_iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries
+            .into_iter()
+            .map(|(account_id, status)| EngineEvent::ConnectionStatus {
+                account_id: AccountId(account_id),
+                status,
+            })
+            .collect()
+    }
+
+    fn next_retry_generation(&self) -> u64 {
+        self.retry_generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Cancels any background startup-retry task for `account_id`.
+    ///
+    /// When called from inside the retry task itself (e.g. after it succeeds and inserts a live
+    /// runtime), the entry is removed without self-aborting so `AccountsChanged` and `initial_sync`
+    /// finish cleanly.
+    pub async fn cancel_retry(&self, account_id: &str) {
+        let previous = self.retries.write().await.remove(account_id);
+        if let Some(previous) = previous
+            && tokio::task::try_id() != Some(previous.task_id)
+        {
+            previous.abort.abort();
+        }
+    }
+
+    async fn install_retry(&self, account_id: String, generation: u64, abort: AbortHandle) {
+        let entry = RetryHandle {
+            generation,
+            task_id: abort.id(),
+            abort,
+        };
+        let previous = self.retries.write().await.insert(account_id, entry);
+        if let Some(previous) = previous
+            && tokio::task::try_id() != Some(previous.task_id)
+        {
+            previous.abort.abort();
+        }
+    }
+
+    async fn clear_retry_if_generation(&self, account_id: &str, generation: u64) {
+        let mut retries = self.retries.write().await;
+        if retries
+            .get(account_id)
+            .is_some_and(|entry| entry.generation == generation)
+        {
+            retries.remove(account_id);
+        }
+    }
+
     /// Registers a runtime, stopping a previous one for the same account.
+    ///
+    /// The previous connector is stopped and its tasks are awaited before the new runtime takes
+    /// over, so a Messenger account never has two sidecars on one `e2ee.db` and a Telegram account
+    /// never has two session pools.
     pub async fn insert(&self, runtime: Arc<AccountRuntime>) {
+        self.cancel_retry(&runtime.account_id).await;
+        self.pending_statuses
+            .write()
+            .await
+            .remove(&runtime.account_id);
         let previous = self
             .running
             .write()
             .await
             .insert(runtime.account_id.clone(), runtime);
         if let Some(previous) = previous {
-            previous.abort_tasks();
+            if let Err(err) = previous.connector.stop().await {
+                tracing::warn!(
+                    account = %previous.account_id,
+                    error = %err,
+                    "stopping the replaced connector failed"
+                );
+            }
+            previous.stop_tasks().await;
         }
     }
 
-    /// Removes the runtime for `account_id` and aborts its tasks.
+    /// Removes the runtime for `account_id` and waits until its tasks have ended.
     pub async fn remove(&self, account_id: &str) -> Option<Arc<AccountRuntime>> {
+        self.cancel_retry(account_id).await;
+        self.pending_statuses.write().await.remove(account_id);
         let runtime = self.running.write().await.remove(account_id);
         if let Some(runtime) = &runtime {
-            runtime.abort_tasks();
+            runtime.stop_tasks().await;
         }
         runtime
     }
 
-    /// Stops every runtime; used on teardown and before a sync refresh.
+    /// Stops every runtime and cancels all startup-retry tasks; used on teardown and before a sync
+    /// refresh.
     ///
     /// Connectors are told to stop before their tasks are aborted, so a connector that owns
     /// sockets or a sidecar process releases them instead of being dropped mid-stream.
     pub async fn stop_all(&self) {
-        let runtimes: Vec<Arc<AccountRuntime>> = self
-            .running
+        let current = tokio::task::try_id();
+        let retries: Vec<RetryHandle> = self
+            .retries
             .write()
             .await
             .drain()
-            .map(|(_, runtime)| runtime)
+            .map(|(_, handle)| handle)
             .collect();
-        for runtime in runtimes {
+        for handle in retries {
+            if current != Some(handle.task_id) {
+                handle.abort.abort();
+            }
+        }
+        self.pending_statuses.write().await.clear();
+
+        // Each account is stopped under its own lifecycle lock: a relink, reconnect or logout that
+        // is already running finishes first, instead of racing this stop and inserting a runtime
+        // this drain has already passed.
+        let account_ids: Vec<String> = self.running.read().await.keys().cloned().collect();
+        for account_id in account_ids {
+            let _guard = self.lock_lifecycle(&account_id).await;
+            self.cancel_retry(&account_id).await;
+            let Some(runtime) = self.running.write().await.remove(&account_id) else {
+                continue;
+            };
             if let Err(err) = runtime.connector.stop().await {
                 tracing::warn!(account = %runtime.account_id, error = %err, "connector did not stop");
             }
-            runtime.abort_tasks();
+            // Wait for the account's tasks before returning: a caller that goes on to delete rows
+            // (logout) or reopen the same file must not race a task that is still running.
+            runtime.stop_tasks().await;
         }
     }
 }
@@ -198,18 +594,84 @@ pub async fn accounts_dto(ctx: &EngineContext) -> Result<Vec<AccountDto>, Engine
     Ok(accounts)
 }
 
-/// Starts an account whose session is already stored, restoring it through a fresh connector.
-pub async fn start_stored_account(
+enum StartAttemptError {
+    /// Permanent credential or secret error: mark `NeedsRelogin` and emit `Terminated`.
+    NeedsRelogin(EngineError),
+    /// Transient transport/rate-limit error: keep `Active`, emit `Reconnecting`, and retry.
+    Retryable {
+        error: EngineError,
+        retry_after: Option<Duration>,
+    },
+    /// Non-retryable, non-auth failure (missing config/binary, protocol/store error): keep `Active`
+    /// and emit `Disconnected` without trashing a valid session.
+    Failed(EngineError),
+}
+
+fn classify_connector_error(err: ConnectorError) -> StartAttemptError {
+    match err {
+        ConnectorError::Unauthorized => StartAttemptError::NeedsRelogin(map_connector(err)),
+        ConnectorError::RateLimited { retry_after_ms } => StartAttemptError::Retryable {
+            error: map_connector(err),
+            retry_after: Some(Duration::from_millis(retry_after_ms)),
+        },
+        ConnectorError::Network { .. } => StartAttemptError::Retryable {
+            error: map_connector(err),
+            retry_after: None,
+        },
+        other => StartAttemptError::Failed(map_connector(other)),
+    }
+}
+
+async fn stop_failed_connector(account_id: &str, connector: &Arc<dyn Connector>, phase: &str) {
+    if let Err(stop_err) = connector.stop().await {
+        tracing::warn!(
+            account = %account_id,
+            phase,
+            error = %stop_err,
+            "stopping connector after failed startup attempt failed"
+        );
+    }
+}
+
+async fn record_pending_status(ctx: &EngineContext, account_id: &str, status: ConnectionStatusDto) {
+    ctx.accounts
+        .set_pending_status(account_id, status.clone())
+        .await;
+    ctx.sink.emit(EngineEvent::ConnectionStatus {
+        account_id: AccountId(account_id.to_string()),
+        status,
+    });
+}
+
+fn duration_to_millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+async fn attempt_start_stored_account(
     ctx: &EngineContext,
-    record: AccountRecord,
-) -> Result<Arc<AccountRuntime>, EngineError> {
+    record: &AccountRecord,
+) -> Result<Arc<AccountRuntime>, StartAttemptError> {
+    let session = match ctx.store.get_secret(&record.account_id).await {
+        Ok(Some(session)) => session,
+        Ok(None) => {
+            return Err(StartAttemptError::NeedsRelogin(EngineError::auth_failed(
+                "the account has no stored session",
+            )));
+        }
+        Err(err @ StoreError::Decrypt { .. }) => {
+            return Err(StartAttemptError::NeedsRelogin(map_store(err)));
+        }
+        Err(err) => return Err(StartAttemptError::Failed(map_store(err))),
+    };
+
     let account_dir = ctx.accounts_dir().join(&record.account_id);
     std::fs::create_dir_all(&account_dir).map_err(|err| {
-        EngineError::internal_error(format!(
+        StartAttemptError::Failed(EngineError::internal_error(format!(
             "cannot create the account directory {}: {err}",
             account_dir.display()
-        ))
+        )))
     })?;
+
     let connector = ctx
         .factory
         .create(
@@ -217,35 +679,312 @@ pub async fn start_stored_account(
             account_dir,
         )
         .await
-        .map_err(map_connector)?;
-    let session = ctx
-        .store
-        .get_secret(&record.account_id)
-        .await
-        .map_err(map_store)?
-        .ok_or_else(|| EngineError::auth_failed("the account has no stored session"))?;
+        .map_err(classify_connector_error)?;
+
     let user = match connector.restore(SessionBlob::new(session)).await {
         Ok(user) => user,
         Err(err) => {
-            mark_needs_relogin(ctx, &record.account_id).await;
-            return Err(map_connector(err));
+            stop_failed_connector(&record.account_id, &connector, "restore").await;
+            return Err(classify_connector_error(err));
         }
     };
+
     // `restore` cannot report the archive capability, so the flags the login step recorded are
     // the only source here. The device itself stays in the connector's sealed session blob.
-    let history = ctx
-        .store
-        .get_history_capabilities(&record.account_id)
-        .await
-        .map_err(map_store)?;
-    start_with_connector(
+    let history = match ctx.store.get_history_capabilities(&record.account_id).await {
+        Ok(history) => history,
+        Err(err) => {
+            stop_failed_connector(&record.account_id, &connector, "history").await;
+            return Err(StartAttemptError::Failed(map_store(err)));
+        }
+    };
+
+    start_with_connector_raw(
         ctx,
-        record,
+        record.clone(),
         connector,
         Some(user.remote_user_id),
         convert::history_store_to_connector(history),
     )
     .await
+    .map_err(classify_connector_error)
+}
+
+async fn apply_start_failure(
+    ctx: &EngineContext,
+    record: AccountRecord,
+    failure: StartAttemptError,
+) -> EngineError {
+    match failure {
+        StartAttemptError::NeedsRelogin(err) => {
+            record_pending_status(ctx, &record.account_id, ConnectionStatusDto::Terminated).await;
+            mark_needs_relogin(ctx, &record.account_id).await;
+            err
+        }
+        StartAttemptError::Retryable { error, retry_after } => {
+            schedule_startup_retry(ctx, record, retry_after).await;
+            error
+        }
+        StartAttemptError::Failed(err) => {
+            record_pending_status(ctx, &record.account_id, ConnectionStatusDto::Disconnected).await;
+            err
+        }
+    }
+}
+
+/// Handles a connector failure from `start_with_connector_raw` (used by `complete_login` so login
+/// start failures follow the same classification and retry policy as startup restore).
+pub(crate) async fn handle_connector_start_error(
+    ctx: &EngineContext,
+    record: AccountRecord,
+    err: ConnectorError,
+) -> EngineError {
+    apply_start_failure(ctx, record, classify_connector_error(err)).await
+}
+
+async fn schedule_startup_retry(
+    ctx: &EngineContext,
+    record: AccountRecord,
+    retry_after: Option<Duration>,
+) {
+    let policy = ctx.accounts.retry_policy().await;
+    let delay = startup_retry_delay(&policy, 1, retry_after);
+    record_pending_status(
+        ctx,
+        &record.account_id,
+        ConnectionStatusDto::Reconnecting {
+            attempt: 1,
+            next_retry_millis: duration_to_millis(delay),
+        },
+    )
+    .await;
+
+    let generation = ctx.accounts.next_retry_generation();
+    let account_id = record.account_id.clone();
+    let task_ctx = ctx.clone();
+    let handle = tokio::spawn(run_startup_retry(task_ctx, record, delay, 1, generation));
+    ctx.accounts
+        .install_retry(account_id, generation, handle.abort_handle())
+        .await;
+}
+
+async fn run_startup_retry(
+    ctx: EngineContext,
+    record: AccountRecord,
+    mut delay: Duration,
+    mut attempt: u32,
+    generation: u64,
+) {
+    let account_id = record.account_id.clone();
+    loop {
+        let policy = ctx.accounts.retry_policy().await;
+        match sleep_or_wall_jump(delay, &policy).await {
+            WakeReason::Elapsed => {}
+            WakeReason::WallClockJump => {
+                tracing::info!(
+                    account = %account_id,
+                    "wall-clock jump detected during startup retry; retrying immediately"
+                );
+            }
+        }
+
+        if ctx.accounts.get(&account_id).await.is_some() {
+            break;
+        }
+        let latest = match ctx.store.get_account(&account_id).await {
+            Ok(Some(latest)) if latest.state == StoreAccountState::Active => latest,
+            Ok(_) => break,
+            Err(err) => {
+                tracing::warn!(
+                    account = %account_id,
+                    error = %err,
+                    "cannot reload account during startup retry"
+                );
+                attempt = attempt.saturating_add(1);
+                delay = startup_retry_delay(&policy, attempt, None);
+                record_pending_status(
+                    &ctx,
+                    &account_id,
+                    ConnectionStatusDto::Reconnecting {
+                        attempt,
+                        next_retry_millis: duration_to_millis(delay),
+                    },
+                )
+                .await;
+                continue;
+            }
+        };
+
+        record_pending_status(&ctx, &account_id, ConnectionStatusDto::Connecting).await;
+
+        // The attempt inserts the runtime when it succeeds, so it must hold the account's
+        // lifecycle lock and re-check that nothing else started the account meanwhile.
+        let started = {
+            let _guard = ctx.accounts.lock_lifecycle(&account_id).await;
+            if ctx.accounts.get(&account_id).await.is_some() {
+                None
+            } else {
+                Some(attempt_start_stored_account(&ctx, &latest).await)
+            }
+        };
+        let Some(started) = started else {
+            break;
+        };
+        match started {
+            Ok(_runtime) => {
+                tracing::info!(account = %account_id, attempt, "account connected on startup retry");
+                break;
+            }
+            Err(StartAttemptError::NeedsRelogin(err)) => {
+                tracing::warn!(
+                    account = %account_id,
+                    error = %err.message,
+                    "startup retry found expired credentials"
+                );
+                record_pending_status(&ctx, &account_id, ConnectionStatusDto::Terminated).await;
+                mark_needs_relogin(&ctx, &account_id).await;
+                break;
+            }
+            Err(StartAttemptError::Retryable { error, retry_after }) => {
+                attempt = attempt.saturating_add(1);
+                delay = startup_retry_delay(&policy, attempt, retry_after);
+                tracing::debug!(
+                    account = %account_id,
+                    attempt,
+                    delay_ms = delay.as_millis(),
+                    error = %error.message,
+                    "startup retry failed; scheduling next attempt"
+                );
+                record_pending_status(
+                    &ctx,
+                    &account_id,
+                    ConnectionStatusDto::Reconnecting {
+                        attempt,
+                        next_retry_millis: duration_to_millis(delay),
+                    },
+                )
+                .await;
+            }
+            Err(StartAttemptError::Failed(err)) => {
+                tracing::warn!(
+                    account = %account_id,
+                    error = %err.message,
+                    "startup retry stopped on non-retryable error"
+                );
+                record_pending_status(&ctx, &account_id, ConnectionStatusDto::Disconnected).await;
+                break;
+            }
+        }
+    }
+    ctx.accounts
+        .clear_retry_if_generation(&account_id, generation)
+        .await;
+}
+
+/// Starts an account whose session is already stored, restoring it through a fresh connector.
+///
+/// Only `ConnectorError::Unauthorized`, `StoreError::Decrypt`, or a missing stored session marks
+/// the account `NeedsRelogin`. Retryable network/rate-limit errors keep the account `Active`, emit
+/// `ConnectionStatus::Reconnecting`, and spawn a cancellable per-account retry task with
+/// exponential backoff, jitter, and sleep/wake wall-clock jump detection.
+pub async fn start_stored_account(
+    ctx: &EngineContext,
+    record: AccountRecord,
+) -> Result<Arc<AccountRuntime>, EngineError> {
+    let _guard = ctx.accounts.lock_lifecycle(&record.account_id).await;
+    start_stored_account_locked(ctx, record).await
+}
+
+/// [`start_stored_account`] for a caller that already holds the account's lifecycle lock.
+///
+/// Relinking and reconnecting hold the lock across their own work (stopping the old connector,
+/// replacing the secret), so they call this instead of re-taking a lock they own.
+pub(crate) async fn start_stored_account_locked(
+    ctx: &EngineContext,
+    record: AccountRecord,
+) -> Result<Arc<AccountRuntime>, EngineError> {
+    ctx.accounts.cancel_retry(&record.account_id).await;
+    // Already running: starting again would create a second connector (and, for Messenger, a
+    // second sidecar on the same `e2ee.db`) only to replace the first a moment later.
+    if let Some(running) = ctx.accounts.get(&record.account_id).await {
+        return Ok(running);
+    }
+    // The caller's row may predate a logout or a relink that ran while this start was queued. Act
+    // on the store's current row, and refuse to start a runtime for a row that is gone: that is
+    // what used to resurrect a deleted account as a zombie the UI could not see or delete.
+    let current = match ctx.store.get_account(&record.account_id).await {
+        Ok(Some(current)) => current,
+        Ok(None) => {
+            return Err(EngineError::not_found(format!(
+                "account '{}'",
+                record.account_id
+            )));
+        }
+        Err(err) => return Err(map_store(err)),
+    };
+    if current.state != StoreAccountState::Active {
+        return Err(EngineError::auth_failed(format!(
+            "account '{}' is not active",
+            current.account_id
+        )));
+    }
+    match attempt_start_stored_account(ctx, &current).await {
+        Ok(runtime) => Ok(runtime),
+        Err(failure) => Err(apply_start_failure(ctx, current, failure).await),
+    }
+}
+
+/// Starts the actor and outbox worker for an account whose connector is already usable, returning
+/// the raw [`ConnectorError`] if `connector.start` fails (after stopping the connector).
+pub(crate) async fn start_with_connector_raw(
+    ctx: &EngineContext,
+    record: AccountRecord,
+    connector: Arc<dyn Connector>,
+    remote_user_id: Option<String>,
+    history: alloy_connector::HistoryCapabilities,
+) -> Result<Arc<AccountRuntime>, ConnectorError> {
+    let (sender, receiver) = mpsc::channel::<ConnectorEvent>(512);
+    let runtime = Arc::new(AccountRuntime {
+        account_id: record.account_id.clone(),
+        network: record.network,
+        remote_user_id: remote_user_id.or_else(|| record.remote_user_id.clone()),
+        capabilities: connector.capabilities(),
+        history: std::sync::Mutex::new(history),
+        connector: connector.clone(),
+        events: sender.clone(),
+        wake: Arc::new(Notify::new()),
+        offline: AtomicBool::new(false),
+        status: Mutex::new(None),
+        tasks: Mutex::new(Vec::new()),
+        sync: Mutex::new(None),
+    });
+
+    if let Err(err) = connector.start(sender).await {
+        stop_failed_connector(&record.account_id, &connector, "start").await;
+        return Err(err);
+    }
+
+    runtime.spawn_supervised(
+        ctx,
+        "actor",
+        crate::actor::run(ctx.clone(), runtime.clone(), receiver),
+    );
+    runtime.spawn_supervised(
+        ctx,
+        "outbox",
+        crate::outbox::run(ctx.clone(), runtime.clone()),
+    );
+
+    ctx.accounts.insert(runtime.clone()).await;
+    if let Ok(accounts) = accounts_dto(ctx).await {
+        ctx.sink.emit(EngineEvent::AccountsChanged { accounts });
+    }
+    // The first sync of an account can take a long time (chat pages plus history backfill) and
+    // must not delay any other account, so it runs as its own supervised task. Callers that need
+    // the chats present (login, and the tests that pin that promise) await
+    // [`AccountRuntime::wait_initial_sync`].
+    runtime.spawn_initial_sync(ctx);
+    Ok(runtime)
 }
 
 /// Starts the actor and outbox worker for an account whose connector is already usable.
@@ -259,29 +998,10 @@ pub async fn start_with_connector(
     remote_user_id: Option<String>,
     history: alloy_connector::HistoryCapabilities,
 ) -> Result<Arc<AccountRuntime>, EngineError> {
-    let (sender, receiver) = mpsc::channel::<ConnectorEvent>(512);
-    let runtime = Arc::new(AccountRuntime {
-        account_id: record.account_id.clone(),
-        network: record.network,
-        remote_user_id: remote_user_id.or_else(|| record.remote_user_id.clone()),
-        capabilities: connector.capabilities(),
-        history: std::sync::Mutex::new(history),
-        connector: connector.clone(),
-        events: sender.clone(),
-        wake: Arc::new(Notify::new()),
-        offline: AtomicBool::new(false),
-        tasks: Mutex::new(Vec::new()),
-    });
-
-    connector.start(sender).await.map_err(map_connector)?;
-
-    let actor = tokio::spawn(crate::actor::run(ctx.clone(), runtime.clone(), receiver));
-    runtime.track(actor.abort_handle());
-    let outbox = tokio::spawn(crate::outbox::run(ctx.clone(), runtime.clone()));
-    runtime.track(outbox.abort_handle());
-
-    ctx.accounts.insert(runtime.clone()).await;
-    initial_sync(ctx, &runtime).await;
+    let runtime = start_with_connector_raw(ctx, record, connector, remote_user_id, history)
+        .await
+        .map_err(map_connector)?;
+    runtime.wait_initial_sync().await;
     Ok(runtime)
 }
 
@@ -382,6 +1102,14 @@ pub async fn initial_sync(ctx: &EngineContext, runtime: &AccountRuntime) {
 
 /// Records that an account can only be used again after a fresh login, and tells the UI.
 pub async fn mark_needs_relogin(ctx: &EngineContext, account_id: &str) {
+    ctx.accounts.cancel_retry(account_id).await;
+    if let Some(runtime) = ctx.accounts.get(account_id).await {
+        runtime.set_connection_status(ConnectionStatusDto::Terminated);
+    } else {
+        ctx.accounts
+            .set_pending_status(account_id, ConnectionStatusDto::Terminated)
+            .await;
+    }
     if let Err(err) = ctx
         .store
         .update_account_state(account_id, StoreAccountState::NeedsRelogin)
@@ -395,21 +1123,168 @@ pub async fn mark_needs_relogin(ctx: &EngineContext, account_id: &str) {
     }
 }
 
-/// Retry delay of the account's outbox after a retryable connector failure.
-pub fn retry_delay(attempts: i64) -> Duration {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WakeReason {
+    Elapsed,
+    WallClockJump,
+}
+
+/// Sleeps for `delay`, waking early if the wall clock jumps forward relative to monotonic time
+/// (such as when the host wakes from system sleep).
+pub(crate) async fn sleep_or_wall_jump(delay: Duration, policy: &RetryPolicy) -> WakeReason {
+    if delay.is_zero() {
+        return WakeReason::Elapsed;
+    }
+    let mono_start = tokio::time::Instant::now();
+    let wall_start = (policy.wall_clock)();
+    let poll = policy.poll_interval.max(Duration::from_millis(1));
+    loop {
+        let mono_elapsed = mono_start.elapsed();
+        if mono_elapsed >= delay {
+            return WakeReason::Elapsed;
+        }
+        let remaining = delay.saturating_sub(mono_elapsed);
+        tokio::time::sleep(remaining.min(poll)).await;
+
+        let mono_after = mono_start.elapsed();
+        let wall_after = (policy.wall_clock)();
+        if let Ok(wall_elapsed) = wall_after.duration_since(wall_start)
+            && wall_elapsed.saturating_sub(mono_after) >= policy.wall_jump_threshold
+        {
+            return WakeReason::WallClockJump;
+        }
+    }
+}
+
+fn random_u64() -> u64 {
+    let mut bytes = [0u8; 8];
+    if getrandom::fill(&mut bytes).is_ok() {
+        return u64::from_le_bytes(bytes);
+    }
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+/// Applies ±25% uniform jitter to `base` using `sample` as the random source.
+///
+/// The result stays in `[base * 3/4, base * 5/4]` (at least 1 ms when `base` is non-zero).
+pub(crate) fn jitter_duration_from(base: Duration, sample: u64) -> Duration {
+    let base_ms = u64::try_from(base.as_millis()).unwrap_or(u64::MAX);
+    if base_ms == 0 {
+        return Duration::ZERO;
+    }
+    let spread = base_ms / 4;
+    if spread == 0 {
+        return base;
+    }
+    let span = spread.saturating_mul(2).saturating_add(1);
+    let offset = sample % span;
+    let jittered = base_ms.saturating_sub(spread).saturating_add(offset);
+    Duration::from_millis(jittered.max(1))
+}
+
+fn jitter_duration(base: Duration) -> Duration {
+    jitter_duration_from(base, random_u64())
+}
+
+fn startup_retry_delay(
+    policy: &RetryPolicy,
+    attempt: u32,
+    retry_after: Option<Duration>,
+) -> Duration {
+    let shift = attempt.saturating_sub(1).min(16);
+    let factor = 1u32.checked_shl(shift).unwrap_or(u32::MAX);
+    let base = policy
+        .initial_backoff
+        .saturating_mul(factor)
+        .min(policy.max_backoff);
+    let jittered = jitter_duration(base);
+    match retry_after {
+        Some(min_wait) if min_wait > jittered => min_wait,
+        _ => jittered,
+    }
+}
+
+/// Base (un-jittered) exponential retry delay for `attempts`: `min(2^attempts s, 300 s)`.
+fn base_retry_delay(attempts: i64) -> Duration {
     let exponent = u32::try_from(attempts.clamp(0, 9)).unwrap_or(9);
     Duration::from_secs(2u64.saturating_pow(exponent).min(300))
 }
 
+/// Retry delay of the account's outbox after a retryable connector failure (exponential backoff
+/// capped at 300 s with ±25% jitter).
+pub fn retry_delay(attempts: i64) -> Duration {
+    jitter_duration(base_retry_delay(attempts))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
     #[test]
-    fn retry_delay_grows_then_caps() {
-        assert_eq!(retry_delay(0), Duration::from_secs(1));
-        assert_eq!(retry_delay(1), Duration::from_secs(2));
-        assert_eq!(retry_delay(4), Duration::from_secs(16));
-        assert_eq!(retry_delay(20), Duration::from_secs(300));
+    fn retry_delay_grows_caps_and_jitters_within_bounds() {
+        for (attempts, expected_secs) in [(0, 1u64), (1, 2), (4, 16), (20, 300)] {
+            let base_ms = expected_secs * 1000;
+            let min = Duration::from_millis(base_ms - base_ms / 4);
+            let max = Duration::from_millis(base_ms + base_ms / 4);
+            let mut seen = HashSet::new();
+            for _ in 0..64 {
+                let d = retry_delay(attempts);
+                assert!(
+                    d >= min && d <= max,
+                    "attempts={attempts}: delay {d:?} outside [{min:?}, {max:?}]"
+                );
+                seen.insert(d);
+            }
+            assert!(
+                seen.len() > 1,
+                "attempts={attempts}: retry_delay must apply jitter, not a constant {seen:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn jitter_duration_from_hits_exact_bounds() {
+        let base = Duration::from_secs(4);
+        assert_eq!(jitter_duration_from(base, 0), Duration::from_millis(3000));
+        assert_eq!(
+            jitter_duration_from(base, 1000),
+            Duration::from_millis(4000)
+        );
+        assert_eq!(
+            jitter_duration_from(base, 2000),
+            Duration::from_millis(5000)
+        );
+    }
+
+    #[tokio::test]
+    async fn sleep_or_wall_jump_wakes_immediately_on_clock_jump() {
+        let wall_ms = Arc::new(AtomicU64::new(1_700_000_000_000));
+        let clock_ref = wall_ms.clone();
+        let policy = RetryPolicy {
+            initial_backoff: Duration::from_secs(60),
+            max_backoff: Duration::from_secs(300),
+            poll_interval: Duration::from_millis(10),
+            wall_jump_threshold: Duration::from_secs(5),
+            wall_clock: Arc::new(move || {
+                SystemTime::UNIX_EPOCH + Duration::from_millis(clock_ref.load(Ordering::SeqCst))
+            }),
+        };
+
+        let waiter =
+            tokio::spawn(async move { sleep_or_wall_jump(Duration::from_secs(60), &policy).await });
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        // Simulate system sleep/wake advancing wall clock by 120 seconds.
+        wall_ms.fetch_add(120_000, Ordering::SeqCst);
+
+        let reason = tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("must wake promptly on wall-clock jump")
+            .expect("waiter task succeeded");
+        assert_eq!(reason, WakeReason::WallClockJump);
     }
 }

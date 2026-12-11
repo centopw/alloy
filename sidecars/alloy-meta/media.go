@@ -10,6 +10,25 @@ import (
 	"strings"
 )
 
+// maxFetchBytes is the ceiling for one download whose size the host did not announce.
+const maxFetchBytes = 512 << 20
+
+// mediaLimit is how many bytes fetch_media accepts for one download: the size the host announced
+// when it knows it, otherwise the fixed ceiling. The opaque ref never says how big the file is, so
+// the host's MediaRef.size_bytes is the only trustworthy expectation.
+func mediaLimit(media MediaRef) uint64 {
+	if media.SizeBytes != nil && *media.SizeBytes > 0 {
+		return *media.SizeBytes
+	}
+	return maxFetchBytes
+}
+
+// removePartial deletes a download that failed, so a truncated file is never left where the host
+// expects a complete one.
+func removePartial(path string) {
+	_ = os.Remove(path)
+}
+
 // fetchMedia writes one attachment to dest_path and returns the bytes written. Plain
 // Messenger attachments are HTTP URLs; encrypted ones carry the media keys in remote_ref.
 func (m *Messenger) fetchMedia(ctx context.Context, params json.RawMessage) (any, *WireError) {
@@ -53,18 +72,29 @@ func (m *Messenger) fetchMedia(ctx context.Context, params json.RawMessage) (any
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, errNetwork(fmt.Sprintf("media download returned HTTP %d", resp.StatusCode))
 	}
+	limit := mediaLimit(p.Media)
+	if resp.ContentLength > int64(limit) {
+		return nil, errProtocol(fmt.Sprintf("media download is %d bytes; the accepted limit is %d",
+			resp.ContentLength, limit))
+	}
 
 	file, err := os.Create(p.DestPath)
 	if err != nil {
 		return nil, errInvalidInput(fmt.Sprintf("cannot create %q: %v", p.DestPath, err))
 	}
-	written, copyErr := io.Copy(file, resp.Body)
+	written, copyErr := io.Copy(file, io.LimitReader(resp.Body, int64(limit)+1))
 	closeErr := file.Close()
 	if copyErr != nil {
+		removePartial(p.DestPath)
 		return nil, errNetwork(fmt.Sprintf("media download failed: %v", copyErr))
 	}
 	if closeErr != nil {
+		removePartial(p.DestPath)
 		return nil, errInvalidInput(fmt.Sprintf("cannot finish writing %q: %v", p.DestPath, closeErr))
+	}
+	if uint64(written) > limit {
+		removePartial(p.DestPath)
+		return nil, errProtocol(fmt.Sprintf("media download exceeds the accepted limit of %d bytes", limit))
 	}
 	return uint64(written), nil
 }

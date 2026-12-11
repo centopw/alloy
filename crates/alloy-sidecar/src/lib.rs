@@ -18,10 +18,16 @@
 //! counted, whether that is the child's own retry loop or this host's relaunches, so the engine can
 //! show real progress; a report with no count arrives as `attempt: None`.
 //!
-//! After a restart the host replays the session it was given (through [`Connector::restore`], a
-//! completed login, or [`ConnectorEvent::SessionUpdated`]) and re-sends `start`, so a live account
-//! keeps receiving events without the engine repeating the login. Live updates resume with
-//! [`ConnectionState::Online`](alloy_connector::ConnectionState::Online).
+//! Before every wait the restart loop reports the attempt it is about to make and the backoff it
+//! will serve, so the UI shows real progress. After a restart the host replays the session it was
+//! given (through [`Connector::restore`], a completed login, or
+//! [`ConnectorEvent::SessionUpdated`]) and re-sends `start`, so a live account keeps receiving
+//! events without the engine repeating the login. A retryable replay failure (`Network` or
+//! `RateLimited`) is retried on the same process inside the same backoff loop; a session that
+//! needs a re-login reports
+//! [`ConnectionState::NeedsRelogin`](alloy_connector::ConnectionState::NeedsRelogin) and stops the
+//! loop. [`ConnectionState::Online`](alloy_connector::ConnectionState::Online) is reported only by
+//! the sidecar, which is the only end that knows its network stream is live.
 //!
 //! # Events
 //!
@@ -37,7 +43,9 @@
 //! pipe does not cost the session; an unanswered request still fails on its own timeout. Requests
 //! time out after [`SidecarConfig::request_timeout`]; the timeout is reported as a
 //! [`ConnectorError::Network`] failure and the process is left running, so a sidecar that is
-//! merely slow is not killed.
+//! merely slow is not killed. Writing the request shares that same budget: a write that blocks
+//! (the child stopped draining stdin) or fails (a broken pipe) leaves the transport unusable, so
+//! the host disconnects it and supervises a relaunch instead.
 
 use std::path::Path;
 use std::sync::Arc;

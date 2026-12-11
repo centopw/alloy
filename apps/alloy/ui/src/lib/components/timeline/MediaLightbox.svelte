@@ -423,9 +423,7 @@
     height: 100%;
     padding: 0;
     border: 0;
-    background: color-mix(in srgb, var(--alloy-color-surface-canvas) 92%, transparent);
-    -webkit-backdrop-filter: blur(12px);
-    backdrop-filter: blur(12px);
+    background: var(--alloy-color-scrim);
     cursor: default;
     transition: opacity var(--alloy-motion-duration-normal) ease-out;
   }

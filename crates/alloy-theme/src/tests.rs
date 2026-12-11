@@ -123,9 +123,14 @@ fn test_builtin_themes_resolve_and_pass_contrast() {
         light.contrast_report.passes_aa,
         "alloy-light must pass WCAG AA"
     );
-    // Light keeps the dark theme's elevation direction: the chrome sits above the conversation.
-    assert_eq!(light.get("color.surface.canvas"), Some("#f2f4f7"));
-    assert_eq!(light.get("color.surface.panel"), Some("#fbfcfd"));
+    // Alloy brand kit v1.0 (ADR 0023): Paper canvas, white raised chrome, Ink dark canvas.
+    assert_eq!(light.get("color.surface.canvas"), Some("#f5f5f2"));
+    assert_eq!(light.get("color.surface.panel"), Some("#ffffff"));
+    assert_eq!(light.get("color.accent.fill"), Some("#e8a66a"));
+    assert_eq!(light.get("color.text.on_accent"), Some("#17191c"));
+    assert_eq!(light.get("color.source.telegram"), Some("#269bd0"));
+    assert_eq!(light.get("color.source.messenger"), Some("#e87776"));
+    assert_eq!(light.get("icon.stroke_width"), Some("1.75"));
     assert_eq!(light.get("layout.message_style"), Some("bubble"));
 
     let dark = resolver
@@ -135,7 +140,8 @@ fn test_builtin_themes_resolve_and_pass_contrast() {
         dark.contrast_report.passes_aa,
         "alloy-dark must pass WCAG AA"
     );
-    assert_eq!(dark.get("color.surface.canvas"), Some("#141821"));
+    assert_eq!(dark.get("color.surface.canvas"), Some("#17191c"));
+    assert_eq!(dark.get("color.surface.panel"), Some("#222427"));
     let amoled = resolver
         .resolve(&alloy_amoled())
         .expect("alloy-amoled resolves");
@@ -205,10 +211,10 @@ fn test_extends_and_deep_merge() {
     let resolved = resolver.resolve(&child).expect("Child must resolve");
 
     // Inherited from alloy-dark base
-    assert_eq!(resolved.get("color.surface.canvas"), Some("#141821"));
+    assert_eq!(resolved.get("color.surface.canvas"), Some("#17191c"));
     assert_eq!(
         resolved.get("typography.font_family.sans"),
-        Some("Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif")
+        Some("'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif")
     );
 
     // Overridden by child
@@ -230,15 +236,18 @@ fn test_css_vars_snapshot_assertion() {
     assert!(css.ends_with("}\n"));
 
     // Verify stable token paths converted to CSS variables
-    assert!(css.contains("  --alloy-color-surface-canvas: #f2f4f7;\n"));
-    assert!(css.contains("  --alloy-color-text-primary: #18181b;\n"));
-    assert!(css.contains("  --alloy-color-accent-primary: #4f46e5;\n"));
-    assert!(css.contains("  --alloy-typography-font-family-sans: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;\n"));
-    assert!(css.contains("  --alloy-typography-size-base: 14px;\n"));
+    assert!(css.contains("  --alloy-color-surface-canvas: #f5f5f2;\n"));
+    assert!(css.contains("  --alloy-color-text-primary: #17191c;\n"));
+    assert!(css.contains("  --alloy-color-accent-primary: #8a501d;\n"));
+    assert!(css.contains("  --alloy-color-accent-fill: #e8a66a;\n"));
+    assert!(css.contains("  --alloy-typography-font-family-sans: 'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;\n"));
+    assert!(css.contains("  --alloy-typography-size-base: 15px;\n"));
     assert!(css.contains("  --alloy-spacing-density: normal;\n"));
-    assert!(css.contains("  --alloy-radii-md: 6px;\n"));
-    assert!(css.contains("  --alloy-radii-xl: 12px;\n"));
+    assert!(css.contains("  --alloy-radii-sm: 6px;\n"));
+    assert!(css.contains("  --alloy-radii-md: 10px;\n"));
+    assert!(css.contains("  --alloy-radii-xl: 16px;\n"));
     assert!(css.contains("  --alloy-radii-2xl: 16px;\n"));
+    assert!(css.contains("  --alloy-icon-stroke-width: 1.75;\n"));
     assert!(css.contains("  --alloy-layout-message-style: bubble;\n"));
     assert!(css.contains("  --alloy-layout-avatar-shape: circle;\n"));
 }
@@ -492,6 +501,15 @@ fn test_extended_contrast_pairs_are_reported() {
         "text_secondary_on_chat_worst",
         "text_muted_on_chat_worst",
         "text_link_on_chat_worst",
+        "source_telegram_text_on_canvas",
+        "source_telegram_text_on_panel",
+        "source_messenger_text_on_canvas",
+        "source_messenger_text_on_panel",
+        "text_primary_on_accent_subtle",
+        "text_primary_on_status_draft_bg",
+        "text_primary_on_status_sending_bg",
+        "text_primary_on_status_failed_bg",
+        "text_primary_on_status_sent_bg",
     ];
     for name in expected {
         assert!(
@@ -562,8 +580,8 @@ fn test_link_text_regression_is_caught_at_aa() {
         if let Some(color) = &mut theme.tokens.color
             && let Some(text) = &mut color.text
         {
-            // The audited light link colour: 4.23:1 on surface-hover.
-            text.link = Some("#2563eb".into());
+            // Copper (#E8A66A) on Paper is 1.90:1 — brand guide explicitly forbids it as body/link text.
+            text.link = Some("#e8a66a".into());
         }
     });
     assert!(
@@ -584,8 +602,8 @@ fn test_unread_badge_regression_is_caught() {
         if let Some(color) = &mut theme.tokens.color
             && let Some(status) = &mut color.status
         {
-            // The audited mention fill: white on #ea580c was 3.68:1.
-            status.mention = Some("#ea580c".into());
+            // Dark mention fill under Ink on_accent (#17191c) drops far below 4.5:1.
+            status.mention = Some("#4f46e5".into());
         }
     });
     assert!(

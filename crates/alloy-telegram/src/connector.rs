@@ -2,9 +2,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Debug;
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, MutexGuard, RwLock};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, RwLock, Weak};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use alloy_connector::{
@@ -13,7 +16,7 @@ use alloy_connector::{
     RemoteMember, RemoteMessage, RemoteUser, SendAck, SessionBlob,
 };
 use async_trait::async_trait;
-use grammers_client::client::{Client, PasswordToken};
+use grammers_client::client::{Client, PasswordToken, UpdateStream};
 use grammers_client::media::{Attribute, Uploaded};
 use grammers_client::message::{InputMessage, InputReactions};
 use grammers_client::peer::Role;
@@ -25,8 +28,8 @@ use grammers_session::Session;
 use grammers_session::storages::MemorySession;
 use grammers_session::types::{PeerAuth, PeerInfo, PeerKind, PeerRef, UpdateState, UpdatesState};
 use grammers_tl_types as tl;
-use tokio::sync::Mutex;
-use tokio::sync::mpsc::{Receiver, Sender};
+use tokio::sync::mpsc::{self, Receiver, Sender};
+use tokio::sync::{Mutex, Notify, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
@@ -35,7 +38,7 @@ use crate::error;
 use crate::login::{self, LoginFlow};
 use crate::mapping::{self, MediaLocation, MediaPointer, PeerEntry, PeerKindTag};
 use crate::session::{self, Envelope, PeerCache, SelfProfile};
-use crate::updates::MessageIndex;
+use crate::updates::{CHECKPOINT_INTERVAL, MessageIndex, PumpCommand};
 
 /// Largest page `messages.getDialogs` accepts.
 const MAX_DIALOG_PAGE: usize = 100;
@@ -49,16 +52,23 @@ const MAX_MEDIA_ATTEMPTS: usize = 2;
 const MAX_TOPIC_PAGE: i32 = 100;
 /// Most `getForumTopics` pages read for one forum, so a broken paging cursor cannot loop forever.
 const MAX_TOPIC_PAGES: usize = 100;
-/// How often the session checkpoint is written while updates flow.
-const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(60);
+/// Maximum wait for a single Telegram RPC before treating the socket as stalled.
+const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+/// Maximum idle wait between chunks during media downloads or uploads (never a whole-transfer cap).
+const MEDIA_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Best-effort wait for the update pump to flush its checkpoint during `stop()`.
+const STOP_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+/// Best-effort wait for `auth.logOut` during `logout()` before wiping locally.
+const LOGOUT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A Telegram personal-account connector.
 ///
 /// The host holds exactly one per account: the connector owns one connection pool and one update
-/// stream, and every data call is serialized behind it.
+/// stream. The internal mutex only guards pool lifecycle and login state transitions — never
+/// network I/O — so concurrent RPCs multiplex freely on the cloned grammers `Client`.
 pub struct TelegramConnector {
     shared: Arc<Shared>,
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
 }
 
 /// State every part of the connector can reach without ordering between API calls.
@@ -71,25 +81,60 @@ pub(crate) struct Shared {
     myself: RwLock<Option<SelfProfile>>,
     dc_ids: StdMutex<BTreeSet<i32>>,
     checkpoint: StdMutex<Option<Instant>>,
+    /// Set whenever peers, profile, DCs, or update state mutate since the last emitted snapshot.
+    dirty: AtomicBool,
+    /// Last DC auth keys included in an emitted `SessionUpdated`, so DC key creation by grammers
+    /// is detected by the quiet-period dirty-check timer.
+    last_dc_keys: StdMutex<Vec<(i32, Option<[u8; 256]>)>>,
     logged_in: AtomicBool,
     /// Remote ids of the forums seen so far: their messages are filed under their topics.
     forums: RwLock<BTreeSet<String>>,
 }
 
-/// State that only the API methods touch, serialized by the connector’s mutex.
-struct Inner {
+/// Pool lifecycle and in-flight login state.
+///
+/// Locked only briefly to clone `Client`, swap/drop the pool, or advance the login state machine —
+/// never held across network I/O.
+pub(crate) struct Inner {
+    generation: u64,
     client: Option<Client>,
     pool: Option<PoolRuntime>,
     login: Option<LoginFlow>,
 }
 
+impl Inner {
+    fn next_generation(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+}
+
+/// A cloned `Client` tagged with the pool generation it was created from.
+///
+/// Pairing the generation lets a timed-out call reset a dead pool without tearing down a fresher
+/// pool that another task already rebuilt.
+#[derive(Clone)]
+struct ClientHandle {
+    client: Client,
+    generation: u64,
+}
+
+/// Failure from [`TelegramConnector::run_rpc_with_timeout`].
+enum RpcTimeoutError<E> {
+    Inner(E),
+    TimedOut,
+}
+
 /// The network side: the sender pool, its runner task and, once started, the update pump.
 struct PoolRuntime {
+    generation: u64,
     handle: SenderPoolFatHandle,
     runner: JoinHandle<()>,
     /// Updates as grammers receives them, until the pump takes the receiver.
     updates: Option<Receiver<grammers_session::updates::UpdatesLike>>,
     pump: Option<JoinHandle<()>>,
+    /// Control channel to the running update pump (checkpoint flush and liveness re-verify).
+    commands: Option<Sender<PumpCommand>>,
 }
 
 impl Drop for PoolRuntime {
@@ -114,6 +159,7 @@ struct DialogPage {
 enum DownloadFailure {
     Rpc(InvocationError),
     Io(std::io::Error),
+    Timeout,
 }
 
 /// Takes a shared lock, recovering from a poisoned mutex.
@@ -146,26 +192,46 @@ impl TelegramConnector {
                 myself: RwLock::new(None),
                 dc_ids: StdMutex::new(dc_ids),
                 checkpoint: StdMutex::new(None),
+                dirty: AtomicBool::new(false),
+                last_dc_keys: StdMutex::new(Vec::new()),
                 logged_in: AtomicBool::new(false),
                 forums: RwLock::new(BTreeSet::new()),
             }),
-            inner: Mutex::new(Inner {
+            inner: Arc::new(Mutex::new(Inner {
+                generation: 0,
                 client: None,
                 pool: None,
                 login: None,
-            }),
+            })),
         }
     }
 
-    /// Opens the pool if it is not open yet.
-    ///
-    /// No stream is created here: the update pump starts with the first [`Connector::start`], so a
-    /// login that happens before it is not missed and no events are produced while nobody listens.
-    async fn ensure_pool(&self, inner: &mut Inner) -> Result<Client, ConnectorError> {
-        if let Some(client) = &inner.client {
-            return Ok(client.clone());
-        }
+    /// Locks `inner` only long enough to ensure a live pool exists and clone its `Client`,
+    /// releasing the mutex before any network I/O.
+    async fn client(&self) -> Result<ClientHandle, ConnectorError> {
+        let mut inner = self.inner.lock().await;
+        Ok(self.ensure_pool(&mut inner))
+    }
 
+    /// Opens the pool if it is not open yet or if its runner task exited.
+    ///
+    /// No stream is created here: the update pump starts with [`Connector::start`], so a login that
+    /// happens before it is not missed and no events are produced while nobody listens.
+    fn ensure_pool(&self, inner: &mut Inner) -> ClientHandle {
+        if let (Some(client), Some(pool)) = (&inner.client, &inner.pool)
+            && !pool.runner.is_finished()
+        {
+            return ClientHandle {
+                client: client.clone(),
+                generation: pool.generation,
+            };
+        }
+        self.spawn_pool(inner)
+    }
+
+    /// Replaces any existing pool in `inner` with a fresh `SenderPool` and runner task.
+    fn spawn_pool(&self, inner: &mut Inner) -> ClientHandle {
+        drop_pool(inner);
         let pool = SenderPool::with_configuration(
             Arc::clone(&self.shared.session),
             self.shared.config.api_id,
@@ -182,41 +248,194 @@ impl TelegramConnector {
         if let Ok(home) = self.shared.session.home_dc_id() {
             self.shared.note_dc(home);
         }
+        let generation = inner.next_generation();
         inner.client = Some(client.clone());
         inner.pool = Some(PoolRuntime {
+            generation,
             handle,
             runner: runner_task,
             updates: Some(updates),
             pump: None,
+            commands: None,
         });
-        Ok(client)
+        ClientHandle { client, generation }
     }
 
-    /// Starts the update pump the first time it is needed.
-    async fn ensure_pump(&self, inner: &mut Inner) -> Result<(), ConnectorError> {
-        let Some(client) = inner.client.clone() else {
-            return Ok(());
-        };
-        let Some(runtime) = inner.pool.as_mut() else {
-            return Ok(());
-        };
-        if runtime.pump.is_some() {
-            return Ok(());
+    /// Starts the update pump if needed, rebuilding the pool when its runner exited, its pump
+    /// exited, or its updates receiver was already consumed without a live pump.
+    ///
+    /// Returns `Ok(true)` if a new pump was spawned, or `Ok(false)` if an existing live pump was
+    /// reused. If creating the stream fails, the pool is dropped so it is never left pump-less.
+    async fn ensure_pump(&self, inner: &mut Inner) -> Result<bool, ConnectorError> {
+        self.ensure_pump_with(inner, |client, updates| async move {
+            client
+                .stream_updates(updates, UpdatesConfiguration { catch_up: true })
+                .await
+                .map_err(|error| ConnectorError::Network {
+                    message: error.to_string(),
+                })
+        })
+        .await
+    }
+
+    async fn ensure_pump_with<F, Fut>(
+        &self,
+        inner: &mut Inner,
+        make_stream: F,
+    ) -> Result<bool, ConnectorError>
+    where
+        F: FnOnce(Client, Receiver<grammers_session::updates::UpdatesLike>) -> Fut,
+        Fut: Future<Output = Result<UpdateStream, ConnectorError>>,
+    {
+        if let Some(runtime) = inner.pool.as_ref()
+            && !runtime.runner.is_finished()
+            && runtime
+                .pump
+                .as_ref()
+                .is_some_and(|pump| !pump.is_finished())
+        {
+            return Ok(false);
         }
-        let Some(updates) = runtime.updates.take() else {
-            return Ok(());
+
+        let needs_rebuild = match (&inner.client, &inner.pool) {
+            (Some(_), Some(runtime)) => {
+                runtime.runner.is_finished() || runtime.pump.is_some() || runtime.updates.is_none()
+            }
+            _ => true,
         };
-        let stream = client
-            .stream_updates(updates, UpdatesConfiguration { catch_up: true })
-            .await
-            .map_err(|error| ConnectorError::Network {
-                message: error.to_string(),
-            })?;
-        runtime.pump = Some(tokio::spawn(crate::updates::run(
+        if needs_rebuild {
+            self.spawn_pool(inner);
+        }
+
+        let client = inner
+            .client
+            .clone()
+            .expect("spawn_pool always populates inner.client");
+        let (generation, updates) = {
+            let runtime = inner
+                .pool
+                .as_mut()
+                .expect("spawn_pool always populates inner.pool");
+            let updates = runtime
+                .updates
+                .take()
+                .expect("fresh pool always carries an updates receiver");
+            (runtime.generation, updates)
+        };
+
+        let stream = match make_stream(client.clone(), updates).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                // Never leave a live pool whose updates receiver was taken and has no pump.
+                drop_pool(inner);
+                return Err(error);
+            }
+        };
+
+        let (cmd_tx, cmd_rx) = mpsc::channel(8);
+        let pump = tokio::spawn(crate::updates::run(
             Arc::clone(&self.shared),
+            client,
             stream,
-        )));
-        Ok(())
+            Arc::downgrade(&self.inner),
+            generation,
+            cmd_rx,
+        ));
+        if let Some(runtime) = inner.pool.as_mut() {
+            runtime.pump = Some(pump);
+            runtime.commands = Some(cmd_tx);
+        }
+        Ok(true)
+    }
+
+    /// Runs a Telegram RPC future under `timeout`, resetting the pool if it stalls.
+    async fn run_rpc_with_timeout<T, E, F>(
+        &self,
+        generation: u64,
+        timeout: Duration,
+        fut: F,
+    ) -> Result<T, RpcTimeoutError<E>>
+    where
+        F: Future<Output = Result<T, E>>,
+    {
+        match tokio::time::timeout(timeout, fut).await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) => Err(RpcTimeoutError::Inner(error)),
+            Err(_) => {
+                warn!(
+                    generation,
+                    timeout_ms = timeout.as_millis() as u64,
+                    "telegram RPC timed out; resetting pool"
+                );
+                self.reset_pool_if_generation(generation, "telegram request timed out")
+                    .await;
+                Err(RpcTimeoutError::TimedOut)
+            }
+        }
+    }
+
+    /// Invokes a raw TL request under [`RPC_TIMEOUT`].
+    async fn invoke<R: tl::RemoteCall>(
+        &self,
+        handle: &ClientHandle,
+        request: &R,
+    ) -> Result<R::Return, ConnectorError> {
+        self.run_rpc_with_timeout(
+            handle.generation,
+            RPC_TIMEOUT,
+            handle.client.invoke(request),
+        )
+        .await
+        .map_err(map_rpc_timeout)
+    }
+
+    /// Runs a high-level `grammers_client` RPC future under [`RPC_TIMEOUT`].
+    async fn call_with_timeout<T, F>(
+        &self,
+        handle: &ClientHandle,
+        fut: F,
+    ) -> Result<T, ConnectorError>
+    where
+        F: Future<Output = Result<T, InvocationError>>,
+    {
+        self.run_rpc_with_timeout(handle.generation, RPC_TIMEOUT, fut)
+            .await
+            .map_err(map_rpc_timeout)
+    }
+
+    /// Drops the pool if it still matches `generation`, and restarts the update pump when a sink is
+    /// still attached so recovery begins on a clean socket.
+    async fn reset_pool_if_generation(&self, generation: u64, reason: &str) {
+        let had_pump = {
+            let mut inner = self.inner.lock().await;
+            let Some(runtime) = inner.pool.as_ref() else {
+                return;
+            };
+            if runtime.generation != generation {
+                return;
+            }
+            let had_pump = runtime.pump.is_some();
+            drop_pool(&mut inner);
+            had_pump
+        };
+        if had_pump && self.shared.has_sink() {
+            self.shared
+                .emit(ConnectorEvent::Connection {
+                    state: ConnectionState::Offline {
+                        reason: reason.to_string(),
+                        attempt: Some(1),
+                        next_retry_millis: None,
+                    },
+                })
+                .await;
+            let mut inner = self.inner.lock().await;
+            if inner.pool.is_none()
+                && self.shared.has_sink()
+                && let Err(error) = self.ensure_pump(&mut inner).await
+            {
+                warn!(error = %error, "cannot restart telegram update pump after pool reset");
+            }
+        }
     }
 
     fn require_login(&self) -> Result<(), ConnectorError> {
@@ -279,14 +498,17 @@ impl TelegramConnector {
     }
 
     /// Moves the session to another datacenter, as Telegram asks during login.
-    async fn migrate(&self, inner: &Inner, dc_id: i32) -> Result<(), ConnectorError> {
+    async fn migrate(&self, dc_id: i32) -> Result<(), ConnectorError> {
         let old = self
             .shared
             .session
             .home_dc_id()
             .map_err(session::session_error)?;
-        if let Some(pool) = &inner.pool {
-            pool.handle.disconnect_from_dc(old);
+        {
+            let inner = self.inner.lock().await;
+            if let Some(pool) = &inner.pool {
+                pool.handle.disconnect_from_dc(old);
+            }
         }
         self.shared
             .session
@@ -297,12 +519,42 @@ impl TelegramConnector {
         Ok(())
     }
 
-    /// Caches the account the session belongs to and records its update state.
+    /// Caches the account the session belongs to and seeds its update state only when no saved
+    /// checkpoint exists yet.
     async fn establish(
         &self,
-        client: &Client,
+        handle: &ClientHandle,
         user: &tl::enums::User,
     ) -> Result<SelfProfile, ConnectorError> {
+        self.establish_with(user, || async {
+            match self
+                .invoke(handle, &tl::functions::updates::GetState {})
+                .await
+            {
+                Ok(tl::enums::updates::State::State(state)) => Some(UpdatesState {
+                    pts: state.pts,
+                    qts: state.qts,
+                    date: state.date,
+                    seq: state.seq,
+                    channels: Vec::new(),
+                }),
+                Err(_) => None,
+            }
+        })
+        .await
+    }
+
+    /// Shared body of [`Self::establish`], parameterized by the state fetcher so tests can verify
+    /// that saved checkpoints are preserved without contacting Telegram.
+    async fn establish_with<F, Fut>(
+        &self,
+        user: &tl::enums::User,
+        fetch_state: F,
+    ) -> Result<SelfProfile, ConnectorError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Option<UpdatesState>>,
+    {
         let entry = mapping::entry_from_user(user).ok_or_else(|| ConnectorError::Protocol {
             message: "telegram returned an empty user for this account".to_string(),
         })?;
@@ -319,18 +571,18 @@ impl TelegramConnector {
             .await
             .map_err(session::session_error)?;
 
-        // Mirrors grammers' own post-login bookkeeping: without a state the message box would have
-        // to guess where updates resume.
-        if let Ok(tl::enums::updates::State::State(state)) =
-            client.invoke(&tl::functions::updates::GetState {}).await
+        // Seed the update state only on a fresh login with no saved checkpoint. Overwriting an
+        // imported checkpoint on restore would jump `pts`/`qts`/`seq` to now and wipe `channels`,
+        // defeating `catch_up: true` and dropping missed messages across restarts.
+        let existing = self
+            .shared
+            .session
+            .updates_state()
+            .await
+            .map_err(session::session_error)?;
+        if !has_saved_updates_state(&existing)
+            && let Some(updates_state) = fetch_state().await
         {
-            let updates_state = UpdatesState {
-                pts: state.pts,
-                qts: state.qts,
-                date: state.date,
-                seq: state.seq,
-                channels: Vec::new(),
-            };
             self.shared
                 .session
                 .set_update_state(UpdateState::All(updates_state))
@@ -346,35 +598,22 @@ impl TelegramConnector {
             avatar: entry.avatar,
         };
         self.shared.set_self(profile.clone());
+        self.shared.mark_dirty();
         Ok(profile)
     }
 
     /// Finishes a login that already produced an authorization.
     async fn finish_login(
         &self,
-        inner: &mut Inner,
+        handle: &ClientHandle,
         authorization: &tl::types::auth::Authorization,
     ) -> LoginStep {
-        let client = match self.ensure_pool(inner).await {
-            Ok(client) => client,
-            Err(failure) => {
-                return LoginStep::Failed {
-                    reason: login_failure(&failure),
-                };
-            }
-        };
-        self.complete_login(inner, &client, &authorization.user)
-            .await
+        self.complete_login(handle, &authorization.user).await
     }
 
     /// Caches the account, emits the fresh session blob and returns the terminal step.
-    async fn complete_login(
-        &self,
-        inner: &mut Inner,
-        client: &Client,
-        user: &tl::enums::User,
-    ) -> LoginStep {
-        let profile = match self.establish(client, user).await {
+    async fn complete_login(&self, handle: &ClientHandle, user: &tl::enums::User) -> LoginStep {
+        let profile = match self.establish(handle, user).await {
             Ok(profile) => profile,
             Err(failure) => {
                 return LoginStep::Failed {
@@ -390,7 +629,10 @@ impl TelegramConnector {
                 };
             }
         };
-        inner.login = None;
+        {
+            let mut inner = self.inner.lock().await;
+            inner.login = None;
+        }
         self.shared.set_logged_in(true);
         if let Err(failure) = self.shared.emit_session().await {
             debug!(error = %failure, "cannot emit the telegram session after login");
@@ -405,25 +647,24 @@ impl TelegramConnector {
     }
 
     /// Answers a QR refresh: exports a token, follows a datacenter migration, or finishes the login.
-    async fn qr_step(&self, inner: &mut Inner) -> LoginStep {
-        let client = match self.ensure_pool(inner).await {
-            Ok(client) => client,
-            Err(failure) => {
-                return LoginStep::Failed {
-                    reason: login_failure(&failure),
-                };
-            }
-        };
+    async fn qr_step(&self, handle: &ClientHandle) -> LoginStep {
         let request = tl::functions::auth::ExportLoginToken {
             api_id: self.shared.config.api_id,
             api_hash: self.shared.config.api_hash.clone(),
             except_ids: Vec::new(),
         };
-        let mut exported = match client.invoke(&request).await {
+        let mut exported = match self
+            .run_rpc_with_timeout(
+                handle.generation,
+                RPC_TIMEOUT,
+                handle.client.invoke(&request),
+            )
+            .await
+        {
             Ok(token) => token,
             Err(failure) => {
                 return LoginStep::Failed {
-                    reason: error::map_login(failure, "qr"),
+                    reason: map_login_timeout(failure, "qr"),
                 };
             }
         };
@@ -432,14 +673,14 @@ impl TelegramConnector {
             match exported {
                 tl::enums::auth::LoginToken::Token(token) => {
                     let expires_at = mapping::now_ms() + i64::from(token.expires) * 1_000;
-                    inner.login = Some(LoginFlow::Qr);
+                    self.inner.lock().await.login = Some(LoginFlow::Qr);
                     return LoginStep::Qr {
                         payload: login::qr_payload(&token.token),
                         expires_at,
                     };
                 }
                 tl::enums::auth::LoginToken::MigrateTo(migrate) => {
-                    if let Err(failure) = self.migrate(inner, migrate.dc_id).await {
+                    if let Err(failure) = self.migrate(migrate.dc_id).await {
                         return LoginStep::Failed {
                             reason: login_failure(&failure),
                         };
@@ -447,11 +688,18 @@ impl TelegramConnector {
                     let request = tl::functions::auth::ImportLoginToken {
                         token: migrate.token.clone(),
                     };
-                    exported = match client.invoke_in_dc(migrate.dc_id, &request).await {
+                    exported = match self
+                        .run_rpc_with_timeout(
+                            handle.generation,
+                            RPC_TIMEOUT,
+                            handle.client.invoke_in_dc(migrate.dc_id, &request),
+                        )
+                        .await
+                    {
                         Ok(token) => token,
                         Err(failure) => {
                             return LoginStep::Failed {
-                                reason: error::map_login(failure, "qr"),
+                                reason: map_login_timeout(failure, "qr"),
                             };
                         }
                     };
@@ -459,7 +707,7 @@ impl TelegramConnector {
                 tl::enums::auth::LoginToken::Success(success) => {
                     return match success.authorization {
                         tl::enums::auth::Authorization::Authorization(authorization) => {
-                            self.finish_login(inner, &authorization).await
+                            self.finish_login(handle, &authorization).await
                         }
                         // A QR token cannot create an account.
                         _ => LoginStep::Failed {
@@ -476,15 +724,7 @@ impl TelegramConnector {
     }
 
     /// Requests the login code for a phone number.
-    async fn request_code(&self, inner: &mut Inner, phone: String) -> LoginStep {
-        let client = match self.ensure_pool(inner).await {
-            Ok(client) => client,
-            Err(failure) => {
-                return LoginStep::Failed {
-                    reason: login_failure(&failure),
-                };
-            }
-        };
+    async fn request_code(&self, handle: &ClientHandle, phone: String) -> LoginStep {
         // Telegram answers a number that belongs to another datacenter with a 303 migration; one
         // retry after moving is enough because it cannot migrate twice.
         for attempt in 0..2 {
@@ -505,10 +745,17 @@ impl TelegramConnector {
                 api_hash: self.shared.config.api_hash.clone(),
                 settings: settings.into(),
             };
-            match client.invoke(&request).await {
+            match self
+                .run_rpc_with_timeout(
+                    handle.generation,
+                    RPC_TIMEOUT,
+                    handle.client.invoke(&request),
+                )
+                .await
+            {
                 Ok(tl::enums::auth::SentCode::Code(code)) => {
                     let (via, length) = mapping::code_channel(&code.r#type);
-                    inner.login = Some(LoginFlow::Code {
+                    self.inner.lock().await.login = Some(LoginFlow::Code {
                         phone,
                         phone_code_hash: code.phone_code_hash,
                     });
@@ -521,9 +768,9 @@ impl TelegramConnector {
                         reason: LoginFailure::NotSupported,
                     };
                 }
-                Err(failure) => match migration_dc(&failure) {
+                Err(RpcTimeoutError::Inner(failure)) => match migration_dc(&failure) {
                     Some(dc_id) if attempt == 0 => {
-                        if let Err(failure) = self.migrate(inner, dc_id).await {
+                        if let Err(failure) = self.migrate(dc_id).await {
                             return LoginStep::Failed {
                                 reason: login_failure(&failure),
                             };
@@ -535,6 +782,13 @@ impl TelegramConnector {
                         };
                     }
                 },
+                Err(RpcTimeoutError::TimedOut) => {
+                    return LoginStep::Failed {
+                        reason: LoginFailure::Network {
+                            message: "telegram request timed out".to_string(),
+                        },
+                    };
+                }
             }
         }
 
@@ -546,28 +800,27 @@ impl TelegramConnector {
     /// Submits the login code, moving to the password step when the account uses 2FA.
     async fn submit_code(
         &self,
-        inner: &mut Inner,
+        handle: &ClientHandle,
         phone: String,
         phone_code_hash: String,
         code: String,
     ) -> LoginStep {
-        let client = match self.ensure_pool(inner).await {
-            Ok(client) => client,
-            Err(failure) => {
-                return LoginStep::Failed {
-                    reason: login_failure(&failure),
-                };
-            }
-        };
         let request = tl::functions::auth::SignIn {
             phone_number: phone,
             phone_code_hash,
             phone_code: Some(code),
             email_verification: None,
         };
-        match client.invoke(&request).await {
+        match self
+            .run_rpc_with_timeout(
+                handle.generation,
+                RPC_TIMEOUT,
+                handle.client.invoke(&request),
+            )
+            .await
+        {
             Ok(tl::enums::auth::Authorization::Authorization(authorization)) => {
-                self.finish_login(inner, &authorization).await
+                self.finish_login(handle, &authorization).await
             }
             Ok(_) => LoginStep::Failed {
                 reason: error::invalid_input(
@@ -575,10 +828,10 @@ impl TelegramConnector {
                     "this number has no Telegram account; create one in an official app first",
                 ),
             },
-            Err(failure) if failure.is("SESSION_PASSWORD_NEEDED") => {
-                match self.password_token(&client).await {
+            Err(RpcTimeoutError::Inner(failure)) if failure.is("SESSION_PASSWORD_NEEDED") => {
+                match self.password_token(handle).await {
                     Ok((token, hint)) => {
-                        inner.login = Some(LoginFlow::Password { token });
+                        self.inner.lock().await.login = Some(LoginFlow::Password { token });
                         LoginStep::Password { hint }
                     }
                     Err(failure) => LoginStep::Failed {
@@ -587,7 +840,7 @@ impl TelegramConnector {
                 }
             }
             Err(failure) => LoginStep::Failed {
-                reason: error::map_login(failure, "code"),
+                reason: map_login_timeout(failure, "code"),
             },
         }
     }
@@ -595,12 +848,11 @@ impl TelegramConnector {
     /// Reads the SRP parameters needed to check a two-step verification password.
     async fn password_token(
         &self,
-        client: &Client,
+        handle: &ClientHandle,
     ) -> Result<(PasswordToken, Option<String>), ConnectorError> {
-        let password: tl::types::account::Password = client
-            .invoke(&tl::functions::account::GetPassword {})
-            .await
-            .map_err(error::map_invocation)?
+        let password: tl::types::account::Password = self
+            .invoke(handle, &tl::functions::account::GetPassword {})
+            .await?
             .into();
         let token = PasswordToken::new(password);
         let hint = token.hint().map(str::to_string);
@@ -610,35 +862,43 @@ impl TelegramConnector {
     /// Checks the two-step verification password.
     async fn submit_password(
         &self,
-        inner: &mut Inner,
+        handle: &ClientHandle,
         token: PasswordToken,
         password: String,
     ) -> LoginStep {
-        let client = match self.ensure_pool(inner).await {
-            Ok(client) => client,
-            Err(failure) => {
-                return LoginStep::Failed {
-                    reason: login_failure(&failure),
-                };
-            }
-        };
-        match client.check_password(token, password).await {
-            Ok(user) => self.complete_login(inner, &client, &user.raw).await,
-            Err(grammers_client::SignInError::InvalidPassword(_)) => LoginStep::Failed {
-                reason: error::invalid_input(
-                    "password",
-                    "Telegram rejected the two-step verification password",
-                ),
+        match self
+            .run_rpc_with_timeout(
+                handle.generation,
+                RPC_TIMEOUT,
+                handle.client.check_password(token, password),
+            )
+            .await
+        {
+            Ok(user) => self.complete_login(handle, &user.raw).await,
+            Err(RpcTimeoutError::TimedOut) => LoginStep::Failed {
+                reason: LoginFailure::Network {
+                    message: "telegram request timed out".to_string(),
+                },
             },
-            Err(grammers_client::SignInError::PasswordRequired(token)) => {
+            Err(RpcTimeoutError::Inner(grammers_client::SignInError::InvalidPassword(_))) => {
+                LoginStep::Failed {
+                    reason: error::invalid_input(
+                        "password",
+                        "Telegram rejected the two-step verification password",
+                    ),
+                }
+            }
+            Err(RpcTimeoutError::Inner(grammers_client::SignInError::PasswordRequired(token))) => {
                 let hint = token.hint().map(str::to_string);
-                inner.login = Some(LoginFlow::Password { token });
+                self.inner.lock().await.login = Some(LoginFlow::Password { token });
                 LoginStep::Password { hint }
             }
-            Err(grammers_client::SignInError::Other(failure)) => LoginStep::Failed {
-                reason: error::map_login(failure, "password"),
-            },
-            Err(failure) => LoginStep::Failed {
+            Err(RpcTimeoutError::Inner(grammers_client::SignInError::Other(failure))) => {
+                LoginStep::Failed {
+                    reason: error::map_login(failure, "password"),
+                }
+            }
+            Err(RpcTimeoutError::Inner(failure)) => LoginStep::Failed {
                 reason: error::invalid_input("password", failure.to_string()),
             },
         }
@@ -647,7 +907,7 @@ impl TelegramConnector {
     /// One page of dialogs from one folder, with a resume position when more remain.
     async fn dialog_page(
         &self,
-        client: &Client,
+        handle: &ClientHandle,
         folder: i32,
         position: Option<&mapping::ChatCursor>,
         want: usize,
@@ -669,10 +929,7 @@ impl TelegramConnector {
             limit,
             hash: 0,
         };
-        let response = client
-            .invoke(&request)
-            .await
-            .map_err(error::map_invocation)?;
+        let response = self.invoke(handle, &request).await?;
         let (dialogs, messages, users, chats) = match response {
             tl::enums::messages::Dialogs::Dialogs(page) => {
                 (page.dialogs, page.messages, page.users, page.chats)
@@ -769,8 +1026,12 @@ impl TelegramConnector {
     }
 
     /// Writes `location` into `dest`, returning the number of bytes written.
+    ///
+    /// Enforces a per-chunk idle timeout ([`MEDIA_IDLE_TIMEOUT`]) rather than a whole-transfer cap
+    /// so large files stream as long as chunks keep arriving, while stalled sockets recover.
     async fn download_once(
-        client: &Client,
+        &self,
+        handle: &ClientHandle,
         location: &MediaLocation,
         dest: &Path,
     ) -> Result<u64, DownloadFailure> {
@@ -779,9 +1040,27 @@ impl TelegramConnector {
         let mut file = tokio::fs::File::create(dest)
             .await
             .map_err(DownloadFailure::Io)?;
-        let mut download = client.iter_download(location);
+        let mut download = handle.client.iter_download(location);
         let mut written = 0u64;
-        while let Some(chunk) = download.next().await.map_err(DownloadFailure::Rpc)? {
+        loop {
+            let chunk = match tokio::time::timeout(MEDIA_IDLE_TIMEOUT, download.next()).await {
+                Ok(Ok(Some(chunk))) => chunk,
+                Ok(Ok(None)) => break,
+                Ok(Err(error)) => return Err(DownloadFailure::Rpc(error)),
+                Err(_) => {
+                    warn!(
+                        generation = handle.generation,
+                        timeout_secs = MEDIA_IDLE_TIMEOUT.as_secs(),
+                        "telegram media download stalled; resetting pool"
+                    );
+                    self.reset_pool_if_generation(
+                        handle.generation,
+                        "telegram media download timed out",
+                    )
+                    .await;
+                    return Err(DownloadFailure::Timeout);
+                }
+            };
             file.write_all(&chunk).await.map_err(DownloadFailure::Io)?;
             written += chunk.len() as u64;
         }
@@ -792,14 +1071,16 @@ impl TelegramConnector {
     /// Re-reads the message a media pointer came from and returns its current location.
     async fn refreshed_location(
         &self,
-        client: &Client,
+        handle: &ClientHandle,
         pointer: &MediaPointer,
         peer: PeerRef,
     ) -> Result<Option<MediaLocation>, ConnectorError> {
-        let mut messages = client
-            .get_messages_by_id(peer, &[pointer.msg])
-            .await
-            .map_err(error::map_invocation)?;
+        let mut messages = self
+            .call_with_timeout(
+                handle,
+                handle.client.get_messages_by_id(peer, &[pointer.msg]),
+            )
+            .await?;
         let Some(message) = messages.pop().flatten() else {
             return Err(ConnectorError::InvalidInput {
                 message: "the message with this media is gone".to_string(),
@@ -812,29 +1093,291 @@ impl TelegramConnector {
         Ok(media.and_then(mapping::location_for))
     }
 
+    /// Reads a local attachment and uploads it under a per-chunk idle timeout, deciding its mime
+    /// type and how the message presents it.
+    async fn upload_attachment(
+        &self,
+        handle: &ClientHandle,
+        attachment: &LocalAttachment,
+        txn_id: &str,
+    ) -> Result<UploadedAttachment, ConnectorError> {
+        let mut prepared = prepare_upload(attachment).await;
+        let size = prepared.size().await?;
+        let total = u64::try_from(size).unwrap_or(u64::MAX);
+        let sent = Arc::new(AtomicU64::new(0));
+        let idle = Arc::new(Notify::new());
+        let mut reader = ProgressReader {
+            inner: prepared.open().await?,
+            idle: Arc::clone(&idle),
+            sent: Arc::clone(&sent),
+        };
+        let sink = lock(&self.shared.sink).clone();
+        let uploading = run_with_idle_timeout(
+            MEDIA_IDLE_TIMEOUT,
+            idle,
+            handle
+                .client
+                .upload_stream(&mut reader, size, prepared.name.clone()),
+        );
+        let upload_result = drive_with_progress(uploading, sent, total, txn_id, sink).await;
+        let uploaded = match upload_result {
+            Ok(Ok(uploaded)) => uploaded,
+            Ok(Err(error)) => return Err(map_upload_error(&attachment.path, error)),
+            Err(()) => {
+                warn!(
+                    generation = handle.generation,
+                    timeout_secs = MEDIA_IDLE_TIMEOUT.as_secs(),
+                    "telegram media upload stalled; resetting pool"
+                );
+                self.reset_pool_if_generation(handle.generation, "telegram media upload timed out")
+                    .await;
+                return Err(ConnectorError::Network {
+                    message: format!("uploading {} timed out", attachment.path),
+                });
+            }
+        };
+        Ok(UploadedAttachment {
+            uploaded,
+            name: prepared.name,
+            mime: prepared.mime,
+            audio: prepared.audio,
+        })
+    }
+
     /// Uploads an attachment and attaches it to the message being sent.
     async fn attach(
         &self,
-        client: &Client,
+        handle: &ClientHandle,
         mut input: InputMessage,
         attachment: &LocalAttachment,
+        txn_id: &str,
     ) -> Result<InputMessage, ConnectorError> {
-        let upload = upload_attachment(client, attachment).await?;
+        let upload = self.upload_attachment(handle, attachment, txn_id).await?;
         input = input.mime_type(&upload.mime);
         if mapping::is_photo_mime(&upload.mime) {
             return Ok(input.photo(upload.uploaded));
         }
         input = input.document(upload.uploaded);
-        if let Some(duration) = upload.audio_duration {
-            // Telegram only renders an audio track when the document carries its length.
-            input = input.attribute(Attribute::Audio {
+        input = match upload.audio {
+            // A voice note keeps its own attribute: `Attribute::Audio` would send a music track.
+            Some(mapping::AudioTag::Voice(duration)) => input.attribute(Attribute::Voice {
+                duration,
+                waveform: None,
+            }),
+            Some(mapping::AudioTag::Track(duration)) => input.attribute(Attribute::Audio {
                 duration,
                 title: None,
                 performer: None,
-            });
-        }
+            }),
+            None => input,
+        };
         Ok(input)
     }
+}
+
+/// What one attachment upload consists of, after any container fix.
+struct PreparedUpload {
+    /// The bytes to upload: the file itself, or remuxed voice bytes that never touch the user's file.
+    bytes: UploadBytes,
+    name: String,
+    mime: String,
+    /// How the message presents the uploaded audio, when it carries any.
+    audio: Option<mapping::AudioTag>,
+}
+
+enum UploadBytes {
+    File(PathBuf),
+    Memory(Vec<u8>),
+}
+
+impl PreparedUpload {
+    async fn size(&self) -> Result<usize, ConnectorError> {
+        let length = match &self.bytes {
+            UploadBytes::File(path) => tokio::fs::metadata(path)
+                .await
+                .map_err(|error| ConnectorError::InvalidInput {
+                    message: format!("cannot read {}: {error}", path.display()),
+                })?
+                .len(),
+            UploadBytes::Memory(bytes) => bytes.len() as u64,
+        };
+        usize::try_from(length).map_err(|_| ConnectorError::InvalidInput {
+            message: format!("{} is too large to upload", self.name),
+        })
+    }
+
+    /// Opens the bytes as a reader, moving the in-memory buffer rather than copying the clip.
+    async fn open(
+        &mut self,
+    ) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>, ConnectorError> {
+        let bytes = std::mem::replace(&mut self.bytes, UploadBytes::Memory(Vec::new()));
+        let reader: Box<dyn tokio::io::AsyncRead + Unpin + Send> = match bytes {
+            UploadBytes::File(path) => {
+                Box::new(tokio::fs::File::open(&path).await.map_err(|error| {
+                    ConnectorError::InvalidInput {
+                        message: format!("cannot read {}: {error}", path.display()),
+                    }
+                })?)
+            }
+            UploadBytes::Memory(bytes) => Box::new(std::io::Cursor::new(bytes)),
+        };
+        Ok(reader)
+    }
+}
+
+/// Decides the bytes, MIME type and audio attribute of one attachment before its upload.
+///
+/// A voice attachment has to be Ogg/Opus, MP3 or M4A on Telegram: the WebM/Opus the recorder
+/// produces on Chromium is remuxed in memory (the user's file is never rewritten), and anything
+/// else goes out as an ordinary file. A failed remux is logged and never fails the send.
+async fn prepare_upload(attachment: &LocalAttachment) -> PreparedUpload {
+    let path = PathBuf::from(&attachment.path);
+    let name = attachment
+        .file_name
+        .clone()
+        .or_else(|| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| attachment.path.clone());
+    let mime = attachment
+        .mime
+        .clone()
+        .unwrap_or_else(|| mapping::mime_from_name(&name));
+    let base = base_mime(&mime);
+    let recorded = attachment
+        .duration_ms
+        .filter(|ms| *ms > 0)
+        .map(|ms| Duration::from_millis(u64::from(ms)));
+
+    if !attachment.voice {
+        let audio = if base == "audio/ogg" {
+            ogg_duration(&path).await
+        } else {
+            None
+        };
+        return PreparedUpload {
+            bytes: UploadBytes::File(path),
+            name,
+            mime,
+            audio: audio.map(mapping::AudioTag::Track),
+        };
+    }
+
+    match base.as_str() {
+        "audio/webm" | "video/webm" => match remux_voice(&path).await {
+            Ok(ogg) => {
+                let duration = recorded
+                    .or_else(|| mapping::ogg_duration(&ogg))
+                    .unwrap_or_default();
+                PreparedUpload {
+                    bytes: UploadBytes::Memory(ogg),
+                    name: ogg_name(&name),
+                    mime: "audio/ogg".to_string(),
+                    audio: Some(mapping::AudioTag::Voice(whole_seconds(duration))),
+                }
+            }
+            Err(error) => {
+                warn!(
+                    path = %attachment.path,
+                    error = %error,
+                    "the voice note cannot be rewrapped as Ogg/Opus; sending it as an audio file"
+                );
+                plain_audio(path, name, mime, recorded)
+            }
+        },
+        "audio/ogg" | "audio/opus" | "audio/oga" => {
+            let duration = match recorded {
+                Some(duration) => Some(duration),
+                None => ogg_duration(&path).await,
+            };
+            PreparedUpload {
+                bytes: UploadBytes::File(path),
+                name,
+                mime: "audio/ogg".to_string(),
+                audio: Some(mapping::AudioTag::Voice(whole_seconds(
+                    duration.unwrap_or_default(),
+                ))),
+            }
+        }
+        "audio/mp4" | "audio/m4a" | "audio/x-m4a" | "audio/mpeg" | "audio/mp3" => PreparedUpload {
+            bytes: UploadBytes::File(path),
+            name,
+            mime: if base == "audio/x-m4a" {
+                "audio/mp4".to_string()
+            } else {
+                base
+            },
+            audio: Some(mapping::AudioTag::Voice(whole_seconds(
+                recorded.unwrap_or_default(),
+            ))),
+        },
+        _ => {
+            warn!(
+                path = %attachment.path,
+                mime = %mime,
+                "telegram has no voice note for this type; sending the clip as an audio file"
+            );
+            plain_audio(path, name, mime, recorded)
+        }
+    }
+}
+
+/// The bytes to send when a clip cannot be a voice note: the file itself, with the audio attribute
+/// an ordinary track carries when its length is known.
+fn plain_audio(
+    path: PathBuf,
+    name: String,
+    mime: String,
+    recorded: Option<Duration>,
+) -> PreparedUpload {
+    // An ordinary audio file: Telegram shows a music player, never a voice bubble.
+    let audio = base_mime(&mime)
+        .starts_with("audio/")
+        .then_some(recorded)
+        .flatten()
+        .map(mapping::AudioTag::Track);
+    PreparedUpload {
+        bytes: UploadBytes::File(path),
+        name,
+        mime,
+        audio,
+    }
+}
+
+/// Rewraps a WebM/Opus clip as Ogg/Opus in memory, off the async runtime.
+async fn remux_voice(path: &Path) -> Result<Vec<u8>, String> {
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|error| format!("cannot read the clip: {error}"))?;
+    tokio::task::spawn_blocking(move || crate::voice::webm_opus_to_ogg(&bytes))
+        .await
+        .map_err(|error| format!("the remux task failed: {error}"))?
+        .map_err(|error| error.to_string())
+}
+
+/// The MIME type without its parameters, lowercase: `audio/webm;codecs=opus` → `audio/webm`.
+fn base_mime(mime: &str) -> String {
+    mime.split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// A remuxed voice note is Ogg now, so its name must say so: `clip.webm` → `clip.ogg`.
+fn ogg_name(name: &str) -> String {
+    match Path::new(name).file_stem().and_then(|stem| stem.to_str()) {
+        Some(stem) => format!("{stem}.ogg"),
+        None => name.to_string(),
+    }
+}
+
+/// Telegram's audio attribute counts whole seconds; a 900 ms clip must not read `0:00`.
+fn whole_seconds(duration: Duration) -> Duration {
+    let millis = duration.as_millis();
+    let seconds = millis.saturating_add(500) / 1_000;
+    Duration::from_secs(u64::try_from(seconds.max(1)).unwrap_or(u64::MAX))
 }
 
 #[async_trait]
@@ -871,31 +1414,31 @@ impl Connector for TelegramConnector {
     async fn begin_login(&self) -> LoginStep {
         let mut inner = self.inner.lock().await;
         inner.login = None;
-        if let Err(failure) = self.ensure_pool(&mut inner).await {
-            return LoginStep::Failed {
-                reason: login_failure(&failure),
-            };
-        }
+        self.ensure_pool(&mut inner);
         inner.login = Some(LoginFlow::Phone);
         LoginStep::PhoneNumber
     }
 
     async fn submit_login(&self, input: LoginInput) -> LoginStep {
-        let mut inner = self.inner.lock().await;
-        let Some(flow) = inner.login.take() else {
-            return LoginStep::Failed {
-                reason: error::invalid_input(
-                    "login",
-                    "no login attempt is in progress; call begin_login first",
-                ),
+        let (flow, handle) = {
+            let mut inner = self.inner.lock().await;
+            let Some(flow) = inner.login.take() else {
+                return LoginStep::Failed {
+                    reason: error::invalid_input(
+                        "login",
+                        "no login attempt is in progress; call begin_login first",
+                    ),
+                };
             };
+            let handle = self.ensure_pool(&mut inner);
+            (flow, handle)
         };
         match (flow, input) {
             (LoginFlow::Phone | LoginFlow::Qr, LoginInput::QrRefresh) => {
-                self.qr_step(&mut inner).await
+                self.qr_step(&handle).await
             }
             (LoginFlow::Phone, LoginInput::PhoneNumber { phone }) => {
-                self.request_code(&mut inner, phone).await
+                self.request_code(&handle, phone).await
             }
             (
                 LoginFlow::Code {
@@ -904,11 +1447,11 @@ impl Connector for TelegramConnector {
                 },
                 LoginInput::Code { code },
             ) => {
-                self.submit_code(&mut inner, phone, phone_code_hash, code)
+                self.submit_code(&handle, phone, phone_code_hash, code)
                     .await
             }
             (LoginFlow::Password { token, .. }, LoginInput::Password { password }) => {
-                self.submit_password(&mut inner, token, password).await
+                self.submit_password(&handle, token, password).await
             }
             (_, input) => LoginStep::Failed {
                 reason: error::invalid_input(
@@ -921,31 +1464,33 @@ impl Connector for TelegramConnector {
 
     async fn restore(&self, session_blob: SessionBlob) -> Result<RemoteUser, ConnectorError> {
         let envelope = session::decode(session_blob.as_bytes())?;
-        let mut inner = self.inner.lock().await;
-        drop_pool(&mut inner);
-        inner.login = None;
-        session::import(&self.shared.session, &envelope).await?;
-        self.shared.load(&envelope);
-
-        let client = self.ensure_pool(&mut inner).await?;
-        if !client
-            .is_authorized()
-            .await
-            .map_err(error::map_invocation)?
+        let handle = {
+            let mut inner = self.inner.lock().await;
+            drop_pool(&mut inner);
+            inner.login = None;
+            session::import(&self.shared.session, &envelope).await?;
+            self.shared.load(&envelope);
+            self.ensure_pool(&mut inner)
+        };
+        if !self
+            .call_with_timeout(&handle, handle.client.is_authorized())
+            .await?
         {
             return Err(ConnectorError::Unauthorized);
         }
-        let users = client
-            .invoke(&tl::functions::users::GetUsers {
-                id: vec![tl::enums::InputUser::UserSelf],
-            })
-            .await
-            .map_err(error::map_invocation)?;
+        let users = self
+            .invoke(
+                &handle,
+                &tl::functions::users::GetUsers {
+                    id: vec![tl::enums::InputUser::UserSelf],
+                },
+            )
+            .await?;
         let myself = users
             .into_iter()
             .next()
             .ok_or(ConnectorError::Unauthorized)?;
-        let profile = self.establish(&client, &myself).await?;
+        let profile = self.establish(&handle, &myself).await?;
         self.shared.set_logged_in(true);
         if let Err(failure) = self.shared.emit_session().await {
             debug!(error = %failure, "cannot emit the telegram session after restore");
@@ -959,24 +1504,58 @@ impl Connector for TelegramConnector {
 
     async fn start(&self, events: Sender<ConnectorEvent>) -> Result<(), ConnectorError> {
         self.require_login()?;
-        let mut inner = self.inner.lock().await;
-        self.ensure_pool(&mut inner).await?;
-        self.ensure_pump(&mut inner).await?;
         *lock(&self.shared.sink) = Some(events);
         self.shared
             .emit(ConnectorEvent::Connection {
                 state: ConnectionState::Connecting,
             })
             .await;
-        self.shared
-            .emit(ConnectorEvent::Connection {
-                state: ConnectionState::Online,
-            })
-            .await;
+        // Persist whatever state accumulated before a sink was attached (post-login, post-restore,
+        // or peer/DC updates).
+        if let Err(error) = self.shared.emit_session().await {
+            debug!(error = %error, "cannot emit the telegram session on start");
+        }
+        let verify_existing = {
+            let mut inner = self.inner.lock().await;
+            self.ensure_pool(&mut inner);
+            let started_new = self.ensure_pump(&mut inner).await?;
+            if !started_new {
+                inner.pool.as_ref().and_then(|pool| pool.commands.clone())
+            } else {
+                None
+            }
+        };
+        // When reusing an already-running pump for a fresh sink, ask it to re-verify liveness so
+        // `Online` is only reported once the connection and pump are proven live.
+        if let Some(commands) = verify_existing {
+            let _ = commands.try_send(PumpCommand::VerifyLiveness);
+        }
         Ok(())
     }
 
     async fn stop(&self) -> Result<(), ConnectorError> {
+        let commands = {
+            let inner = self.inner.lock().await;
+            inner.pool.as_ref().and_then(|pool| pool.commands.clone())
+        };
+        let mut flushed = false;
+        if let Some(commands) = commands {
+            let (done_tx, done_rx) = oneshot::channel();
+            if commands.send(PumpCommand::Flush(done_tx)).await.is_ok()
+                && tokio::time::timeout(STOP_FLUSH_TIMEOUT, done_rx)
+                    .await
+                    .is_ok()
+            {
+                flushed = true;
+            }
+        }
+        if !flushed && let Err(error) = self.shared.emit_session().await {
+            debug!(error = %error, "cannot emit the telegram session on stop");
+        }
+        {
+            let mut inner = self.inner.lock().await;
+            drop_pool(&mut inner);
+        }
         *lock(&self.shared.sink) = None;
         Ok(())
     }
@@ -994,9 +1573,8 @@ impl Connector for TelegramConnector {
         let mut position = cursor
             .map(|value| mapping::decode_cursor(&value))
             .transpose()?;
-        let mut inner = self.inner.lock().await;
         self.require_login()?;
-        let client = self.ensure_pool(&mut inner).await?;
+        let handle = self.client().await?;
 
         // Telegram keeps the archive in its own folder, so the list is the main folder followed by
         // the archive; each part is newest-first and the cursor says which part to resume in.
@@ -1005,7 +1583,7 @@ impl Connector for TelegramConnector {
         let mut items: Vec<RemoteChat> = Vec::with_capacity(limit.min(MAX_DIALOG_PAGE));
         let next_cursor = loop {
             let page = self
-                .dialog_page(&client, folder, position.as_ref(), remaining)
+                .dialog_page(&handle, folder, position.as_ref(), remaining)
                 .await?;
             remaining = remaining.saturating_sub(page.chats.len());
             items.extend(page.chats);
@@ -1024,13 +1602,17 @@ impl Connector for TelegramConnector {
             folder = 1;
             position = None;
         };
+        if self.shared.is_dirty_or_dc_changed()
+            && let Err(error) = self.shared.emit_session().await
+        {
+            debug!(error = %error, "cannot emit the telegram session after listing chats");
+        }
         Ok(Page { items, next_cursor })
     }
 
     async fn list_topics(&self, remote_chat_id: &str) -> Result<Vec<RemoteChat>, ConnectorError> {
-        let mut inner = self.inner.lock().await;
         self.require_login()?;
-        let client = self.ensure_pool(&mut inner).await?;
+        let handle = self.client().await?;
         let forum = match mapping::split_topic(remote_chat_id) {
             Some((forum, None)) => forum,
             _ => {
@@ -1047,17 +1629,19 @@ impl Connector for TelegramConnector {
         let mut offset_topic = 0;
         // Telegram pages topics by the position of the last one; a short page is the last page.
         for _ in 0..MAX_TOPIC_PAGES {
-            let response = client
-                .invoke(&tl::functions::messages::GetForumTopics {
-                    peer: peer.into(),
-                    q: None,
-                    offset_date,
-                    offset_id,
-                    offset_topic,
-                    limit: MAX_TOPIC_PAGE,
-                })
-                .await
-                .map_err(error::map_invocation)?;
+            let response = self
+                .invoke(
+                    &handle,
+                    &tl::functions::messages::GetForumTopics {
+                        peer: peer.into(),
+                        q: None,
+                        offset_date,
+                        offset_id,
+                        offset_topic,
+                        limit: MAX_TOPIC_PAGE,
+                    },
+                )
+                .await?;
             let tl::enums::messages::ForumTopics::Topics(page) = response;
             let returned = page.topics.len();
 
@@ -1100,17 +1684,16 @@ impl Connector for TelegramConnector {
         &self,
         remote_chat_id: &str,
     ) -> Result<Vec<RemoteMember>, ConnectorError> {
-        let mut inner = self.inner.lock().await;
         self.require_login()?;
-        let client = self.ensure_pool(&mut inner).await?;
+        let handle = self.client().await?;
         let peer = self.resolve_peer(remote_chat_id).await?;
 
         // A basic group answers with everyone at once; a supergroup or channel pages through its
         // recent members, and a direct chat yields nothing.
-        let mut iterator = client.iter_participants(peer);
+        let mut iterator = handle.client.iter_participants(peer);
         let mut members = Vec::new();
         while members.len() < MAX_MEMBERS {
-            let Some(participant) = iterator.next().await.map_err(error::map_invocation)? else {
+            let Some(participant) = self.call_with_timeout(&handle, iterator.next()).await? else {
                 break;
             };
             let role = match participant.role {
@@ -1147,9 +1730,8 @@ impl Connector for TelegramConnector {
         let before = before
             .map(|value| mapping::parse_msg_id(&value))
             .transpose()?;
-        let mut inner = self.inner.lock().await;
         self.require_login()?;
-        let client = self.ensure_pool(&mut inner).await?;
+        let handle = self.client().await?;
         let (peer_id, topic) =
             mapping::split_topic(remote_chat_id).ok_or_else(|| ConnectorError::InvalidInput {
                 message: format!("invalid chat id: {remote_chat_id}"),
@@ -1159,20 +1741,22 @@ impl Connector for TelegramConnector {
         // A topic's messages are the replies under its root, which Telegram only lists through
         // `messages.getReplies`; the forum's own plain id has no messages of its own.
         if let Some(topic_id) = topic {
-            let response = client
-                .invoke(&tl::functions::messages::GetReplies {
-                    peer: peer.into(),
-                    msg_id: topic_id,
-                    offset_id: before.unwrap_or(0),
-                    offset_date: 0,
-                    add_offset: 0,
-                    limit: i32::try_from(limit).unwrap_or(i32::MAX),
-                    max_id: 0,
-                    min_id: 0,
-                    hash: 0,
-                })
-                .await
-                .map_err(error::map_invocation)?;
+            let response = self
+                .invoke(
+                    &handle,
+                    &tl::functions::messages::GetReplies {
+                        peer: peer.into(),
+                        msg_id: topic_id,
+                        offset_id: before.unwrap_or(0),
+                        offset_date: 0,
+                        add_offset: 0,
+                        limit: i32::try_from(limit).unwrap_or(i32::MAX),
+                        max_id: 0,
+                        min_id: 0,
+                        hash: 0,
+                    },
+                )
+                .await?;
             let raw_messages = match response {
                 tl::enums::messages::Messages::Messages(page) => page.messages,
                 tl::enums::messages::Messages::Slice(page) => page.messages,
@@ -1195,13 +1779,13 @@ impl Connector for TelegramConnector {
             return Ok(Page { items, next_cursor });
         }
 
-        let mut iterator = client.iter_messages(peer).limit(limit);
+        let mut iterator = handle.client.iter_messages(peer).limit(limit);
         if let Some(id) = before {
             iterator = iterator.offset_id(id);
         }
         let mut items = Vec::with_capacity(limit.min(MAX_DIALOG_PAGE));
         while items.len() < limit {
-            let Some(message) = iterator.next().await.map_err(error::map_invocation)? else {
+            let Some(message) = self.call_with_timeout(&handle, iterator.next()).await? else {
                 break;
             };
             let txn_id = self.shared.txn_of(mapping::message_id(&message.raw));
@@ -1232,9 +1816,8 @@ impl Connector for TelegramConnector {
             reply_to,
             attachment,
         } = message;
-        let mut inner = self.inner.lock().await;
         self.require_login()?;
-        let client = self.ensure_pool(&mut inner).await?;
+        let handle = self.client().await?;
         let (peer_id, topic) =
             mapping::split_topic(&remote_chat_id).ok_or_else(|| ConnectorError::InvalidInput {
                 message: format!("invalid chat id: {remote_chat_id}"),
@@ -1270,8 +1853,9 @@ impl Connector for TelegramConnector {
                 .into();
                 let updates = match attachment {
                     None => {
-                        client
-                            .invoke(&tl::functions::messages::SendMessage {
+                        self.invoke(
+                            &handle,
+                            &tl::functions::messages::SendMessage {
                                 no_webpage: false,
                                 silent: false,
                                 background: false,
@@ -1294,19 +1878,23 @@ impl Connector for TelegramConnector {
                                 allow_paid_stars: None,
                                 suggested_post: None,
                                 rich_message: None,
-                            })
-                            .await
+                            },
+                        )
+                        .await?
                     }
                     Some(attachment) => {
-                        let upload = upload_attachment(&client, &attachment).await?;
+                        let upload = self
+                            .upload_attachment(&handle, &attachment, &txn_id)
+                            .await?;
                         let media = mapping::input_media(
                             upload.uploaded.raw,
                             &upload.name,
                             &upload.mime,
-                            upload.audio_duration,
+                            upload.audio,
                         );
-                        client
-                            .invoke(&tl::functions::messages::SendMedia {
+                        self.invoke(
+                            &handle,
+                            &tl::functions::messages::SendMedia {
                                 silent: false,
                                 background: false,
                                 clear_draft: false,
@@ -1328,11 +1916,11 @@ impl Connector for TelegramConnector {
                                 effect: None,
                                 allow_paid_stars: None,
                                 suggested_post: None,
-                            })
-                            .await
+                            },
+                        )
+                        .await?
                     }
-                }
-                .map_err(error::map_invocation)?;
+                };
                 sent_from_updates(&updates)?
             }
             None => {
@@ -1347,12 +1935,11 @@ impl Connector for TelegramConnector {
                     }
                 }
                 if let Some(attachment) = &attachment {
-                    input = self.attach(&client, input, attachment).await?;
+                    input = self.attach(&handle, input, attachment, &txn_id).await?;
                 }
-                let sent = client
-                    .send_message(peer, input)
-                    .await
-                    .map_err(error::map_invocation)?;
+                let sent = self
+                    .call_with_timeout(&handle, handle.client.send_message(peer, input))
+                    .await?;
                 let sent_at = mapping::raw_date(&sent.raw)
                     .map(mapping::seconds_to_ms)
                     .ok_or_else(|| ConnectorError::Protocol {
@@ -1382,9 +1969,8 @@ impl Connector for TelegramConnector {
         body: String,
         formatted: Option<String>,
     ) -> Result<(), ConnectorError> {
-        let mut inner = self.inner.lock().await;
         self.require_login()?;
-        let client = self.ensure_pool(&mut inner).await?;
+        let handle = self.client().await?;
         let (peer, _) = self.resolve_forum_peer(remote_chat_id).await?;
         let id = mapping::parse_msg_id(remote_msg_id)?;
 
@@ -1395,10 +1981,8 @@ impl Connector for TelegramConnector {
                 input = input.fmt_entities(entities);
             }
         }
-        client
-            .edit_message(peer, id, input)
+        self.call_with_timeout(&handle, handle.client.edit_message(peer, id, input))
             .await
-            .map_err(error::map_invocation)
     }
 
     async fn delete(
@@ -1407,9 +1991,8 @@ impl Connector for TelegramConnector {
         remote_msg_id: &str,
         for_everyone: bool,
     ) -> Result<(), ConnectorError> {
-        let mut inner = self.inner.lock().await;
         self.require_login()?;
-        let client = self.ensure_pool(&mut inner).await?;
+        let handle = self.client().await?;
         let (peer, _) = self.resolve_forum_peer(remote_chat_id).await?;
         let id = mapping::parse_msg_id(remote_msg_id)?;
 
@@ -1421,19 +2004,18 @@ impl Connector for TelegramConnector {
                     feature: "delete_for_self".to_string(),
                 });
             }
-            client
-                .invoke(&tl::functions::messages::DeleteMessages {
+            self.invoke(
+                &handle,
+                &tl::functions::messages::DeleteMessages {
                     revoke: false,
                     id: vec![id],
-                })
-                .await
-                .map_err(error::map_invocation)?;
+                },
+            )
+            .await?;
             return Ok(());
         }
-        client
-            .delete_messages(peer, &[id])
-            .await
-            .map_err(error::map_invocation)?;
+        self.call_with_timeout(&handle, handle.client.delete_messages(peer, &[id]))
+            .await?;
         Ok(())
     }
 
@@ -1443,18 +2025,15 @@ impl Connector for TelegramConnector {
         remote_msg_id: &str,
         emoji: &str,
     ) -> Result<(), ConnectorError> {
-        let mut inner = self.inner.lock().await;
         self.require_login()?;
-        let client = self.ensure_pool(&mut inner).await?;
+        let handle = self.client().await?;
         let (peer, _) = self.resolve_forum_peer(remote_chat_id).await?;
         let id = mapping::parse_msg_id(remote_msg_id)?;
 
         // Sending a reaction replaces this account's previous one, which is exactly the single
         // reaction per message the capability promises.
-        client
-            .send_reactions(peer, id, emoji)
+        self.call_with_timeout(&handle, handle.client.send_reactions(peer, id, emoji))
             .await
-            .map_err(error::map_invocation)
     }
 
     async fn unreact(
@@ -1463,17 +2042,19 @@ impl Connector for TelegramConnector {
         remote_msg_id: &str,
         _emoji: &str,
     ) -> Result<(), ConnectorError> {
-        let mut inner = self.inner.lock().await;
         self.require_login()?;
-        let client = self.ensure_pool(&mut inner).await?;
+        let handle = self.client().await?;
         let (peer, _) = self.resolve_forum_peer(remote_chat_id).await?;
         let id = mapping::parse_msg_id(remote_msg_id)?;
 
         // The remaining set after removing one of one is empty.
-        client
-            .send_reactions(peer, id, InputReactions::remove())
-            .await
-            .map_err(error::map_invocation)
+        self.call_with_timeout(
+            &handle,
+            handle
+                .client
+                .send_reactions(peer, id, InputReactions::remove()),
+        )
+        .await
     }
 
     async fn mark_read(
@@ -1481,48 +2062,49 @@ impl Connector for TelegramConnector {
         remote_chat_id: &str,
         up_to_remote_msg_id: &str,
     ) -> Result<(), ConnectorError> {
-        let mut inner = self.inner.lock().await;
         self.require_login()?;
-        let client = self.ensure_pool(&mut inner).await?;
+        let handle = self.client().await?;
         let (peer, topic) = self.resolve_forum_peer(remote_chat_id).await?;
         let id = mapping::parse_msg_id(up_to_remote_msg_id)?;
 
         if let Some(topic_id) = topic {
             // A topic's read position is its own, which Telegram sets through `readDiscussion`.
-            client
-                .invoke(&tl::functions::messages::ReadDiscussion {
+            self.invoke(
+                &handle,
+                &tl::functions::messages::ReadDiscussion {
                     peer: peer.into(),
                     msg_id: topic_id,
                     read_max_id: id,
-                })
-                .await
-                .map_err(error::map_invocation)?;
+                },
+            )
+            .await?;
             return Ok(());
         }
         if peer.id.kind() == PeerKind::Channel {
-            client
-                .invoke(&tl::functions::channels::ReadHistory {
+            self.invoke(
+                &handle,
+                &tl::functions::channels::ReadHistory {
                     channel: peer.into(),
                     max_id: id,
-                })
-                .await
-                .map_err(error::map_invocation)?;
+                },
+            )
+            .await?;
         } else {
-            client
-                .invoke(&tl::functions::messages::ReadHistory {
+            self.invoke(
+                &handle,
+                &tl::functions::messages::ReadHistory {
                     peer: peer.into(),
                     max_id: id,
-                })
-                .await
-                .map_err(error::map_invocation)?;
+                },
+            )
+            .await?;
         }
         Ok(())
     }
 
     async fn set_typing(&self, remote_chat_id: &str, typing: bool) -> Result<(), ConnectorError> {
-        let mut inner = self.inner.lock().await;
         self.require_login()?;
-        let client = self.ensure_pool(&mut inner).await?;
+        let handle = self.client().await?;
         let (peer, topic) = self.resolve_forum_peer(remote_chat_id).await?;
 
         let action: tl::enums::SendMessageAction = if typing {
@@ -1530,14 +2112,15 @@ impl Connector for TelegramConnector {
         } else {
             tl::types::SendMessageCancelAction {}.into()
         };
-        client
-            .invoke(&tl::functions::messages::SetTyping {
+        self.invoke(
+            &handle,
+            &tl::functions::messages::SetTyping {
                 peer: peer.into(),
                 top_msg_id: topic,
                 action,
-            })
-            .await
-            .map_err(error::map_invocation)?;
+            },
+        )
+        .await?;
         Ok(())
     }
 
@@ -1546,26 +2129,29 @@ impl Connector for TelegramConnector {
         remote_chat_id: &str,
         pinned: bool,
     ) -> Result<(), ConnectorError> {
-        let mut inner = self.inner.lock().await;
         self.require_login()?;
-        let client = self.ensure_pool(&mut inner).await?;
+        let handle = self.client().await?;
         let peer = self.resolve_peer(remote_chat_id).await?;
 
         // Telegram puts a newly pinned dialog at the top of the main folder's pinned list.
-        client
-            .invoke(&tl::functions::messages::ToggleDialogPin {
-                pinned,
-                peer: dialog_peer(peer),
-            })
-            .await
-            .map_err(map_pin_error)?;
+        self.run_rpc_with_timeout(
+            handle.generation,
+            RPC_TIMEOUT,
+            handle
+                .client
+                .invoke(&tl::functions::messages::ToggleDialogPin {
+                    pinned,
+                    peer: dialog_peer(peer),
+                }),
+        )
+        .await
+        .map_err(map_pin_timeout)?;
         Ok(())
     }
 
     async fn reorder_pinned_chats(&self, remote_chat_ids: &[String]) -> Result<(), ConnectorError> {
-        let mut inner = self.inner.lock().await;
         self.require_login()?;
-        let client = self.ensure_pool(&mut inner).await?;
+        let handle = self.client().await?;
         let mut order = Vec::with_capacity(remote_chat_ids.len());
         for remote_chat_id in remote_chat_ids {
             // An id that cannot be resolved is the caller's mistake, reported before any request.
@@ -1574,14 +2160,19 @@ impl Connector for TelegramConnector {
 
         // `force` makes the list authoritative: dialogs not named here are unpinned, which is the
         // contract's definition of a reorder. The archive keeps its own list and is left alone.
-        client
-            .invoke(&tl::functions::messages::ReorderPinnedDialogs {
-                force: true,
-                folder_id: 0,
-                order,
-            })
-            .await
-            .map_err(map_pin_error)?;
+        self.run_rpc_with_timeout(
+            handle.generation,
+            RPC_TIMEOUT,
+            handle
+                .client
+                .invoke(&tl::functions::messages::ReorderPinnedDialogs {
+                    force: true,
+                    folder_id: 0,
+                    order,
+                }),
+        )
+        .await
+        .map_err(map_pin_timeout)?;
         Ok(())
     }
 
@@ -1591,31 +2182,30 @@ impl Connector for TelegramConnector {
         remote_msg_id: &str,
         pinned: bool,
     ) -> Result<(), ConnectorError> {
-        let mut inner = self.inner.lock().await;
         self.require_login()?;
-        let client = self.ensure_pool(&mut inner).await?;
+        let handle = self.client().await?;
         let peer = self.resolve_peer(remote_chat_id).await?;
         let id = mapping::parse_msg_id(remote_msg_id)?;
 
         // The returned updates are also delivered on the update stream, where the pump maps them
         // to `MessagePinned`; nothing in them is needed here.
-        client
-            .invoke(&tl::functions::messages::UpdatePinnedMessage {
+        self.invoke(
+            &handle,
+            &tl::functions::messages::UpdatePinnedMessage {
                 silent: false,
                 unpin: !pinned,
                 pm_oneside: false,
                 peer: peer.into(),
                 id,
-            })
-            .await
-            .map_err(error::map_invocation)?;
+            },
+        )
+        .await?;
         Ok(())
     }
 
     async fn fetch_media(&self, media: &MediaRef, dest_path: &Path) -> Result<u64, ConnectorError> {
-        let mut inner = self.inner.lock().await;
         self.require_login()?;
-        let client = self.ensure_pool(&mut inner).await?;
+        let handle = self.client().await?;
         let pointer = mapping::decode_pointer(&media.remote_ref)?;
         // A media pointer names the chat its message lives in, which is a topic id when the message
         // is inside a forum topic. Telegram resolves files and message ids on the forum itself, so
@@ -1630,18 +2220,23 @@ impl Connector for TelegramConnector {
                 .ok_or_else(|| ConnectorError::InvalidInput {
                     message: "the media message no longer carries a file".to_string(),
                 })?;
-            match Self::download_once(&client, &current, dest_path).await {
+            match self.download_once(&handle, &current, dest_path).await {
                 Ok(written) => return Ok(written),
                 Err(DownloadFailure::Io(error)) => {
                     return Err(ConnectorError::InvalidInput {
                         message: format!("cannot write {}: {error}", dest_path.display()),
                     });
                 }
+                Err(DownloadFailure::Timeout) => {
+                    return Err(ConnectorError::Network {
+                        message: format!("downloading {} timed out", dest_path.display()),
+                    });
+                }
                 Err(DownloadFailure::Rpc(failure))
                     if failure.is("FILE_REFERENCE_EXPIRED") && attempt + 1 < MAX_MEDIA_ATTEMPTS =>
                 {
                     // Telegram rotated the file reference; re-read the message it came from.
-                    location = self.refreshed_location(&client, &pointer, peer).await?;
+                    location = self.refreshed_location(&handle, &pointer, peer).await?;
                 }
                 Err(DownloadFailure::Rpc(failure)) => return Err(error::map_invocation(failure)),
             }
@@ -1653,15 +2248,25 @@ impl Connector for TelegramConnector {
     }
 
     async fn logout(&self) -> Result<(), ConnectorError> {
-        let mut inner = self.inner.lock().await;
-        if self.shared.logged_in()
-            && let Some(client) = &inner.client
-        {
-            // Best effort: a failed revocation must not keep local credentials alive.
-            if let Err(failure) = client.sign_out().await {
-                warn!(error = %failure, "telegram logout request failed; wiping locally anyway");
+        let client = if self.shared.logged_in() {
+            self.inner.lock().await.client.clone()
+        } else {
+            None
+        };
+        if let Some(client) = client {
+            // Best effort with a bounded wait: a stalled revocation must not hang logout or keep
+            // local credentials alive.
+            match tokio::time::timeout(LOGOUT_TIMEOUT, client.sign_out()).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(failure)) => {
+                    warn!(error = %failure, "telegram logout request failed; wiping locally anyway");
+                }
+                Err(_) => {
+                    warn!("telegram logout request timed out; wiping locally anyway");
+                }
             }
         }
+        let mut inner = self.inner.lock().await;
         drop_pool(&mut inner);
         inner.login = None;
         session::wipe(&self.shared.session).await?;
@@ -1671,6 +2276,16 @@ impl Connector for TelegramConnector {
 }
 
 impl Shared {
+    /// Whether a host event sink is currently attached.
+    pub(crate) fn has_sink(&self) -> bool {
+        lock(&self.sink).is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_sink(&self, sink: Option<Sender<ConnectorEvent>>) {
+        *lock(&self.sink) = sink;
+    }
+
     /// Sends one event to the host, if it is listening.
     pub(crate) async fn emit(&self, event: ConnectorEvent) {
         let sink = lock(&self.sink).clone();
@@ -1689,10 +2304,51 @@ impl Shared {
         if lock(&self.sink).is_none() {
             return Ok(());
         }
-        let blob = self.blob().await?;
+        // Clear dirty before snapshotting so concurrent mutations during serialization re-dirty
+        // the session instead of being lost.
+        let was_dirty = self.dirty.swap(false, Ordering::SeqCst);
+        let dc_keys = self.current_dc_keys();
+        let blob = match self.blob().await {
+            Ok(blob) => blob,
+            Err(error) => {
+                if was_dirty {
+                    self.dirty.store(true, Ordering::SeqCst);
+                }
+                return Err(error);
+            }
+        };
+        *lock(&self.last_dc_keys) = dc_keys;
+        self.mark_checkpoint();
         self.emit(ConnectorEvent::SessionUpdated { session: blob })
             .await;
         Ok(())
+    }
+
+    /// Marks the session state as needing persistence on the next checkpoint tick or flush.
+    pub(crate) fn mark_dirty(&self) {
+        self.dirty.store(true, Ordering::SeqCst);
+    }
+
+    /// Returns `true` if any local session state or any DC auth key in `MemorySession` has changed
+    /// since the last emitted `SessionUpdated`.
+    pub(crate) fn is_dirty_or_dc_changed(&self) -> bool {
+        self.dirty.load(Ordering::SeqCst) || self.current_dc_keys() != *lock(&self.last_dc_keys)
+    }
+
+    fn current_dc_keys(&self) -> Vec<(i32, Option<[u8; 256]>)> {
+        let dc_ids = lock(&self.dc_ids).clone();
+        dc_ids
+            .into_iter()
+            .map(|id| {
+                let key = self
+                    .session
+                    .dc_option(id)
+                    .ok()
+                    .flatten()
+                    .and_then(|option| option.auth_key);
+                (id, key)
+            })
+            .collect()
     }
 
     /// The current session blob, as the host must persist it.
@@ -1727,10 +2383,14 @@ impl Shared {
     }
 
     fn set_self(&self, profile: SelfProfile) {
-        *self
+        let mut slot = self
             .myself
             .write()
-            .unwrap_or_else(|error| error.into_inner()) = Some(profile);
+            .unwrap_or_else(|error| error.into_inner());
+        if slot.as_ref() != Some(&profile) {
+            *slot = Some(profile);
+            self.mark_dirty();
+        }
     }
 
     /// Connector id → resolvable peer, for the session blob.
@@ -1750,17 +2410,19 @@ impl Shared {
 
     /// Caches a resolvable peer.
     pub(crate) fn insert_peer(&self, kind: PeerKindTag, bare_id: i64, auth: i64) {
-        self.peers
+        let entry = session::CachedPeer {
+            bare_id,
+            kind,
+            auth,
+        };
+        let previous = self
+            .peers
             .write()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(
-                mapping::encode_peer(kind, bare_id),
-                session::CachedPeer {
-                    bare_id,
-                    kind,
-                    auth,
-                },
-            );
+            .insert(mapping::encode_peer(kind, bare_id), entry);
+        if previous != Some(entry) {
+            self.mark_dirty();
+        }
     }
 
     /// Caches a peer grammers handed us, keeping its access hash.
@@ -1816,7 +2478,9 @@ impl Shared {
 
     /// Records a datacenter so the next blob carries its address.
     fn note_dc(&self, dc_id: i32) {
-        lock(&self.dc_ids).insert(dc_id);
+        if lock(&self.dc_ids).insert(dc_id) {
+            self.mark_dirty();
+        }
     }
 
     /// Whether the session checkpoint is due.
@@ -1846,7 +2510,10 @@ impl Shared {
         dc_ids.clear();
         dc_ids.extend(1..=5);
         dc_ids.extend(session::datacenters(envelope));
+        drop(dc_ids);
         *lock(&self.checkpoint) = None;
+        *lock(&self.last_dc_keys) = self.current_dc_keys();
+        self.dirty.store(false, Ordering::SeqCst);
         self.set_logged_in(false);
     }
 
@@ -1865,9 +2532,83 @@ impl Shared {
         let mut dc_ids = lock(&self.dc_ids);
         dc_ids.clear();
         dc_ids.extend(1..=5);
+        drop(dc_ids);
         *lock(&self.checkpoint) = None;
+        lock(&self.last_dc_keys).clear();
+        self.dirty.store(false, Ordering::SeqCst);
         self.set_logged_in(false);
     }
+}
+
+/// Rebuilds the underlying `SenderPool` and `UpdateStream` in place for the running pump after a
+/// watchdog pong timeout, keeping the pump task and its retry schedule intact.
+pub(crate) async fn rebuild_pool_for_pump(
+    shared: &Arc<Shared>,
+    weak_inner: &Weak<Mutex<Inner>>,
+    expected_generation: u64,
+) -> Result<(Client, UpdateStream, u64), String> {
+    let Some(inner_arc) = weak_inner.upgrade() else {
+        return Err("connector dropped".to_string());
+    };
+    let mut inner = inner_arc.lock().await;
+    let Some(runtime) = inner.pool.as_mut() else {
+        return Err("pool stopped".to_string());
+    };
+    if runtime.generation != expected_generation {
+        return Err("pool already replaced".to_string());
+    }
+
+    // Tear down the stalled runner and sockets first.
+    runtime.handle.quit();
+    runtime.runner.abort();
+
+    let pool = SenderPool::with_configuration(
+        Arc::clone(&shared.session),
+        shared.config.api_id,
+        connection_params(&shared.config),
+    );
+    let SenderPool {
+        runner,
+        handle,
+        updates,
+    } = pool;
+    let new_client = Client::new(handle.clone());
+    let new_runner = tokio::spawn(runner.run());
+
+    let new_stream = match new_client
+        .stream_updates(updates, UpdatesConfiguration { catch_up: true })
+        .await
+    {
+        Ok(stream) => stream,
+        Err(error) => {
+            handle.quit();
+            new_runner.abort();
+            drop_pool(&mut inner);
+            return Err(error.to_string());
+        }
+    };
+
+    if let Ok(home) = shared.session.home_dc_id() {
+        shared.note_dc(home);
+    }
+    let new_generation = inner.next_generation();
+    inner.client = Some(new_client.clone());
+    if let Some(runtime) = inner.pool.as_mut() {
+        runtime.generation = new_generation;
+        runtime.handle = handle;
+        runtime.runner = new_runner;
+        runtime.updates = None;
+    }
+    Ok((new_client, new_stream, new_generation))
+}
+
+/// Whether `state` already carries a saved update checkpoint that `restore()` must preserve.
+fn has_saved_updates_state(state: &UpdatesState) -> bool {
+    state.pts != 0
+        || state.qts != 0
+        || state.date != 0
+        || state.seq != 0
+        || !state.channels.is_empty()
 }
 
 /// Closes the pool and stops reporting updates.
@@ -1878,10 +2619,11 @@ fn drop_pool(inner: &mut Inner) {
     inner.client = None;
 }
 
-/// A random id for a raw send, unique within this process.
+/// A random id for a raw send or ping, unique within this process.
 ///
-/// Telegram uses it to drop duplicate sends, so it only has to differ between sends.
-fn next_random_id() -> i64 {
+/// Telegram uses it to drop duplicate sends and correlate pings, so it only has to differ between
+/// requests.
+pub(crate) fn next_random_id() -> i64 {
     static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1924,61 +2666,177 @@ struct UploadedAttachment {
     uploaded: Uploaded,
     name: String,
     mime: String,
-    /// Length of an Ogg file, which Telegram needs to render it as an audio track.
-    audio_duration: Option<Duration>,
+    /// How the message presents the audio, when the file carries any.
+    audio: Option<mapping::AudioTag>,
 }
 
-/// Reads a local attachment and uploads it, deciding its mime type and audio length.
-async fn upload_attachment(
-    client: &Client,
-    attachment: &LocalAttachment,
-) -> Result<UploadedAttachment, ConnectorError> {
-    let path = Path::new(&attachment.path);
-    let mut file =
-        tokio::fs::File::open(path)
-            .await
-            .map_err(|error| ConnectorError::InvalidInput {
-                message: format!("cannot read {}: {error}", attachment.path),
-            })?;
-    let size = file
-        .metadata()
-        .await
-        .map_err(|error| ConnectorError::InvalidInput {
-            message: format!("cannot read {}: {error}", attachment.path),
-        })?
-        .len();
-    let size = usize::try_from(size).map_err(|_| ConnectorError::InvalidInput {
-        message: format!("{} is too large to upload", attachment.path),
-    })?;
-    let name = attachment
-        .file_name
-        .clone()
-        .or_else(|| {
-            path.file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-        })
-        .unwrap_or_else(|| attachment.path.clone());
-    let uploaded = client
-        .upload_stream(&mut file, size, name.clone())
-        .await
-        .map_err(|error| ConnectorError::InvalidInput {
-            message: format!("cannot upload {}: {error}", attachment.path),
-        })?;
-    let mime = attachment
-        .mime
-        .clone()
-        .unwrap_or_else(|| mapping::mime_from_name(&name));
-    let audio_duration = if mime == "audio/ogg" {
-        ogg_duration(path).await
-    } else {
-        None
-    };
-    Ok(UploadedAttachment {
-        uploaded,
-        name,
-        mime,
-        audio_duration,
-    })
+/// How often an upload reports its progress. The host's strip only needs a few updates a second;
+/// every smaller read would only flood the event channel.
+const UPLOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Wraps an `AsyncRead`, notifying the idle-timeout watchdog and counting the bytes read for
+/// upload progress, without capping total transfer duration.
+struct ProgressReader<R> {
+    inner: R,
+    idle: Arc<Notify>,
+    sent: Arc<AtomicU64>,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for ProgressReader<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let poll = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if let Poll::Ready(Ok(())) = &poll
+            && buf.filled().len() > before
+        {
+            self.idle.notify_one();
+            let read = (buf.filled().len() - before) as u64;
+            self.sent.fetch_add(read, Ordering::Relaxed);
+        }
+        poll
+    }
+}
+
+/// Runs one upload while reporting how many bytes it has read: at most one event per
+/// [`UPLOAD_PROGRESS_INTERVAL`], plus one when the upload settles, whose `sent_bytes` is the whole
+/// file. A full event channel drops an intermediate tick — the next one follows — but the final
+/// event is always awaited, so the host's bar always ends at the total.
+async fn drive_with_progress<T, F>(
+    future: F,
+    sent: Arc<AtomicU64>,
+    total_bytes: u64,
+    txn_id: &str,
+    sink: Option<Sender<ConnectorEvent>>,
+) -> T
+where
+    F: Future<Output = T>,
+{
+    async fn report(
+        sink: &Option<Sender<ConnectorEvent>>,
+        txn_id: &str,
+        sent_bytes: u64,
+        total_bytes: u64,
+    ) {
+        let Some(sink) = sink else { return };
+        let event = ConnectorEvent::UploadProgress {
+            txn_id: txn_id.to_string(),
+            sent_bytes: sent_bytes.min(total_bytes),
+            total_bytes,
+        };
+        if let Err(error) = sink.send(event).await {
+            debug!(error = %error, "telegram event sink is closed");
+        }
+    }
+
+    tokio::pin!(future);
+    let mut ticker = tokio::time::interval(UPLOAD_PROGRESS_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The first tick of an interval fires immediately; the first byte has not moved yet.
+    ticker.tick().await;
+    loop {
+        tokio::select! {
+            result = &mut future => {
+                let sent = sent.load(Ordering::Relaxed);
+                report(&sink, txn_id, sent, total_bytes).await;
+                return result;
+            }
+            _ = ticker.tick() => {
+                let sent = sent.load(Ordering::Relaxed);
+                // Intermediate ticks are best-effort: the reader runs on the upload task and must
+                // not park while a full event queue drains.
+                if let Some(sink) = &sink {
+                    let _ = sink.try_send(ConnectorEvent::UploadProgress {
+                        txn_id: txn_id.to_string(),
+                        sent_bytes: sent.min(total_bytes),
+                        total_bytes,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Drives `future` to completion as long as `progress` fires at least once every `idle_timeout`.
+async fn run_with_idle_timeout<T, F>(
+    idle_timeout: Duration,
+    progress: Arc<Notify>,
+    future: F,
+) -> Result<T, ()>
+where
+    F: Future<Output = T>,
+{
+    tokio::pin!(future);
+    let deadline = tokio::time::sleep(idle_timeout);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            result = &mut future => return Ok(result),
+            () = progress.notified() => {
+                deadline
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + idle_timeout);
+            }
+            () = &mut deadline => return Err(()),
+        }
+    }
+}
+
+/// Maps an error from `Client::upload_stream` into [`ConnectorError`].
+///
+/// `grammers-client` wraps [`InvocationError`] values inside `io::Error::other`, so we unwrap and
+/// route them through [`error::map_invocation`] (preserving `RateLimited`, `Unauthorized`, and
+/// retryable `Network` errors). Bare transport I/O errors and server rejections also become
+/// `Network`, while local file-access errors remain `InvalidInput`.
+fn map_upload_error(path: &str, error: std::io::Error) -> ConnectorError {
+    let kind = error.kind();
+    let display = error.to_string();
+    if let Some(inner) = error.into_inner()
+        && let Ok(invocation) = inner.downcast::<InvocationError>()
+    {
+        return error::map_invocation(*invocation);
+    }
+    match kind {
+        std::io::ErrorKind::NotFound
+        | std::io::ErrorKind::PermissionDenied
+        | std::io::ErrorKind::IsADirectory
+        | std::io::ErrorKind::InvalidInput => ConnectorError::InvalidInput {
+            message: format!("cannot upload {path}: {display}"),
+        },
+        _ => ConnectorError::Network {
+            message: format!("cannot upload {path}: {display}"),
+        },
+    }
+}
+
+fn map_rpc_timeout(error: RpcTimeoutError<InvocationError>) -> ConnectorError {
+    match error {
+        RpcTimeoutError::Inner(invocation) => error::map_invocation(invocation),
+        RpcTimeoutError::TimedOut => ConnectorError::Network {
+            message: "telegram request timed out".to_string(),
+        },
+    }
+}
+
+fn map_pin_timeout(error: RpcTimeoutError<InvocationError>) -> ConnectorError {
+    match error {
+        RpcTimeoutError::Inner(invocation) => map_pin_error(invocation),
+        RpcTimeoutError::TimedOut => ConnectorError::Network {
+            message: "telegram request timed out".to_string(),
+        },
+    }
+}
+
+fn map_login_timeout(error: RpcTimeoutError<InvocationError>, field: &str) -> LoginFailure {
+    match error {
+        RpcTimeoutError::Inner(invocation) => error::map_login(invocation, field),
+        RpcTimeoutError::TimedOut => LoginFailure::Network {
+            message: "telegram request timed out".to_string(),
+        },
+    }
 }
 
 /// The text and entities a topic message is sent with. Formatted HTML supplies its own plain text
@@ -2095,7 +2953,20 @@ impl Debug for TelegramConnector {
 }
 
 #[cfg(test)]
+impl TelegramConnector {
+    pub(crate) fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
+    use std::sync::atomic::AtomicUsize;
+
+    use grammers_mtsender::RpcError;
+    use grammers_session::types::ChannelState;
+
     use super::*;
 
     const FORUM_ID: i64 = 2_734_773_276;
@@ -2107,6 +2978,99 @@ mod tests {
             .shared
             .insert_peer(PeerKindTag::Channel, FORUM_ID, 42);
         connector
+    }
+
+    /// Points home DC 2 at a local listener that accepts TCP without answering, so tests never
+    /// touch Telegram's production datacenters and `start()` stays pending instead of faking
+    /// `Online`.
+    async fn logged_in_local_connector() -> (TelegramConnector, tokio::net::TcpListener) {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("bind local test listener");
+        let port = listener.local_addr().expect("listener addr").port();
+
+        let connector = TelegramConnector::new(TelegramConfig::new(1, "0".repeat(32)));
+        let mut dc = connector
+            .shared
+            .session
+            .dc_option(2)
+            .expect("dc_option")
+            .expect("default dc 2");
+        dc.ipv4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+        dc.ipv6 = SocketAddrV6::new(Ipv6Addr::LOCALHOST, port, 0, 0);
+        dc.auth_key = Some([1u8; 256]);
+        connector
+            .shared
+            .session
+            .set_dc_option(&dc)
+            .await
+            .expect("set local dc");
+        connector
+            .shared
+            .session
+            .set_home_dc_id(2)
+            .await
+            .expect("home dc");
+        connector.shared.set_logged_in(true);
+        (connector, listener)
+    }
+
+    fn sample_user() -> tl::enums::User {
+        tl::types::User {
+            is_self: true,
+            contact: false,
+            mutual_contact: false,
+            deleted: false,
+            bot: false,
+            bot_chat_history: false,
+            bot_nochats: false,
+            verified: false,
+            restricted: false,
+            min: false,
+            bot_inline_geo: false,
+            support: false,
+            scam: false,
+            apply_min_photo: false,
+            fake: false,
+            bot_attach_menu: false,
+            premium: false,
+            attach_menu_enabled: false,
+            bot_can_edit: false,
+            close_friend: false,
+            stories_hidden: false,
+            stories_unavailable: false,
+            contact_require_premium: false,
+            bot_business: false,
+            bot_has_main_app: false,
+            bot_forum_view: false,
+            bot_forum_can_manage_topics: false,
+            bot_can_manage_bots: false,
+            bot_guestchat: false,
+            bot_guard: false,
+            bot_forum_sidebar: false,
+            id: 42,
+            access_hash: Some(99),
+            first_name: Some("Ada".to_string()),
+            last_name: None,
+            username: Some("ada".to_string()),
+            phone: None,
+            photo: None,
+            status: None,
+            bot_info_version: None,
+            restriction_reason: None,
+            bot_inline_placeholder: None,
+            lang_code: None,
+            emoji_status: None,
+            usernames: None,
+            stories_max_id: None,
+            color: None,
+            profile_color: None,
+            bot_active_users: None,
+            bot_verification_icon: None,
+            send_paid_messages_stars: None,
+            linked_community_id: None,
+        }
+        .into()
     }
 
     #[tokio::test]
@@ -2133,6 +3097,785 @@ mod tests {
         assert!(
             matches!(&err, ConnectorError::InvalidInput { message } if message.contains("invalid chat id")),
             "{err:?}"
+        );
+    }
+
+    // --- CONN-2 ---
+
+    #[tokio::test]
+    async fn establish_preserves_saved_updates_state_and_channels() {
+        let connector = TelegramConnector::new(TelegramConfig::new(1, "0".repeat(32)));
+        let saved = UpdatesState {
+            pts: 1234,
+            qts: 56,
+            date: 1_700_000_000,
+            seq: 78,
+            channels: vec![
+                ChannelState { id: 101, pts: 555 },
+                ChannelState { id: 202, pts: 888 },
+            ],
+        };
+        connector
+            .shared
+            .session
+            .set_update_state(UpdateState::All(saved.clone()))
+            .await
+            .expect("seed saved checkpoint");
+
+        let get_state_calls = Arc::new(AtomicUsize::new(0));
+        let calls_clone = Arc::clone(&get_state_calls);
+        let profile = connector
+            .establish_with(&sample_user(), move || async move {
+                calls_clone.fetch_add(1, Ordering::SeqCst);
+                Some(UpdatesState {
+                    pts: 9999,
+                    qts: 9999,
+                    date: 1_900_000_000,
+                    seq: 9999,
+                    channels: Vec::new(),
+                })
+            })
+            .await
+            .expect("establish");
+
+        assert_eq!(profile.remote_user_id, "u42");
+        assert_eq!(
+            get_state_calls.load(Ordering::SeqCst),
+            0,
+            "restore must not call updates.getState when a checkpoint is already imported"
+        );
+        let after = connector
+            .shared
+            .session
+            .updates_state()
+            .await
+            .expect("read updates state");
+        assert_eq!(
+            after, saved,
+            "saved pts/qts/seq and channel pts must stay intact"
+        );
+    }
+
+    #[tokio::test]
+    async fn establish_seeds_updates_state_when_no_checkpoint_exists() {
+        let connector = TelegramConnector::new(TelegramConfig::new(1, "0".repeat(32)));
+        let seeded = UpdatesState {
+            pts: 42,
+            qts: 3,
+            date: 1_700_000_100,
+            seq: 9,
+            channels: Vec::new(),
+        };
+        let get_state_calls = Arc::new(AtomicUsize::new(0));
+        let calls_clone = Arc::clone(&get_state_calls);
+        let seeded_clone = seeded.clone();
+
+        connector
+            .establish_with(&sample_user(), move || async move {
+                calls_clone.fetch_add(1, Ordering::SeqCst);
+                Some(seeded_clone)
+            })
+            .await
+            .expect("establish");
+
+        assert_eq!(get_state_calls.load(Ordering::SeqCst), 1);
+        let after = connector
+            .shared
+            .session
+            .updates_state()
+            .await
+            .expect("read updates state");
+        assert_eq!(after, seeded);
+    }
+
+    // --- CONN-3 ---
+
+    #[tokio::test]
+    async fn stop_drops_pool_and_client() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        let (tx, _rx) = mpsc::channel(32);
+
+        connector.start(tx).await.expect("start");
+        {
+            let inner = connector.inner.lock().await;
+            assert!(inner.pool.is_some(), "pool should exist after start");
+            assert!(inner.client.is_some(), "client should exist after start");
+        }
+
+        connector.stop().await.expect("stop");
+        {
+            let inner = connector.inner.lock().await;
+            assert!(inner.pool.is_none(), "stop() must drop inner.pool");
+            assert!(inner.client.is_none(), "stop() must drop inner.client");
+        }
+        assert!(!connector.shared.has_sink(), "stop() must clear sink");
+    }
+
+    #[tokio::test]
+    async fn start_after_stop_spawns_new_pool_and_pump_without_faking_online() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        let (tx1, mut rx1) = mpsc::channel(32);
+
+        connector.start(tx1).await.expect("first start");
+        let gen1 = {
+            let inner = connector.inner.lock().await;
+            let pool = inner.pool.as_ref().expect("pool present");
+            assert!(
+                pool.pump.as_ref().is_some_and(|pump| !pump.is_finished()),
+                "pump must be running"
+            );
+            pool.generation
+        };
+
+        // First event must be Connecting, followed by SessionUpdated — never a premature Online
+        // when the local TCP listener never completes an MTProto handshake/pong.
+        let ev1 = tokio::time::timeout(Duration::from_secs(1), rx1.recv())
+            .await
+            .expect("connecting event")
+            .expect("channel open");
+        assert_eq!(
+            ev1,
+            ConnectorEvent::Connection {
+                state: ConnectionState::Connecting,
+            }
+        );
+        let ev2 = tokio::time::timeout(Duration::from_secs(1), rx1.recv())
+            .await
+            .expect("session event")
+            .expect("channel open");
+        assert!(matches!(ev2, ConnectorEvent::SessionUpdated { .. }));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), rx1.recv())
+                .await
+                .is_err(),
+            "start() must not emit Online before the connection and pump are verified live"
+        );
+
+        connector.stop().await.expect("stop");
+        assert!(connector.inner.lock().await.pool.is_none());
+
+        let (tx2, mut rx2) = mpsc::channel(32);
+        connector.start(tx2).await.expect("second start");
+        let gen2 = {
+            let inner = connector.inner.lock().await;
+            let pool = inner.pool.as_ref().expect("new pool after restart");
+            assert!(
+                pool.pump.as_ref().is_some_and(|pump| !pump.is_finished()),
+                "new pump must be running after restart"
+            );
+            pool.generation
+        };
+        assert!(gen2 > gen1, "restart must spawn a new pool generation");
+
+        let ev = tokio::time::timeout(Duration::from_secs(1), rx2.recv())
+            .await
+            .expect("connecting on restart")
+            .expect("channel open");
+        assert_eq!(
+            ev,
+            ConnectorEvent::Connection {
+                state: ConnectionState::Connecting,
+            }
+        );
+        connector.stop().await.expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn ensure_pump_rebuilds_when_pump_finished_or_updates_missing() {
+        let (connector, _listener) = logged_in_local_connector().await;
+
+        // Case 1: pump task already exited -> ensure_pump must rebuild pool & spawn a live pump.
+        let gen1 = {
+            let mut inner = connector.inner.lock().await;
+            let handle = connector.ensure_pool(&mut inner);
+            let exited = tokio::spawn(async {});
+            tokio::task::yield_now().await;
+            while !exited.is_finished() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            inner.pool.as_mut().expect("pool").pump = Some(exited);
+            inner.pool.as_mut().expect("pool").updates = None;
+            handle.generation
+        };
+        {
+            let mut inner = connector.inner.lock().await;
+            let started = connector
+                .ensure_pump(&mut inner)
+                .await
+                .expect("rebuild after exited pump");
+            assert!(started);
+            let pool = inner.pool.as_ref().expect("rebuilt pool");
+            assert!(pool.generation > gen1, "must rebuild pool");
+            assert!(pool.pump.as_ref().is_some_and(|p| !p.is_finished()));
+        }
+
+        // Case 2: updates receiver was taken (`None`) and no pump exists -> must rebuild.
+        let gen2 = {
+            let mut inner = connector.inner.lock().await;
+            let handle = connector.spawn_pool(&mut inner);
+            inner.pool.as_mut().expect("pool").updates = None;
+            handle.generation
+        };
+        {
+            let mut inner = connector.inner.lock().await;
+            let started = connector
+                .ensure_pump(&mut inner)
+                .await
+                .expect("rebuild after missing updates receiver");
+            assert!(started);
+            let pool = inner.pool.as_ref().expect("rebuilt pool");
+            assert!(pool.generation > gen2, "must rebuild pool");
+            assert!(pool.pump.as_ref().is_some_and(|p| !p.is_finished()));
+        }
+
+        connector.stop().await.expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn failed_ensure_pump_does_not_leave_pool_in_pumpless_state() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        {
+            let mut inner = connector.inner.lock().await;
+            connector.ensure_pool(&mut inner);
+            let err = connector
+                .ensure_pump_with(&mut inner, |_client, _updates| async {
+                    Err(ConnectorError::Network {
+                        message: "simulated stream_updates failure".to_string(),
+                    })
+                })
+                .await
+                .expect_err("simulated failure must propagate");
+            assert!(matches!(err, ConnectorError::Network { .. }));
+            assert!(
+                inner.pool.is_none() && inner.client.is_none(),
+                "failed ensure_pump must drop the pool instead of leaving updates=None, pump=None"
+            );
+        }
+
+        // A subsequent ensure_pump recovers cleanly by spawning a fresh pool + live pump.
+        {
+            let mut inner = connector.inner.lock().await;
+            let started = connector
+                .ensure_pump(&mut inner)
+                .await
+                .expect("recovery after failed ensure_pump");
+            assert!(started);
+            let pool = inner.pool.as_ref().expect("fresh pool");
+            assert!(pool.pump.as_ref().is_some_and(|p| !p.is_finished()));
+        }
+        connector.stop().await.expect("cleanup");
+    }
+
+    // --- CONN-4 ---
+
+    #[tokio::test]
+    async fn concurrent_calls_do_not_serialize_behind_inner_lock() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        let connector = Arc::new(connector);
+        let handle = connector.client().await.expect("clone client");
+
+        // Start a long-running RPC future via `run_rpc_with_timeout`; `inner` must NOT be locked
+        // while it awaits network I/O.
+        let gate = Arc::new(Notify::new());
+        let gate_wait = Arc::clone(&gate);
+        let c1 = Arc::clone(&connector);
+        let stalled = tokio::spawn(async move {
+            c1.run_rpc_with_timeout(handle.generation, Duration::from_secs(5), async move {
+                gate_wait.notified().await;
+                Ok::<(), InvocationError>(())
+            })
+            .await
+        });
+
+        tokio::task::yield_now().await;
+
+        // A second concurrent caller acquires `client()` immediately without blocking.
+        let second = tokio::time::timeout(Duration::from_millis(100), connector.client())
+            .await
+            .expect("second caller must not block behind inner lock")
+            .expect("second client");
+        assert_eq!(second.generation, handle.generation);
+
+        gate.notify_one();
+        assert!(stalled.await.expect("task").is_ok());
+        connector.stop().await.expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn stalled_rpc_trips_timeout_and_resets_pool() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        let (tx, mut rx) = mpsc::channel(32);
+        connector.start(tx).await.expect("start");
+        // Drain initial Connecting + SessionUpdated.
+        let _ = rx.recv().await;
+        let _ = rx.recv().await;
+
+        let handle = connector.client().await.expect("client");
+        let gen_before = handle.generation;
+
+        let result = connector
+            .run_rpc_with_timeout(
+                handle.generation,
+                Duration::from_millis(25),
+                std::future::pending::<Result<(), InvocationError>>(),
+            )
+            .await
+            .map_err(map_rpc_timeout);
+
+        assert!(
+            matches!(result, Err(ConnectorError::Network { ref message }) if message.contains("timed out")),
+            "stalled RPC must time out as Network error, got {result:?}"
+        );
+
+        let gen_after = {
+            let inner = connector.inner.lock().await;
+            inner.pool.as_ref().expect("rebuilt pool").generation
+        };
+        assert!(
+            gen_after > gen_before,
+            "stalled RPC timeout must reset and rebuild the pool"
+        );
+
+        let offline = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .expect("offline event")
+            .expect("channel open");
+        assert!(
+            matches!(
+                offline,
+                ConnectorEvent::Connection {
+                    state: ConnectionState::Offline { .. }
+                }
+            ),
+            "expected Offline after pool reset, got {offline:?}"
+        );
+
+        connector.stop().await.expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn idle_timeout_allows_progressing_transfer_and_aborts_stall() {
+        // 1. A transfer whose total runtime (75ms) exceeds the idle timeout (35ms) MUST succeed as
+        //    long as chunks keep ticking progress.
+        let progress = Arc::new(Notify::new());
+        let p = Arc::clone(&progress);
+        let completed = run_with_idle_timeout(Duration::from_millis(35), progress, async move {
+            for _ in 0..5 {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+                p.notify_one();
+            }
+            42_usize
+        })
+        .await;
+        assert_eq!(completed, Ok(42));
+
+        // 2. A stalled transfer with zero progress MUST fail at the idle timeout.
+        let progress = Arc::new(Notify::new());
+        let stalled = run_with_idle_timeout(
+            Duration::from_millis(25),
+            progress,
+            std::future::pending::<usize>(),
+        )
+        .await;
+        assert_eq!(stalled, Err(()));
+    }
+
+    #[tokio::test]
+    async fn rebuild_pool_for_pump_replaces_pool_and_rejects_stale_generation() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        let (tx, _rx) = mpsc::channel(32);
+        connector.start(tx).await.expect("start");
+
+        let gen1 = {
+            let inner = connector.inner.lock().await;
+            inner.pool.as_ref().expect("pool").generation
+        };
+        let weak = Arc::downgrade(&connector.inner);
+
+        let (_new_client, _new_stream, gen2) =
+            rebuild_pool_for_pump(&connector.shared, &weak, gen1)
+                .await
+                .expect("rebuild succeeds for current generation");
+        assert!(gen2 > gen1, "rebuild must increment pool generation");
+        {
+            let inner = connector.inner.lock().await;
+            let pool = inner.pool.as_ref().expect("pool still present");
+            assert_eq!(pool.generation, gen2);
+            assert!(
+                pool.pump.as_ref().is_some_and(|p| !p.is_finished()),
+                "in-place rebuild must keep the pump handle intact"
+            );
+        }
+
+        // Rebuilding with the superseded generation must be a no-op error.
+        let stale = rebuild_pool_for_pump(&connector.shared, &weak, gen1).await;
+        assert!(stale.is_err(), "stale generation must not rebuild pool");
+
+        connector.stop().await.expect("cleanup");
+    }
+
+    // --- CONN-12 (Telegram half) ---
+
+    #[test]
+    fn upload_error_mapping_preserves_invocation_and_transport_errors() {
+        let flood = std::io::Error::other(InvocationError::Rpc(RpcError {
+            code: 420,
+            name: "FLOOD_WAIT".to_string(),
+            value: Some(12),
+            caused_by: None,
+        }));
+        assert_eq!(
+            map_upload_error("/tmp/photo.jpg", flood),
+            ConnectorError::RateLimited {
+                retry_after_ms: 12_000,
+            }
+        );
+
+        let dead_session = std::io::Error::other(InvocationError::Rpc(RpcError {
+            code: 401,
+            name: "AUTH_KEY_UNREGISTERED".to_string(),
+            value: None,
+            caused_by: None,
+        }));
+        assert_eq!(
+            map_upload_error("/tmp/photo.jpg", dead_session),
+            ConnectorError::Unauthorized
+        );
+
+        let dropped = std::io::Error::other(InvocationError::Dropped("socket closed"));
+        assert!(matches!(
+            map_upload_error("/tmp/photo.jpg", dropped),
+            ConnectorError::Network { .. }
+        ));
+
+        let server_500 = std::io::Error::other(InvocationError::Rpc(RpcError {
+            code: 500,
+            name: "INTERNAL".to_string(),
+            value: None,
+            caused_by: None,
+        }));
+        assert!(matches!(
+            map_upload_error("/tmp/photo.jpg", server_500),
+            ConnectorError::Network { .. }
+        ));
+
+        let bad_request = std::io::Error::other(InvocationError::Rpc(RpcError {
+            code: 400,
+            name: "FILE_PARTS_INVALID".to_string(),
+            value: None,
+            caused_by: None,
+        }));
+        assert!(matches!(
+            map_upload_error("/tmp/photo.jpg", bad_request),
+            ConnectorError::InvalidInput { .. }
+        ));
+
+        // Bare transport I/O errors and server rejection must be retryable `Network`, never fatal
+        // `InvalidInput`.
+        for kind in [
+            std::io::ErrorKind::ConnectionReset,
+            std::io::ErrorKind::BrokenPipe,
+            std::io::ErrorKind::TimedOut,
+            std::io::ErrorKind::UnexpectedEof,
+            std::io::ErrorKind::Other,
+        ] {
+            let err = std::io::Error::new(kind, "server failed to store uploaded data");
+            assert!(
+                matches!(
+                    map_upload_error("/tmp/photo.jpg", err),
+                    ConnectorError::Network { .. }
+                ),
+                "expected Network for {kind:?}"
+            );
+        }
+
+        // Local missing/permission file errors stay InvalidInput.
+        let missing = std::io::Error::new(std::io::ErrorKind::NotFound, "no such file");
+        assert!(matches!(
+            map_upload_error("/tmp/missing.jpg", missing),
+            ConnectorError::InvalidInput { .. }
+        ));
+    }
+
+    // --- CONN-13 ---
+
+    #[tokio::test]
+    async fn start_emits_session_updated_when_attaching_sink() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        // Mutate peers and DC auth key while sink is None (just like login/restore/list_chats).
+        connector
+            .shared
+            .insert_peer(PeerKindTag::Channel, 777, 12_345);
+        let mut dc4 = connector
+            .shared
+            .session
+            .dc_option(4)
+            .expect("dc_option")
+            .expect("dc 4");
+        dc4.auth_key = Some([9u8; 256]);
+        connector
+            .shared
+            .session
+            .set_dc_option(&dc4)
+            .await
+            .expect("set dc4 key");
+
+        let (tx, mut rx) = mpsc::channel(32);
+        connector.start(tx).await.expect("start");
+
+        let first = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .expect("first event")
+            .expect("open");
+        assert_eq!(
+            first,
+            ConnectorEvent::Connection {
+                state: ConnectionState::Connecting,
+            }
+        );
+
+        let second = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .expect("session event on start")
+            .expect("open");
+        let ConnectorEvent::SessionUpdated { session } = second else {
+            panic!("expected SessionUpdated after Connecting, got {second:?}");
+        };
+        let envelope = session::decode(session.as_bytes()).expect("valid session blob");
+        assert!(
+            envelope.peers.contains_key("ch777"),
+            "peer mutated before start must be persisted in SessionUpdated"
+        );
+        let dc4_saved = envelope
+            .data
+            .dc_options
+            .iter()
+            .find(|option| option.id == 4)
+            .expect("dc 4 recorded");
+        assert_eq!(dc4_saved.auth_key, Some([9u8; 256]));
+
+        connector.stop().await.expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn stop_flushes_session_updated_before_clearing_sink() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        let (tx, mut rx) = mpsc::channel(32);
+        connector.start(tx).await.expect("start");
+        // Drain initial Connecting + SessionUpdated.
+        let _ = rx.recv().await;
+        let _ = rx.recv().await;
+
+        // Mutate peer and DC auth key while running, then gracefully stop.
+        connector.shared.insert_peer(PeerKindTag::User, 888, 54_321);
+        let mut dc3 = connector
+            .shared
+            .session
+            .dc_option(3)
+            .expect("dc_option")
+            .expect("dc 3");
+        dc3.auth_key = Some([5u8; 256]);
+        connector
+            .shared
+            .session
+            .set_dc_option(&dc3)
+            .await
+            .expect("set dc3 key");
+
+        connector.stop().await.expect("stop");
+
+        let mut flushed_session = None;
+        while let Ok(event) = rx.try_recv() {
+            if let ConnectorEvent::SessionUpdated { session } = event {
+                flushed_session = Some(session);
+            }
+        }
+        let session =
+            flushed_session.expect("stop() must flush SessionUpdated before clearing sink");
+        let envelope = session::decode(session.as_bytes()).expect("valid session blob");
+        assert!(envelope.peers.contains_key("u888"));
+        let dc3_saved = envelope
+            .data
+            .dc_options
+            .iter()
+            .find(|option| option.id == 3)
+            .expect("dc 3 recorded");
+        assert_eq!(dc3_saved.auth_key, Some([5u8; 256]));
+        assert!(!connector.shared.has_sink());
+    }
+
+    /// A file of `bytes` under a per-test name in the system temp dir, removed by
+    /// [`remove_test_file`].
+    fn test_file(name: &str, bytes: &[u8]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("alloy-telegram-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create the temp dir");
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("write the test clip");
+        path
+    }
+
+    fn remove_test_file(path: &Path) {
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn voice_attachment(path: &Path, mime: &str, duration_ms: Option<u32>) -> LocalAttachment {
+        LocalAttachment {
+            path: path.to_string_lossy().into_owned(),
+            mime: Some(mime.to_string()),
+            file_name: path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+            voice: true,
+            duration_ms,
+        }
+    }
+
+    const LIVE_WEBM: &[u8] = include_bytes!("../tests/fixtures/voice-live.webm");
+    const EXTERNAL_OGG: &[u8] = include_bytes!("../tests/fixtures/ffmpeg-remux.ogg");
+
+    /// MEDIA-4: a clip recorded by the Chromium recorder is WebM/Opus, and Telegram only shows a
+    /// voice note for Ogg/Opus, so the upload must be rewrapped — in memory, leaving the file the
+    /// user recorded untouched.
+    #[tokio::test]
+    async fn a_webm_voice_clip_is_remuxed_to_ogg_and_tagged_as_a_voice_note() {
+        let path = test_file("voice.webm", LIVE_WEBM);
+        let prepared = prepare_upload(&voice_attachment(
+            &path,
+            "audio/webm;codecs=opus",
+            Some(2_400),
+        ))
+        .await;
+
+        assert_eq!(prepared.mime, "audio/ogg");
+        assert!(
+            prepared.audio.is_some_and(mapping::AudioTag::is_voice),
+            "a recorded clip is a voice note, not an audio track"
+        );
+        assert_eq!(
+            prepared.audio.map(mapping::AudioTag::duration),
+            Some(Duration::from_secs(2)),
+            "the duration is the recorder's own count, rounded to whole seconds"
+        );
+        assert_eq!(
+            prepared.name, "voice.ogg",
+            "the name follows the real container"
+        );
+        let UploadBytes::Memory(ogg) = &prepared.bytes else {
+            panic!("the remuxed clip is uploaded from memory, never written over the original");
+        };
+        assert!(ogg.starts_with(b"OggS"), "the upload is an Ogg stream");
+        assert!(
+            mapping::ogg_duration(ogg).is_some(),
+            "the remuxed stream is a readable Ogg/Opus file"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("read the original"),
+            LIVE_WEBM,
+            "the user's recording is never altered"
+        );
+        remove_test_file(&path);
+    }
+
+    #[tokio::test]
+    async fn an_ogg_voice_clip_passes_through_unchanged() {
+        let path = test_file("voice.ogg", EXTERNAL_OGG);
+        let prepared = prepare_upload(&voice_attachment(&path, "audio/ogg", None)).await;
+
+        assert_eq!(prepared.mime, "audio/ogg");
+        assert!(prepared.audio.is_some_and(mapping::AudioTag::is_voice));
+        let duration = prepared.audio.map(mapping::AudioTag::duration).unwrap();
+        assert!(
+            duration >= Duration::from_secs(1),
+            "without a recorder count the Ogg granule supplies the length, got {duration:?}"
+        );
+        match &prepared.bytes {
+            UploadBytes::File(uploaded) => assert_eq!(uploaded, &path),
+            UploadBytes::Memory(_) => panic!("an Ogg/Opus clip needs no remux"),
+        }
+        remove_test_file(&path);
+    }
+
+    #[tokio::test]
+    async fn a_voice_clip_telegram_cannot_show_falls_back_to_an_audio_file() {
+        let path = test_file("voice.wav", b"RIFF....WAVE");
+        let prepared = prepare_upload(&voice_attachment(&path, "audio/wav", Some(1_000))).await;
+
+        assert_eq!(prepared.mime, "audio/wav");
+        match &prepared.bytes {
+            UploadBytes::File(uploaded) => assert_eq!(uploaded, &path),
+            UploadBytes::Memory(_) => panic!("an unsupported clip is sent as it is"),
+        }
+        assert!(
+            prepared.audio.is_some_and(|audio| !audio.is_voice()),
+            "the fallback is an ordinary audio file, never a voice note"
+        );
+        remove_test_file(&path);
+    }
+
+    #[tokio::test]
+    async fn a_webm_that_does_not_remux_still_sends_as_a_file() {
+        let path = test_file("broken.webm", b"not an ebml document at all");
+        let prepared = prepare_upload(&voice_attachment(&path, "audio/webm", Some(900))).await;
+
+        assert_eq!(prepared.mime, "audio/webm");
+        match &prepared.bytes {
+            UploadBytes::File(uploaded) => assert_eq!(uploaded, &path),
+            UploadBytes::Memory(_) => panic!("a failed remux must not invent bytes"),
+        }
+        assert!(
+            prepared.audio.is_some_and(|audio| !audio.is_voice()),
+            "a failed remux never fails the send; the clip goes out as an audio file"
+        );
+        remove_test_file(&path);
+    }
+
+    /// MEDIA-1: the byte counter reports at most once per [`UPLOAD_PROGRESS_INTERVAL`] and always
+    /// ends at the total, so the host's strip can resolve.
+    #[tokio::test]
+    async fn upload_progress_is_throttled_and_ends_at_the_total() {
+        let (tx, mut rx) = mpsc::channel(64);
+        let sent = Arc::new(AtomicU64::new(0));
+        let total = 10_000u64;
+
+        let counter = Arc::clone(&sent);
+        let upload = async move {
+            // 30 reads over ~300 ms: well inside one 250 ms window, so the ticks, not the reads,
+            // decide how many events arrive.
+            for _ in 0..30 {
+                counter.fetch_add(total / 30, Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            counter.store(total, Ordering::Relaxed);
+        };
+        let started = Instant::now();
+        drive_with_progress(upload, sent, total, "txn-progress", Some(tx)).await;
+        let elapsed = started.elapsed();
+
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            let ConnectorEvent::UploadProgress {
+                txn_id,
+                sent_bytes,
+                total_bytes,
+            } = event
+            else {
+                panic!("only progress is emitted by the counter");
+            };
+            assert_eq!(txn_id, "txn-progress");
+            assert_eq!(total_bytes, total);
+            events.push(sent_bytes);
+        }
+
+        assert_eq!(
+            events.last(),
+            Some(&total),
+            "the last event carries the whole file"
+        );
+        let windows = u64::try_from(elapsed.as_millis() / 250).unwrap_or(0) + 1;
+        assert!(
+            events.len() as u64 <= windows + 1,
+            "at most one event per 250 ms tick plus the final one, got {} over {elapsed:?}: {events:?}",
+            events.len()
         );
     }
 }

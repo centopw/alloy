@@ -5,11 +5,59 @@ use uuid::Uuid;
 
 use crate::Store;
 use crate::error::StoreError;
-use crate::events;
 use crate::model::{
-    ChatRecord, MessageRecord, NewMessage, ReactionRecord, RoomMediaQuery, SendState, now_ms,
+    ChatRecord, MessageRecord, NewMessage, ReactionRecord, RoomMediaQuery, SendState,
 };
 use crate::rows;
+
+/// First page of a chat timeline: no cursor, so `idx_messages_chat_sent` supplies the order.
+const PAGE_MESSAGES_FIRST_SQL: &str = "SELECT * FROM messages
+     WHERE chat_id = ?1
+     ORDER BY sent_at DESC, message_id DESC
+     LIMIT ?2";
+
+/// Page after a cursor. The bound is written as a range — `sent_at <= ?2 AND (...)` — because a
+/// disjunctive `(?2 IS NULL OR ...)` predicate makes SQLite open the chat's index range and walk it
+/// row by row from the newest message down to the cursor; the reviewed cost was linear in paging
+/// depth (18 ms at 300k messages back, 0.07 ms once the range form seeks on `sent_at <?2`).
+/// `idx_messages_chat_sent` is `(chat_id, sent_at DESC, message_id)`, so the tie-break on
+/// `message_id` still only sorts the rows that share one `sent_at`.
+const PAGE_MESSAGES_AFTER_SQL: &str = "SELECT * FROM messages
+     WHERE chat_id = ?1
+       AND sent_at <= ?2
+       AND (sent_at < ?2 OR message_id < ?3)
+     ORDER BY sent_at DESC, message_id DESC
+     LIMIT ?4";
+
+/// Newest messages across all chats for the sync mirror. `idx_messages_mirror_time` (migration
+/// 0008) is the ordered access path: SQLite walks it and stops at the LIMIT instead of sorting the
+/// whole table.
+const MIRROR_MESSAGES_SQL: &str = "SELECT * FROM messages
+     ORDER BY sent_at DESC, message_id DESC
+     LIMIT ?1";
+
+/// First page of a room's media/files/links list. `{filter}` is one of the `ROOM_MEDIA_*_FILTER`
+/// predicates, never caller text.
+const ROOM_MEDIA_FIRST_SQL: &str = "SELECT * FROM messages
+     WHERE chat_id = ?1
+       AND deleted_at IS NULL
+       AND {filter}
+     ORDER BY sent_at DESC, message_id DESC
+     LIMIT ?2";
+
+/// Cursor page of the same list. Range form for the same reason as `PAGE_MESSAGES_AFTER_SQL`.
+const ROOM_MEDIA_AFTER_SQL: &str = "SELECT * FROM messages
+     WHERE chat_id = ?1
+       AND deleted_at IS NULL
+       AND {filter}
+       AND sent_at <= ?2
+       AND (sent_at < ?2 OR message_id < ?3)
+     ORDER BY sent_at DESC, message_id DESC
+     LIMIT ?4";
+
+const ROOM_MEDIA_MEDIA_FILTER: &str = "kind IN ('image', 'video')";
+const ROOM_MEDIA_FILES_FILTER: &str = "kind IN ('file', 'audio', 'voice')";
+const ROOM_MEDIA_LINKS_FILTER: &str = "(body LIKE '%http://%' OR body LIKE '%https://%')";
 
 impl Store {
     /// Newest messages across every chat, newest first, for the opt-in message mirror.
@@ -19,11 +67,7 @@ impl Store {
     /// from a remote value.
     pub async fn list_mirror_messages(&self, limit: u32) -> Result<Vec<MessageRecord>, StoreError> {
         self.with_conn(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT * FROM messages
-                 ORDER BY sent_at DESC, message_id DESC
-                 LIMIT ?1",
-            )?;
+            let mut stmt = conn.prepare(MIRROR_MESSAGES_SQL)?;
             let rows = stmt.query_map([limit], rows::message)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
@@ -52,17 +96,7 @@ impl Store {
                     message_id
                 }
             };
-
             let record = rows::message_by_id(&tx, &message_id)?;
-            let account_id = rows::account_for_chat(&tx, &record.chat_id)?;
-            events::append(
-                &tx,
-                &account_id,
-                Some(record.chat_id.as_str()),
-                "message.upsert",
-                serde_json::to_value(&record)?,
-                now_ms(),
-            )?;
             tx.commit()?;
             Ok(record)
         })
@@ -78,23 +112,20 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<MessageRecord>, StoreError> {
         let chat_id = chat_id.to_owned();
-        let before_sent_at = before.as_ref().map(|(sent_at, _)| *sent_at);
-        let before_id = before.as_ref().map(|(_, message_id)| message_id.clone());
-        self.with_conn(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT * FROM messages
-                 WHERE chat_id = ?1
-                   AND (?2 IS NULL
-                        OR sent_at < ?2
-                        OR (sent_at = ?2 AND message_id < ?3))
-                 ORDER BY sent_at DESC, message_id DESC
-                 LIMIT ?4",
-            )?;
-            let rows = stmt.query_map(
-                rusqlite::params![chat_id, before_sent_at, before_id, limit],
-                rows::message,
-            )?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        self.with_conn(move |conn| match before {
+            None => {
+                let mut stmt = conn.prepare(PAGE_MESSAGES_FIRST_SQL)?;
+                let rows = stmt.query_map(rusqlite::params![chat_id, limit], rows::message)?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            }
+            Some((sent_at, message_id)) => {
+                let mut stmt = conn.prepare(PAGE_MESSAGES_AFTER_SQL)?;
+                let rows = stmt.query_map(
+                    rusqlite::params![chat_id, sent_at, message_id, limit],
+                    rows::message,
+                )?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            }
         })
         .await
     }
@@ -104,34 +135,20 @@ impl Store {
         let message_id = message_id.to_owned();
         self.with_conn(move |conn| {
             let tx = conn.transaction()?;
-            let chat_id: Option<String> = tx
-                .query_row(
-                    "SELECT chat_id FROM messages WHERE message_id = ?1",
-                    [&message_id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let chat_id = chat_id.ok_or(StoreError::NotFound("message"))?;
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages WHERE message_id = ?1)",
+                [&message_id],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Err(StoreError::NotFound("message"));
+            }
 
             tx.execute(
                 "UPDATE messages
                  SET deleted_at = ?2, body = NULL, formatted = NULL, media_id = NULL
                  WHERE message_id = ?1",
                 rusqlite::params![message_id, deleted_at],
-            )?;
-
-            let account_id = rows::account_for_chat(&tx, &chat_id)?;
-            events::append(
-                &tx,
-                &account_id,
-                Some(chat_id.as_str()),
-                "message.deleted",
-                serde_json::json!({
-                    "message_id": message_id,
-                    "chat_id": chat_id,
-                    "deleted_at": deleted_at,
-                }),
-                now_ms(),
             )?;
             tx.commit()?;
             Ok(())
@@ -151,28 +168,13 @@ impl Store {
         let emoji = emoji.to_owned();
         self.with_conn(move |conn| {
             let tx = conn.transaction()?;
-            let chat_id = message_chat(&tx, &message_id)?;
+            message_chat(&tx, &message_id)?;
             tx.execute(
                 "INSERT INTO reactions (message_id, sender_remote_id, emoji, reacted_at)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (message_id, sender_remote_id, emoji) DO UPDATE SET
                      reacted_at = excluded.reacted_at",
                 rusqlite::params![message_id, sender_remote_id, emoji, reacted_at],
-            )?;
-
-            let account_id = rows::account_for_chat(&tx, &chat_id)?;
-            events::append(
-                &tx,
-                &account_id,
-                Some(chat_id.as_str()),
-                "reaction.set",
-                serde_json::json!({
-                    "message_id": message_id,
-                    "sender_remote_id": sender_remote_id,
-                    "emoji": emoji,
-                    "reacted_at": reacted_at,
-                }),
-                now_ms(),
             )?;
             tx.commit()?;
             Ok(())
@@ -192,27 +194,11 @@ impl Store {
         let emoji = emoji.to_owned();
         self.with_conn(move |conn| {
             let tx = conn.transaction()?;
-            let chat_id = message_chat(&tx, &message_id)?;
-            let removed = tx.execute(
+            tx.execute(
                 "DELETE FROM reactions
                  WHERE message_id = ?1 AND sender_remote_id = ?2 AND emoji = ?3",
                 rusqlite::params![message_id, sender_remote_id, emoji],
             )?;
-            if removed > 0 {
-                let account_id = rows::account_for_chat(&tx, &chat_id)?;
-                events::append(
-                    &tx,
-                    &account_id,
-                    Some(chat_id.as_str()),
-                    "reaction.removed",
-                    serde_json::json!({
-                        "message_id": message_id,
-                        "sender_remote_id": sender_remote_id,
-                        "emoji": emoji,
-                    }),
-                    now_ms(),
-                )?;
-            }
             tx.commit()?;
             Ok(())
         })
@@ -411,11 +397,6 @@ impl Store {
                         rusqlite::params![&echoed],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                     )?;
-                    let chat_id: String = tx.query_row(
-                        "SELECT chat_id FROM messages WHERE message_id = ?1",
-                        rusqlite::params![&message_id],
-                        |row| row.get(0),
-                    )?;
                     tx.execute(
                         "DELETE FROM messages WHERE message_id = ?1",
                         rusqlite::params![&echoed],
@@ -440,19 +421,6 @@ impl Store {
                             echoed_media
                         ],
                     )?;
-                    let account_id = rows::account_for_chat(&tx, &chat_id)?;
-                    let removed = serde_json::json!({
-                        "message_id": &echoed,
-                        "chat_id": &chat_id,
-                    });
-                    events::append(
-                        &tx,
-                        &account_id,
-                        Some(chat_id.as_str()),
-                        "message.removed",
-                        removed,
-                        now_ms(),
-                    )?;
                     merged = true;
                 }
             }
@@ -475,16 +443,6 @@ impl Store {
             if updated == 0 {
                 return Err(StoreError::NotFound("message"));
             }
-            let record = rows::message_by_id(&tx, &message_id)?;
-            let account_id = rows::account_for_chat(&tx, &record.chat_id)?;
-            events::append(
-                &tx,
-                &account_id,
-                Some(record.chat_id.as_str()),
-                "message.updated",
-                serde_json::to_value(&record)?,
-                now_ms(),
-            )?;
             tx.commit()?;
             Ok(())
         })
@@ -511,16 +469,6 @@ impl Store {
             if updated == 0 {
                 return Err(StoreError::NotFound("message"));
             }
-            let record = rows::message_by_id(&tx, &message_id)?;
-            let account_id = rows::account_for_chat(&tx, &record.chat_id)?;
-            events::append(
-                &tx,
-                &account_id,
-                Some(record.chat_id.as_str()),
-                "message.updated",
-                serde_json::to_value(&record)?,
-                now_ms(),
-            )?;
             tx.commit()?;
             Ok(())
         })
@@ -544,15 +492,6 @@ impl Store {
                 return Err(StoreError::NotFound("message"));
             }
             let record = rows::message_by_id(&tx, &message_id)?;
-            let account_id = rows::account_for_chat(&tx, &record.chat_id)?;
-            events::append(
-                &tx,
-                &account_id,
-                Some(record.chat_id.as_str()),
-                "message.updated",
-                serde_json::to_value(&record)?,
-                now_ms(),
-            )?;
             tx.commit()?;
             Ok(record)
         })
@@ -581,23 +520,10 @@ impl Store {
         let message_id = message_id.to_owned();
         self.with_conn(move |conn| {
             let tx = conn.transaction()?;
-            let record = rows::message_by_id(&tx, &message_id)?;
-            let account_id = rows::account_for_chat(&tx, &record.chat_id)?;
+            rows::message_by_id(&tx, &message_id)?;
             tx.execute(
                 "DELETE FROM messages WHERE message_id = ?1",
                 rusqlite::params![&message_id],
-            )?;
-            let payload = serde_json::json!({
-                "message_id": &record.message_id,
-                "chat_id": &record.chat_id,
-            });
-            events::append(
-                &tx,
-                &account_id,
-                Some(record.chat_id.as_str()),
-                "message.removed",
-                payload,
-                now_ms(),
             )?;
             tx.commit()?;
             Ok(())
@@ -640,33 +566,37 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<MessageRecord>, StoreError> {
         let chat_id = chat_id.to_owned();
-        let before_sent_at = before.as_ref().map(|(sent_at, _)| *sent_at);
-        let before_id = before.as_ref().map(|(_, message_id)| message_id.clone());
         let filter = match kind {
-            RoomMediaQuery::Media => "kind IN ('image', 'video')",
-            RoomMediaQuery::Files => "kind IN ('file', 'audio', 'voice')",
-            RoomMediaQuery::Links => "(body LIKE '%http://%' OR body LIKE '%https://%')",
+            RoomMediaQuery::Media => ROOM_MEDIA_MEDIA_FILTER,
+            RoomMediaQuery::Files => ROOM_MEDIA_FILES_FILTER,
+            RoomMediaQuery::Links => ROOM_MEDIA_LINKS_FILTER,
         };
         self.with_conn(move |conn| {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT * FROM messages
-                 WHERE chat_id = ?1
-                   AND deleted_at IS NULL
-                   AND {filter}
-                   AND (?2 IS NULL
-                        OR sent_at < ?2
-                        OR (sent_at = ?2 AND message_id < ?3))
-                 ORDER BY sent_at DESC, message_id DESC
-                 LIMIT ?4"
-            ))?;
-            let rows = stmt.query_map(
-                rusqlite::params![chat_id, before_sent_at, before_id, limit],
-                rows::message,
-            )?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            let rows = match before {
+                None => {
+                    let mut stmt = conn.prepare(&room_media_sql(ROOM_MEDIA_FIRST_SQL, filter))?;
+                    let rows = stmt.query_map(rusqlite::params![chat_id, limit], rows::message)?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+                }
+                Some((sent_at, message_id)) => {
+                    let mut stmt = conn.prepare(&room_media_sql(ROOM_MEDIA_AFTER_SQL, filter))?;
+                    let rows = stmt.query_map(
+                        rusqlite::params![chat_id, sent_at, message_id, limit],
+                        rows::message,
+                    )?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+                }
+            };
+            Ok(rows)
         })
         .await
     }
+}
+
+/// `ROOM_MEDIA_*_SQL` with its kind predicate substituted. `filter` is one of the three
+/// `ROOM_MEDIA_*_FILTER` constants, so this never interpolates caller text into SQL.
+fn room_media_sql(template: &str, filter: &str) -> String {
+    template.replace("{filter}", filter)
 }
 
 fn find_existing(
@@ -818,4 +748,182 @@ fn fts_query(raw: &str) -> Option<String> {
         return None;
     }
     Some(terms.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+    use rusqlite::types::ToSql;
+
+    use super::{
+        MIRROR_MESSAGES_SQL, PAGE_MESSAGES_AFTER_SQL, PAGE_MESSAGES_FIRST_SQL,
+        ROOM_MEDIA_AFTER_SQL, ROOM_MEDIA_FILES_FILTER, ROOM_MEDIA_FIRST_SQL,
+        ROOM_MEDIA_LINKS_FILTER, ROOM_MEDIA_MEDIA_FILTER, room_media_sql,
+    };
+    use crate::migrate::migrate;
+
+    /// The `detail` column of every plan row for `sql`, joined for readable assertion messages.
+    fn plan(conn: &Connection, sql: &str, params: &[&dyn ToSql]) -> String {
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("prepare plan");
+        let rows = stmt
+            .query_map(params, |row| row.get::<_, String>(3))
+            .expect("run plan");
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .expect("plan rows")
+            .join(" | ")
+    }
+
+    fn migrated() -> Connection {
+        let mut conn = Connection::open_in_memory().expect("open");
+        migrate(&mut conn).expect("migrate");
+        conn
+    }
+
+    #[test]
+    fn paged_timeline_seeks_the_chat_index_at_the_cursor() {
+        let conn = migrated();
+        let cursor: i64 = 1_000;
+        let detail = plan(
+            &conn,
+            PAGE_MESSAGES_AFTER_SQL,
+            &[&"chat", &cursor, &"message", &50u32],
+        );
+        assert!(
+            detail.contains("SEARCH messages USING INDEX idx_messages_chat_sent"),
+            "the cursor page must seek the chat+time index, not scan the table: {detail}"
+        );
+        assert!(
+            detail.contains("sent_at<"),
+            "the cursor must bound sent_at so the index is entered at the cursor instead of \
+             walked from the newest row: {detail}"
+        );
+
+        // The predicate this replaced: the `?N IS NULL OR ...` arm leaves SQLite no bound it can
+        // seek on, which is why the page cost grew with paging depth. Asserting it here keeps the
+        // two forms distinguishable, so the test above cannot pass by accident.
+        let legacy = plan(
+            &conn,
+            "SELECT * FROM messages
+             WHERE chat_id = ?1
+               AND (?2 IS NULL OR sent_at < ?2 OR (sent_at = ?2 AND message_id < ?3))
+             ORDER BY sent_at DESC, message_id DESC
+             LIMIT ?4",
+            &[&"chat", &cursor, &"message", &50u32],
+        );
+        assert!(
+            !legacy.contains("sent_at<"),
+            "the disjunctive cursor must stay unseekable, or this test proves nothing: {legacy}"
+        );
+    }
+
+    /// Every kind filter keeps the cursor seek. The media list had the same disjunctive cursor as
+    /// the timeline, and its result test cannot tell the two predicates apart, so the plan is
+    /// pinned here for each filter.
+    #[test]
+    fn room_media_cursor_seeks_the_chat_index_for_every_kind() {
+        let conn = migrated();
+        let cursor: i64 = 1_000;
+        for filter in [
+            ROOM_MEDIA_MEDIA_FILTER,
+            ROOM_MEDIA_FILES_FILTER,
+            ROOM_MEDIA_LINKS_FILTER,
+        ] {
+            let detail = plan(
+                &conn,
+                &room_media_sql(ROOM_MEDIA_AFTER_SQL, filter),
+                &[&"chat", &cursor, &"message", &50u32],
+            );
+            assert!(
+                detail.contains("SEARCH messages USING INDEX idx_messages_chat_sent"),
+                "{filter}: must seek the chat+time index, not scan the table: {detail}"
+            );
+            assert!(
+                detail.contains("sent_at<"),
+                "{filter}: the cursor must bound sent_at: {detail}"
+            );
+        }
+
+        // The replaced form, per filter, must stay unseekable — otherwise the asserts above prove
+        // nothing.
+        for filter in [
+            ROOM_MEDIA_MEDIA_FILTER,
+            ROOM_MEDIA_FILES_FILTER,
+            ROOM_MEDIA_LINKS_FILTER,
+        ] {
+            let legacy = room_media_sql(
+                "SELECT * FROM messages
+                 WHERE chat_id = ?1
+                   AND deleted_at IS NULL
+                   AND {filter}
+                   AND (?2 IS NULL OR sent_at < ?2 OR (sent_at = ?2 AND message_id < ?3))
+                 ORDER BY sent_at DESC, message_id DESC
+                 LIMIT ?4",
+                filter,
+            );
+            let detail = plan(&conn, &legacy, &[&"chat", &cursor, &"message", &50u32]);
+            assert!(
+                !detail.contains("sent_at<"),
+                "{filter}: the disjunctive cursor must stay unseekable, or this test proves \
+                 nothing: {detail}"
+            );
+        }
+    }
+
+    #[test]
+    fn room_media_first_page_reads_the_chat_index_in_order() {
+        let conn = migrated();
+        for filter in [
+            ROOM_MEDIA_MEDIA_FILTER,
+            ROOM_MEDIA_FILES_FILTER,
+            ROOM_MEDIA_LINKS_FILTER,
+        ] {
+            let detail = plan(
+                &conn,
+                &room_media_sql(ROOM_MEDIA_FIRST_SQL, filter),
+                &[&"chat", &50u32],
+            );
+            assert!(
+                detail.contains("USING INDEX idx_messages_chat_sent"),
+                "{filter}: the first page must come from the chat+time index: {detail}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_timeline_page_reads_the_chat_index_in_order() {
+        let conn = migrated();
+        let detail = plan(&conn, PAGE_MESSAGES_FIRST_SQL, &[&"chat", &50u32]);
+        assert!(
+            detail.contains("USING INDEX idx_messages_chat_sent"),
+            "the first page must come from the chat+time index: {detail}"
+        );
+    }
+
+    /// PERF-5: the mirror asks for a global newest-first slice, which had no ordered access path
+    /// until 0008. The index walk is the whole fix, so it is asserted on the plan — and the
+    /// assertion is proven load-bearing by dropping the index and watching the sort come back.
+    #[test]
+    fn mirror_listing_walks_the_time_index_without_a_sort() {
+        let conn = migrated();
+        let detail = plan(&conn, MIRROR_MESSAGES_SQL, &[&50_000u32]);
+        assert!(
+            detail.contains("USING INDEX idx_messages_mirror_time"),
+            "the mirror must take its order from the time index: {detail}"
+        );
+        assert!(
+            !detail.contains("TEMP B-TREE"),
+            "the mirror must not sort the whole table per call: {detail}"
+        );
+
+        conn.execute_batch("DROP INDEX idx_messages_mirror_time")
+            .expect("drop the index for the contrast");
+        let without = plan(&conn, MIRROR_MESSAGES_SQL, &[&50_000u32]);
+        assert!(
+            without.contains("TEMP B-TREE FOR ORDER BY"),
+            "without the index the planner must fall back to a sort, or this test proves \
+             nothing: {without}"
+        );
+    }
 }

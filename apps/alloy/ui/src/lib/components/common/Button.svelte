@@ -53,7 +53,7 @@
   class:icon-only={!!icon && !children}
 >
   {#if icon}
-    <Icon {icon} size={iconSizes[size] || 20} strokeWidth={1.5} />
+    <Icon {icon} size={iconSizes[size] || 20} strokeWidth={1.75} />
   {/if}
   {#if children}
     {@render children()}
@@ -120,10 +120,10 @@
     border-color: transparent;
   }
   .variant-danger {
-    /* The dedicated fill keeps the on-accent label at 4.5:1; status.error itself is tuned for
-       error TEXT on every surface (A11Y-09). */
+    /* The dedicated fill keeps the white label at 4.5:1; status.error itself is tuned for
+       error TEXT on every surface (A11Y-09), while text.on_accent is Ink for Copper (ADR 0023). */
     background-color: var(--alloy-danger-fill, var(--alloy-color-status-error));
-    color: var(--alloy-color-text-on-accent);
+    color: var(--alloy-danger-text);
     border-color: transparent;
   }
   @media (hover: hover) {

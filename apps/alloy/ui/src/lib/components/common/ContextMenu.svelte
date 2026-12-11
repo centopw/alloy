@@ -821,10 +821,8 @@
     padding: 5px; /* token-audit: menu inset, tighter than the 8px step */
     border: 1px solid var(--alloy-glass-rim);
     border-radius: var(--alloy-glass-radius-panel);
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter-strong);
-    backdrop-filter: var(--alloy-glass-filter-strong);
-    box-shadow: var(--alloy-glass-shadow), var(--alloy-glass-highlight);
+    background: var(--alloy-glass-fill-strong);
+    box-shadow: var(--alloy-glass-shadow);
     color: var(--alloy-color-text-primary);
     font-family: var(--alloy-typography-font-family-sans);
     font-size: var(--alloy-typography-size-base);

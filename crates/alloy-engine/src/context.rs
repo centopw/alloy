@@ -10,12 +10,14 @@ use alloy_store::Store;
 use base64::Engine as _;
 
 use crate::accounts::AccountManager;
+use crate::archive::ArchiveWriter;
 use crate::error::{EngineError, map_store};
 use crate::factory::ConnectorFactory;
 use crate::login::LoginManager;
-use crate::projection::{ChangeBus, TimelineRegistry};
+use crate::projection::{ChangeBus, ProjectionCounters, RoomListRegistry, TimelineRegistry};
 use crate::registry::SubscriptionRegistry;
 use crate::sink::EventSink;
+use crate::{cache, maintenance, sweep};
 
 /// Secret under which the store's sealing key is kept in the platform secret store.
 pub const STORE_KEY_SECRET: &str = "alloy.store.key.v1";
@@ -45,6 +47,9 @@ pub struct EngineContext {
     pub store: Store,
     /// One actor and one outbox worker per connected account.
     pub accounts: AccountManager,
+    /// The background writer that copies full-size downloads into the archive. Idle until the
+    /// user enables the archive.
+    pub archive: ArchiveWriter,
     /// Login attempts waiting for the user's next answer.
     pub logins: LoginManager,
     /// Builds the connector for a network this build can reach.
@@ -53,6 +58,10 @@ pub struct EngineContext {
     pub bus: ChangeBus,
     /// Open timeline windows, one per subscribed chat.
     pub timelines: TimelineRegistry,
+    /// The open room-list window, kept so a lagged webview can be handed its full state.
+    pub room_list: RoomListRegistry,
+    /// Work counters the projection tests assert on.
+    pub counters: ProjectionCounters,
     /// Serialises read-modify-write cycles on `settings.json`, which the settings and sync
     /// handlers both write. A per-handler lock would not: two handles mean two locks.
     pub settings_lock: Arc<Mutex<()>>,
@@ -82,6 +91,35 @@ impl EngineContext {
         // No connector is running yet: a directory with no stored account belongs to a login
         // attempt that died before finishing, and nothing will ever use it.
         context.remove_orphan_account_dirs().await;
+        // Startup housekeeping, before any account restores: litter and unreferenced cache files
+        // go, then the cap is applied. Both are one directory listing plus one bounded store
+        // query, so they belong on the open path; a failure only leaves the cache as it was.
+        match sweep::sweep(&context).await {
+            Ok(report) if report != sweep::SweepReport::default() => tracing::info!(
+                partials_removed = report.partials_removed,
+                orphans_removed = report.orphans_removed,
+                rows_cleared = report.rows_cleared,
+                "media cache swept"
+            ),
+            Ok(_) => {}
+            Err(err) => tracing::warn!(message = %err.message, "media cache sweep failed"),
+        }
+        if let Err(err) = cache::enforce_cap(&context).await {
+            tracing::warn!(message = %err.message, "cannot enforce the media cache cap");
+        }
+        // One-shot, idempotent: mutations no longer append (PERF-2), so whatever log an older
+        // build left is dead weight and its pages are reclaimed in the background below.
+        match context.store.purge_event_log().await {
+            Ok(0) => {}
+            Ok(deleted) => tracing::info!(rows = deleted, "purged the dead change feed"),
+            Err(err) => tracing::warn!(message = %err, "cannot purge the change feed"),
+        }
+        // Spawned, never awaited: a VACUUM over a multi-gigabyte database must not delay the
+        // window, and a failure is simply retried at the next startup.
+        maintenance::spawn_reclaim(&context);
+        // The archive worker starts only when the user enabled the archive, and its backfill pass
+        // runs inside the task so open never waits for it.
+        crate::archive::start_if_enabled(&context);
         Ok(context)
     }
 
@@ -102,10 +140,13 @@ impl EngineContext {
             background: true,
             store,
             accounts: AccountManager::new(),
+            archive: ArchiveWriter::new(),
             logins: LoginManager::new(),
             factory,
             bus: ChangeBus::new(),
             timelines: TimelineRegistry::new(),
+            room_list: RoomListRegistry::new(),
+            counters: ProjectionCounters::new(),
             settings_lock: Arc::new(Mutex::new(())),
             attachments: Arc::new(Mutex::new(AttachmentAllowlist::default())),
             unrestricted_attachments: false,

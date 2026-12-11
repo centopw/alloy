@@ -39,14 +39,14 @@ impl GroupHandler for MediaHandler {
     ) -> Result<EngineResponse, EngineError> {
         let name = command_name(&cmd);
         match cmd {
-            // `kind` distinguishes thumbnails from full files for networks that expose both. The
-            // connector contract carries one media reference, so both are served from the cache
-            // entry the full file created.
+            // `kind` distinguishes thumbnails from full files. A thumbnail is its own cache entry
+            // and its own network reference; when neither exists, or the fetch fails (an expired
+            // preview URL), it falls back to the full file — never an error.
             EngineCommand::GetMedia {
                 source,
-                kind: _kind,
+                kind,
                 mime_type,
-            } => get_media(ctx, &source, mime_type).await,
+            } => get_media(ctx, &source, &kind, mime_type).await,
             EngineCommand::SendAttachment {
                 room_id,
                 file_path,
@@ -57,9 +57,9 @@ impl GroupHandler for MediaHandler {
             EngineCommand::SendVoice {
                 room_id,
                 file_path,
-                duration_ms: _duration_ms,
+                duration_ms,
                 txn_id,
-            } => send_voice(ctx, &room_id, file_path, txn_id).await,
+            } => send_voice(ctx, &room_id, file_path, duration_ms, txn_id).await,
             _ => Err(EngineError::invalid_argument(format!(
                 "Command '{}' does not belong to the Media group",
                 name
@@ -71,6 +71,7 @@ impl GroupHandler for MediaHandler {
 async fn get_media(
     ctx: &EngineContext,
     source: &MediaSource,
+    kind: &str,
     mime_type: Option<String>,
 ) -> Result<EngineResponse, EngineError> {
     let record = ctx
@@ -80,21 +81,109 @@ async fn get_media(
         .map_err(map_store)?
         .ok_or_else(|| EngineError::not_found(format!("media '{}'", source.media_id)))?;
 
-    let cached = record
+    if kind == "thumbnail"
+        && let Some(response) = cached_thumbnail(ctx, &record).await?
+    {
+        return Ok(response);
+    }
+
+    if let Some(path) = record
         .local_path
         .as_deref()
-        .filter(|path| Path::new(*path).is_file());
-    if let Some(path) = cached {
+        .filter(|path| Path::new(*path).is_file())
+    {
+        crate::cache::touch(Path::new(path));
         return Ok(EngineResponse::Media {
             path: path.to_string(),
         });
+    }
+
+    // A cache miss for a full file goes to the archive before the network, and only for a full
+    // file: the thumbnail fallback path must never reassemble a multi-gigabyte entry.
+    if kind != "thumbnail" {
+        let mime = record.mime.as_deref().or(mime_type.as_deref());
+        if let Some(path) = crate::archive::restore_to_cache(ctx, &record.media_id, mime).await {
+            return Ok(EngineResponse::Media { path });
+        }
     }
 
     let runtime = support::runtime_for(ctx, &record.account_id).await?;
     // The network's own type names the file; the caller's is only a fallback. A video asked for
     // as a picture must not be cached as `.jpg`.
     let mime = record.mime.as_deref().or(mime_type.as_deref());
-    let extension = cache_extension(mime);
+    let media = media_ref(&record, mime);
+    // Only a genuine full-file download is archived; a thumbnail that fell back to the full file
+    // is a grid tile, and a tile never writes a copy into the user's folder.
+    let path = download(
+        ctx,
+        &runtime,
+        &record.media_id,
+        media,
+        mime,
+        kind != "thumbnail",
+    )
+    .await?;
+    Ok(EngineResponse::Media { path })
+}
+
+/// Serves the cached thumbnail when the row has one, touching it for the eviction order.
+async fn cached_thumbnail(
+    ctx: &EngineContext,
+    record: &MediaRecord,
+) -> Result<Option<EngineResponse>, EngineError> {
+    if let Some(path) = record
+        .thumbnail_path
+        .as_deref()
+        .filter(|path| Path::new(*path).is_file())
+    {
+        crate::cache::touch(Path::new(path));
+        return Ok(Some(EngineResponse::Media {
+            path: path.to_string(),
+        }));
+    }
+    let Some(thumbnail_ref) = record.thumbnail_ref.as_deref() else {
+        return Ok(None);
+    };
+    let Some(runtime) = ctx.accounts.get(&record.account_id).await else {
+        return Ok(None);
+    };
+    // The preview's own type names the cached thumbnail; a jpeg preview on a video row is
+    // `.jpg`, never `.mp4`.
+    let mime = record.thumbnail_mime.as_deref().unwrap_or("image/jpeg");
+    let media = MediaRef {
+        remote_ref: thumbnail_ref.to_string(),
+        mime: mime.to_string(),
+        size_bytes: None,
+        width: record.width.and_then(|value| u32::try_from(value).ok()),
+        height: record.height.and_then(|value| u32::try_from(value).ok()),
+        duration_ms: None,
+        file_name: None,
+        thumbnail: None,
+    };
+    match download_thumbnail(ctx, &runtime, &record.media_id, media, mime).await {
+        Ok(path) => Ok(Some(EngineResponse::Media { path })),
+        Err(err) => {
+            // An expired Messenger preview URL or a dropped connection is not a failure: fall
+            // back to the full file and let the next view retry the preview.
+            tracing::debug!(
+                media_id = %record.media_id,
+                message = %err.message,
+                "thumbnail fetch failed; serving the full file"
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// Downloads `media` into the cache under `<media_id>.<ext>` and records the path.
+async fn download(
+    ctx: &EngineContext,
+    runtime: &std::sync::Arc<crate::accounts::AccountRuntime>,
+    media_id: &str,
+    media: MediaRef,
+    mime: Option<&str>,
+    archive: bool,
+) -> Result<String, EngineError> {
     let media_dir = ctx.media_dir();
     std::fs::create_dir_all(&media_dir).map_err(|err| {
         EngineError::internal_error(format!(
@@ -102,12 +191,11 @@ async fn get_media(
             media_dir.display()
         ))
     })?;
-    let destination = media_dir.join(format!("{}.{}", record.media_id, extension));
-    let media = media_ref(&record, mime);
+    let destination = media_dir.join(format!("{media_id}.{}", cache_extension(mime)));
     // Download beside the final name and rename: two requests for the same media (an avatar at
     // two sizes, a tile and its lightbox) must never truncate a file the webview is reading, and
     // a failed download must not leave a partial file under the final name.
-    let partial = media_dir.join(format!("{}.{}.part", record.media_id, uuid::Uuid::new_v4()));
+    let partial = media_dir.join(format!("{media_id}.{}.part", uuid::Uuid::new_v4()));
     let fetched = runtime.connector.fetch_media(&media, &partial).await;
     if let Err(err) = fetched {
         let _ = std::fs::remove_file(&partial);
@@ -122,15 +210,59 @@ async fn get_media(
 
     let path = destination.to_string_lossy().into_owned();
     ctx.store
-        .set_media_local_path(
-            &record.media_id,
-            Some(path.clone()),
-            None,
-            Some(support::now_ms()),
-        )
+        .set_media_local_path(media_id, Some(path.clone()), None, Some(support::now_ms()))
         .await
         .map_err(map_store)?;
-    Ok(EngineResponse::Media { path })
+    if let Err(err) = crate::cache::enforce_cap(ctx).await {
+        tracing::warn!(message = %err.message, "cannot enforce the media cache cap");
+    }
+    // Handing the file to the background writer is all `GetMedia` does for the archive: the
+    // download is complete at this point, and an archive failure never fails it.
+    if archive {
+        ctx.archive.queue(media_id);
+    }
+    Ok(path)
+}
+
+/// Downloads a thumbnail into the cache under `<media_id>.t.<ext>` and records it on the
+/// thumbnail columns only.
+async fn download_thumbnail(
+    ctx: &EngineContext,
+    runtime: &std::sync::Arc<crate::accounts::AccountRuntime>,
+    media_id: &str,
+    media: MediaRef,
+    mime: &str,
+) -> Result<String, EngineError> {
+    let media_dir = ctx.media_dir();
+    std::fs::create_dir_all(&media_dir).map_err(|err| {
+        EngineError::internal_error(format!(
+            "cannot create the media cache {}: {err}",
+            media_dir.display()
+        ))
+    })?;
+    let destination = media_dir.join(format!("{media_id}.t.{}", cache_extension(Some(mime))));
+    let partial = media_dir.join(format!("{media_id}.t.{}.part", uuid::Uuid::new_v4()));
+    let fetched = runtime.connector.fetch_media(&media, &partial).await;
+    if let Err(err) = fetched {
+        let _ = std::fs::remove_file(&partial);
+        return Err(map_connector(err));
+    }
+    std::fs::rename(&partial, &destination).map_err(|err| {
+        EngineError::internal_error(format!(
+            "cannot store the thumbnail file {}: {err}",
+            destination.display()
+        ))
+    })?;
+
+    let path = destination.to_string_lossy().into_owned();
+    ctx.store
+        .set_media_thumbnail_path(media_id, Some(path.clone()), Some(mime.to_string()))
+        .await
+        .map_err(map_store)?;
+    if let Err(err) = crate::cache::enforce_cap(ctx).await {
+        tracing::warn!(message = %err.message, "cannot enforce the media cache cap");
+    }
+    Ok(path)
 }
 
 async fn send_attachment(
@@ -152,19 +284,15 @@ async fn send_attachment(
             path.display()
         )));
     }
-    let too_large = runtime
-        .capabilities
-        .max_upload_bytes
-        .filter(|max| metadata.len() > *max);
-    if let Some(max) = too_large {
-        return Err(EngineError::not_supported(format!(
-            "attachments larger than {max} bytes"
-        )));
-    }
+    check_upload_limit(&runtime, metadata.len())?;
 
     let kind = support::kind_for_mime(mime_type.as_deref());
     let file_name = support::file_name_of(&file_path);
     let display_body = body.clone().or_else(|| file_name.clone());
+    // The shell hands the engine a picked path it may prune, and on a desktop the user may move or
+    // delete the original while the send waits in the outbox. Copying here, like `send_voice`, is
+    // what makes the queue self-contained; a `temporary` copy is deleted once the send is final.
+    let stored = copy_into_store(ctx, &path, "attachments")?;
     let draft = OutgoingDraft {
         kind,
         body: display_body,
@@ -172,13 +300,19 @@ async fn send_attachment(
         reply_to: None,
         txn_id,
         attachment: Some(OutboxAttachment {
-            path: file_path,
+            path: stored.to_string_lossy().into_owned(),
             mime: mime_type,
             file_name,
-            temporary: false,
+            temporary: true,
+            voice: false,
+            duration_ms: None,
         }),
     };
-    let txn_id = support::queue_message(ctx, &chat, &account, draft).await?;
+    let queued = support::queue_message(ctx, &chat, &account, draft).await;
+    if queued.is_err() {
+        let _ = std::fs::remove_file(&stored);
+    }
+    let txn_id = queued?;
     Ok(EngineResponse::MessageQueued { txn_id })
 }
 
@@ -186,6 +320,7 @@ async fn send_voice(
     ctx: &EngineContext,
     room_id: &alloy_protocol::RoomId,
     file_path: String,
+    duration_ms: u64,
     txn_id: Option<String>,
 ) -> Result<EngineResponse, EngineError> {
     let (chat, account, runtime) = support::chat_and_runtime(ctx, room_id).await?;
@@ -193,8 +328,18 @@ async fn send_voice(
         return Err(EngineError::not_supported("voice"));
     }
     let source = checked_file(ctx, &file_path)?;
-    let stored = copy_into_store(ctx, &source)?;
+    // The same network limit `SendAttachment` applies: a clip the network would refuse must fail
+    // here, before the file is copied and queued, not after a pointless upload attempt.
+    let metadata = std::fs::metadata(&source).map_err(|err| {
+        EngineError::invalid_argument(format!("cannot read {}: {err}", source.display()))
+    })?;
+    check_upload_limit(&runtime, metadata.len())?;
+    let stored = copy_into_store(ctx, &source, "voice")?;
     let file_name = support::file_name_of(&file_path);
+    // The MIME comes from the extension the recorder chose, so the connector knows what it has
+    // before reading the bytes; the duration is the recorder's own count, which Telegram needs to
+    // render a voice note at all.
+    let mime = support::voice_mime(&file_path);
     let draft = OutgoingDraft {
         kind: StoreMessageKind::Voice,
         body: file_name.clone(),
@@ -203,22 +348,45 @@ async fn send_voice(
         txn_id,
         attachment: Some(OutboxAttachment {
             path: stored.to_string_lossy().into_owned(),
-            mime: None,
+            mime,
             file_name,
             temporary: true,
+            voice: true,
+            duration_ms: u32::try_from(duration_ms).ok(),
         }),
     };
     let txn_id = support::queue_message(ctx, &chat, &account, draft).await?;
     Ok(EngineResponse::MessageQueued { txn_id })
 }
 
-/// Copies a recorded voice note into the engine's own directory, so the queue survives the user
-/// moving or deleting the original before the upload happens.
-fn copy_into_store(ctx: &EngineContext, source: &Path) -> Result<PathBuf, EngineError> {
-    let directory = ctx.media_dir().join("voice");
+/// Refuses a file the network's upload limit cannot take, before any byte is read or queued.
+fn check_upload_limit(
+    runtime: &crate::accounts::AccountRuntime,
+    size: u64,
+) -> Result<(), EngineError> {
+    let Some(max) = runtime.capabilities.max_upload_bytes else {
+        return Ok(());
+    };
+    if size > max {
+        return Err(EngineError::not_supported(format!(
+            "attachments larger than {max} bytes"
+        )));
+    }
+    Ok(())
+}
+
+/// Copies a picked file into the engine's own directory, so the queue survives the user moving or
+/// deleting the original — and, for a shell pick, survives the pick cache pruning it — before the
+/// upload happens.
+fn copy_into_store(
+    ctx: &EngineContext,
+    source: &Path,
+    subdirectory: &str,
+) -> Result<PathBuf, EngineError> {
+    let directory = ctx.media_dir().join(subdirectory);
     std::fs::create_dir_all(&directory).map_err(|err| {
         EngineError::internal_error(format!(
-            "cannot create the voice note directory {}: {err}",
+            "cannot create the attachment directory {}: {err}",
             directory.display()
         ))
     })?;
@@ -267,19 +435,203 @@ fn media_ref(record: &MediaRecord, mime: Option<&str>) -> MediaRef {
             .duration_ms
             .and_then(|value| u64::try_from(value).ok()),
         file_name: record.file_name.clone(),
+        thumbnail: None,
     }
 }
 
-fn cache_extension(mime: Option<&str>) -> &'static str {
+/// The file extension a cache entry gets for `mime`. Every type the connectors emit has one, so
+/// a downloaded file never lands as `.bin`: the webview decides how to render by extension first,
+/// and a photo named `.bin` opens as a download instead of an image.
+pub(crate) fn cache_extension(mime: Option<&str>) -> &'static str {
     match mime.unwrap_or_default() {
         "image/jpeg" | "image/jpg" => "jpg",
         "image/png" => "png",
         "image/gif" => "gif",
         "image/webp" => "webp",
+        "image/heic" | "image/heif" => "heic",
         "video/mp4" => "mp4",
-        "audio/ogg" | "audio/opus" => "ogg",
+        "video/quicktime" => "mov",
+        "video/webm" => "webm",
+        "video/x-matroska" => "mkv",
+        "audio/ogg" | "audio/opus" | "audio/oga" => "ogg",
         "audio/mpeg" => "mp3",
+        "audio/mp4" | "audio/m4a" => "m4a",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "audio/flac" => "flac",
         "application/pdf" => "pdf",
+        "application/zip" => "zip",
+        "text/plain" => "txt",
         _ => "bin",
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use std::io::Write as _;
+
+    use std::sync::Arc;
+
+    use alloy_connector::ConnectorError;
+    use alloy_storage::InMemorySecretStore;
+    use alloy_store::{
+        AccountState, ChatKind as StoreChatKind, ChatUpsert, Network, NewAccount, Store,
+    };
+
+    use super::*;
+    use crate::factory::FakeConnectorFactory;
+
+    const KEY: [u8; 32] = [7; 32];
+
+    /// One case per MIME the connectors emit: Telegram's own upload table (`mime_from_name`,
+    /// crates/alloy-telegram/src/mapping.rs) plus the types the Messenger sidecar detects or
+    /// hard-codes. A missing case would silently cache a photo as `.bin`.
+    macro_rules! extension_case {
+        ($($name:ident: $mime:literal => $extension:literal;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    assert_eq!(cache_extension(Some($mime)), $extension);
+                }
+            )*
+        };
+    }
+
+    extension_case! {
+        image_jpeg_is_jpg: "image/jpeg" => "jpg";
+        image_jpg_is_jpg: "image/jpg" => "jpg";
+        image_png_is_png: "image/png" => "png";
+        image_gif_is_gif: "image/gif" => "gif";
+        image_webp_is_webp: "image/webp" => "webp";
+        image_heic_is_heic: "image/heic" => "heic";
+        image_heif_is_heic: "image/heif" => "heic";
+        video_mp4_is_mp4: "video/mp4" => "mp4";
+        video_quicktime_is_mov: "video/quicktime" => "mov";
+        video_webm_is_webm: "video/webm" => "webm";
+        video_matroska_is_mkv: "video/x-matroska" => "mkv";
+        audio_ogg_is_ogg: "audio/ogg" => "ogg";
+        audio_opus_is_ogg: "audio/opus" => "ogg";
+        audio_mpeg_is_mp3: "audio/mpeg" => "mp3";
+        audio_mp4_is_m4a: "audio/mp4" => "m4a";
+        audio_wav_is_wav: "audio/wav" => "wav";
+        audio_flac_is_flac: "audio/flac" => "flac";
+        application_pdf_is_pdf: "application/pdf" => "pdf";
+        application_zip_is_zip: "application/zip" => "zip";
+        text_plain_is_txt: "text/plain" => "txt";
+    }
+
+    #[test]
+    fn an_unknown_or_generic_type_is_cached_as_bin() {
+        assert_eq!(cache_extension(Some("application/octet-stream")), "bin");
+        assert_eq!(cache_extension(None), "bin");
+        assert_eq!(cache_extension(Some("x/unknown")), "bin");
+    }
+
+    /// The queue must own its bytes: the pick cache prunes a picked file after 24 h and the user
+    /// may delete an original at any time, while a queued send can wait far longer than both
+    /// (MEDIA-8). So `SendAttachment` copies the file at queue time, exactly as `SendVoice` does.
+    #[tokio::test]
+    async fn a_queued_attachment_survives_its_picked_file_being_deleted() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = Store::open_in_memory(KEY).expect("open store");
+        let factory = Arc::new(FakeConnectorFactory::new());
+        let ctx = EngineContext::with_store(
+            store.clone(),
+            dir.path().to_path_buf(),
+            Arc::new(InMemorySecretStore::new()) as Arc<dyn alloy_storage::SecretStore>,
+            factory.clone(),
+        );
+        let account = store
+            .insert_account(NewAccount {
+                account_id: None,
+                network: Network::Fake,
+                remote_user_id: Some("fake-self".to_string()),
+                display_name: Some("Me".to_string()),
+                state: AccountState::Active,
+            })
+            .await
+            .expect("insert account");
+        store
+            .put_secret(&account.account_id, b"alloy-fake-session:v1:fake-self")
+            .await
+            .expect("store session");
+        let chat_id = store
+            .upsert_chat(ChatUpsert {
+                account_id: account.account_id.clone(),
+                remote_chat_id: "fake-chat-direct".to_string(),
+                kind: StoreChatKind::Direct,
+                title: Some("Ada".to_string()),
+                avatar_media_id: None,
+                last_message_id: None,
+                last_activity_at: Some(1_000),
+                parent_remote_chat_id: None,
+                is_forum: false,
+            })
+            .await
+            .expect("insert chat");
+
+        crate::accounts::start_stored_account(&ctx, account.clone())
+            .await
+            .expect("start the account");
+        // The upload keeps failing, so the row stays queued with its file — what a long delay or
+        // a long offline stretch leaves behind.
+        let connector = factory.last().expect("the account's connector");
+        connector
+            .fail_sends(Some(ConnectorError::Network {
+                message: "offline".to_string(),
+            }))
+            .await;
+
+        let picked = dir.path().join("picked.bin");
+        let mut file = std::fs::File::create(&picked).expect("create picked file");
+        file.write_all(b"the bytes of the picked file")
+            .expect("write");
+        drop(file);
+        ctx.allow_attachment_path(&picked)
+            .expect("allow the pick for the engine");
+
+        let queued = send_attachment(
+            &ctx,
+            &alloy_protocol::RoomId(chat_id.clone()),
+            picked.to_string_lossy().into_owned(),
+            Some("application/octet-stream".to_string()),
+            None,
+            None,
+        )
+        .await
+        .expect("queue the attachment");
+        let EngineResponse::MessageQueued { txn_id } = queued else {
+            panic!("expected a queued message, got {queued:?}");
+        };
+
+        let row = store
+            .find_message_by_txn(&txn_id)
+            .await
+            .expect("find the echo")
+            .expect("the echo exists");
+        let path = store
+            .pending_outbox_for_chat(&row.chat_id)
+            .await
+            .expect("pending queue")
+            .iter()
+            .find_map(|item| {
+                item.payload
+                    .get("attachment")
+                    .and_then(|attachment| attachment.get("path"))
+                    .and_then(|path| path.as_str())
+                    .map(str::to_string)
+            })
+            .expect("the queued attachment path");
+
+        // What the pick cache's 24 h prune does, and what the user does when they move the
+        // original: neither may break a queued send.
+        std::fs::remove_file(&picked).expect("prune the picked file");
+        assert!(
+            std::path::Path::new(&path).is_file(),
+            "the queued send must still hold its bytes after the pick is gone (path {path})"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("read the queued copy"),
+            b"the bytes of the picked file"
+        );
     }
 }

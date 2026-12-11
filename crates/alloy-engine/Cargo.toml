@@ -44,6 +44,11 @@ uuid = { version = "1.0", features = ["v4"] }
 # Key material is wiped when the recovery escrow and the device key drop.
 zeroize = "1.8"
 
+# Free-space measurement for the SQLite reclaim (already in the workspace lockfile). Unix only:
+# the Windows equivalent is an `unsafe` Win32 call and this crate forbids unsafe code.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
 [dev-dependencies]
 alloy-connector = { path = "../alloy-connector", features = ["testing"] }
 tempfile = "3.8"
@@ -76,4 +81,19 @@ required-features = ["testing"]
 [[test]]
 name = "sync_server"
 path = "tests/sync_server.rs"
+required-features = ["testing"]
+
+[[test]]
+name = "storage"
+path = "tests/storage.rs"
+required-features = ["testing"]
+
+[[test]]
+name = "lifecycle"
+path = "tests/lifecycle.rs"
+required-features = ["testing"]
+
+[[test]]
+name = "projection"
+path = "tests/projection.rs"
 required-features = ["testing"]

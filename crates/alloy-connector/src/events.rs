@@ -94,6 +94,17 @@ pub enum ConnectorEvent {
         remote_user_id: String,
         up_to_remote_msg_id: String,
     },
+    /// Bytes of an outgoing attachment the network has taken so far, keyed by the
+    /// [`crate::OutgoingMessage::txn_id`] it belongs to.
+    ///
+    /// Progress is best-effort and droppable: a connector emits it at its own pace, the last event
+    /// carries `sent_bytes == total_bytes`, and a host that is not showing a progress bar may
+    /// discard it. A host must not treat a missing event as a stalled upload.
+    UploadProgress {
+        txn_id: String,
+        sent_bytes: u64,
+        total_bytes: u64,
+    },
     /// A participant started or stopped typing.
     Typing {
         remote_chat_id: String,

@@ -108,6 +108,7 @@ mod login;
 mod mapping;
 mod session;
 mod updates;
+mod voice;
 
 pub use config::{ConfigError, TelegramConfig};
 pub use connector::TelegramConnector;

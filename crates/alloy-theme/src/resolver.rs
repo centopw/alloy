@@ -194,6 +194,9 @@ impl ThemeResolver {
             }
         }
 
+        // 3b. Fill optional brand-kit derived defaults so custom and legacy themes stay complete
+        Self::fill_derived_defaults(&mut flat_tokens, theme.mode);
+
         // 4. Validate all color tokens parse correctly
         Self::validate_colors(&flat_tokens)?;
 
@@ -303,6 +306,18 @@ impl ThemeResolver {
                 if let Some(v) = &st.mention {
                     out.insert("color.status.mention".into(), v.clone());
                 }
+                if let Some(v) = &st.draft_bg {
+                    out.insert("color.status.draft_bg".into(), v.clone());
+                }
+                if let Some(v) = &st.sending_bg {
+                    out.insert("color.status.sending_bg".into(), v.clone());
+                }
+                if let Some(v) = &st.failed_bg {
+                    out.insert("color.status.failed_bg".into(), v.clone());
+                }
+                if let Some(v) = &st.sent_bg {
+                    out.insert("color.status.sent_bg".into(), v.clone());
+                }
             }
             if let Some(b) = &c.bubble {
                 if let Some(own) = &b.own {
@@ -331,6 +346,23 @@ impl ThemeResolver {
                 }
                 if let Some(v) = &bd.floating {
                     out.insert("color.border.floating".into(), v.clone());
+                }
+                if let Some(v) = &bd.hairline {
+                    out.insert("color.border.hairline".into(), v.clone());
+                }
+            }
+            if let Some(src) = &c.source {
+                if let Some(v) = &src.telegram {
+                    out.insert("color.source.telegram".into(), v.clone());
+                }
+                if let Some(v) = &src.telegram_text {
+                    out.insert("color.source.telegram_text".into(), v.clone());
+                }
+                if let Some(v) = &src.messenger {
+                    out.insert("color.source.messenger".into(), v.clone());
+                }
+                if let Some(v) = &src.messenger_text {
+                    out.insert("color.source.messenger_text".into(), v.clone());
                 }
             }
             if let Some(u) = &c.user {
@@ -547,7 +579,85 @@ impl ThemeResolver {
         }
         out.insert("chat.background".into(), "none".into());
 
+        if let Some(icon) = &tokens.icon
+            && let Some(v) = &icon.stroke_width
+        {
+            out.insert("icon.stroke_width".into(), v.clone());
+        }
+
         Ok(())
+    }
+
+    /// Populate optional brand-kit tokens (ADR 0023) when a theme does not set them explicitly,
+    /// keeping third-party and pre-0023 themes valid without requiring schema edits.
+    fn fill_derived_defaults(out: &mut BTreeMap<String, String>, mode: ThemeMode) {
+        let is_light = matches!(mode, ThemeMode::Light);
+
+        // Hairline defaults to border.subtle so every flat pane boundary has one token.
+        if !out.contains_key("color.border.hairline")
+            && let Some(subtle) = out.get("color.border.subtle").cloned()
+        {
+            out.insert("color.border.hairline".into(), subtle);
+        }
+
+        // Source dot hues are fixed by the Alloy brand kit; text tones adapt by theme mode so
+        // they always clear 4.5:1 on both canvas and panel.
+        out.entry("color.source.telegram".into())
+            .or_insert_with(|| "#269bd0".into());
+        out.entry("color.source.telegram_text".into())
+            .or_insert_with(|| {
+                if is_light {
+                    "#17678f".into()
+                } else {
+                    "#5cbce8".into()
+                }
+            });
+        out.entry("color.source.messenger".into())
+            .or_insert_with(|| "#e87776".into());
+        out.entry("color.source.messenger_text".into())
+            .or_insert_with(|| {
+                if is_light {
+                    "#a83b3a".into()
+                } else {
+                    "#f29a99".into()
+                }
+            });
+
+        // Message state tints (Draft, Sending, Failed, Sent).
+        out.entry("color.status.draft_bg".into())
+            .or_insert_with(|| {
+                if is_light {
+                    "#f7efe5".into()
+                } else {
+                    "#2b2520".into()
+                }
+            });
+        out.entry("color.status.sending_bg".into())
+            .or_insert_with(|| {
+                if is_light {
+                    "#f9ede0".into()
+                } else {
+                    "#362b21".into()
+                }
+            });
+        out.entry("color.status.failed_bg".into())
+            .or_insert_with(|| {
+                if is_light {
+                    "#fce9e9".into()
+                } else {
+                    "#3d2224".into()
+                }
+            });
+        out.entry("color.status.sent_bg".into()).or_insert_with(|| {
+            if is_light {
+                "#e9f2ed".into()
+            } else {
+                "#1f3028".into()
+            }
+        });
+
+        out.entry("icon.stroke_width".into())
+            .or_insert_with(|| "1.75".into());
     }
 
     /// Validate that all color tokens parse as valid colors.
@@ -719,18 +829,63 @@ impl ThemeResolver {
             7.0,
         );
 
-        // The destructive button keeps on-accent text on the derived `--alloy-danger-fill`
-        // (status.error mixed 70% with black, A11Y-09). status.error itself is tuned for text, so
-        // it is too light to carry a white label on its own.
-        if let (Some(on_accent), Some(error)) = (
-            c.token("color.text.on_accent"),
-            c.token("color.status.error"),
-        ) {
+        // The destructive button paints white text (`--alloy-danger-text`) on the derived
+        // `--alloy-danger-fill` (status.error mixed 70% with black, A11Y-09). status.error itself
+        // is tuned for text; darkening it keeps the white label above 4.5:1 even when a theme's
+        // primary accent fill uses dark ink text (ADR 0023 Copper + Ink).
+        if let Some(error) = c.token("color.status.error") {
             let fill = ThemeResolver::danger_fill(&error.color);
+            let label = Color::parse(DANGER_TEXT).unwrap_or(Color::new(1.0, 1.0, 1.0, 1.0));
             c.add(
                 "text_on_accent_danger_fill",
-                on_accent,
+                ReportedColor::derived("derived:danger-text", label),
                 ReportedColor::derived("derived:danger-fill", fill),
+                4.5,
+                7.0,
+            );
+        }
+
+        // Source text labels must clear 4.5:1 on both canvas and panel (ADR 0023).
+        for (source_name, token_path) in [
+            ("telegram", "color.source.telegram_text"),
+            ("messenger", "color.source.messenger_text"),
+        ] {
+            c.pair(
+                &format!("source_{}_text_on_canvas", source_name),
+                token_path,
+                "color.surface.canvas",
+                4.5,
+                7.0,
+            );
+            c.pair(
+                &format!("source_{}_text_on_panel", source_name),
+                token_path,
+                "color.surface.panel",
+                4.5,
+                7.0,
+            );
+        }
+
+        // Selected chat rows and highlighted items paint primary text on accent.subtle (ADR 0023).
+        c.pair(
+            "text_primary_on_accent_subtle",
+            "color.text.primary",
+            "color.accent.subtle",
+            4.5,
+            7.0,
+        );
+
+        // Message state tints carry primary text (Draft, Sending, Failed, Sent).
+        for (state_name, bg_path) in [
+            ("draft", "color.status.draft_bg"),
+            ("sending", "color.status.sending_bg"),
+            ("failed", "color.status.failed_bg"),
+            ("sent", "color.status.sent_bg"),
+        ] {
+            c.pair(
+                &format!("text_primary_on_status_{}_bg", state_name),
+                "color.text.primary",
+                bg_path,
                 4.5,
                 7.0,
             );
@@ -844,29 +999,20 @@ impl ThemeResolver {
         )
     }
 
-    /// Worst-case backdrop of the translucent chrome and conversation panes (A11Y-14).
+    /// Backdrop of the chrome and conversation panes (A11Y-14 / ADR 0023).
     ///
-    /// The recipe comes from ADR 0014 / `tokens.css`: a pane fill (86% light / 80% dark for the
-    /// chrome, 92% / 84% for the conversation) over the aurora's strongest bloom. The bloom is the
-    /// accent-primary radial at its peak alpha (82% light / 42% dark) composited over the canvas,
-    /// which is the point of the aurora that moves the backdrop furthest from the theme surface.
+    /// ADR 0023 replaced ADR 0014's aurora and translucent chrome with flat, opaque surfaces
+    /// separated by hairlines: chrome paints `color.surface.panel` at 100% opacity and the
+    /// conversation paints `color.surface.canvas` at 100% opacity. The `*_on_chrome_worst` and
+    /// `*_on_chat_worst` pair names are preserved so the A11Y-14 contract stays enforced across
+    /// every built-in and custom theme.
     fn worst_case_materials(
         flat_tokens: &BTreeMap<String, String>,
-        mode: ThemeMode,
+        _mode: ThemeMode,
     ) -> Option<(Color, Color)> {
         let canvas = token_color(flat_tokens, "color.surface.canvas")?;
         let panel = token_color(flat_tokens, "color.surface.panel")?;
-        let accent = token_color(flat_tokens, "color.accent.primary")?;
-        let (chrome_fill, chat_fill, bloom_alpha) = match mode {
-            ThemeMode::Light => (LIGHT_CHROME_FILL, LIGHT_CHAT_FILL, LIGHT_BLOOM_ALPHA),
-            ThemeMode::Dark | ThemeMode::Amoled => {
-                (DARK_CHROME_FILL, DARK_CHAT_FILL, DARK_BLOOM_ALPHA)
-            }
-        };
-        let bloom = Color::new(accent.r, accent.g, accent.b, bloom_alpha).blend_over(&canvas);
-        let chrome = Color::new(panel.r, panel.g, panel.b, chrome_fill).blend_over(&bloom);
-        let chat = Color::new(canvas.r, canvas.g, canvas.b, chat_fill).blend_over(&bloom);
-        Some((chrome, chat))
+        Some((panel, canvas))
     }
 }
 
@@ -874,20 +1020,15 @@ impl ThemeResolver {
 /// always clears 4.5:1: the worst possible fill sits at the crossover luminance, ~4.51:1.
 pub const AVATAR_INK: &str = "#050505";
 
+/// Label colour painted over `--alloy-danger-fill` (`tokens.css` `--alloy-danger-text`).
+pub const DANGER_TEXT: &str = "#ffffff";
+
 /// `--alloy-bubble-own-meta` in `tokens.css`: 82% of the own bubble text over the own bubble fill.
 pub const BUBBLE_OWN_META_ALPHA: f64 = 0.82;
 
 /// `--alloy-danger-fill` in `tokens.css`: `color.status.error` mixed 70% with black, so a white
 /// label still clears 4.5:1 while the error colour itself is tuned for text (A11Y-09).
 pub const DANGER_FILL_ALPHA: f64 = 0.70;
-
-// Material recipe from ADR 0014 / `tokens.css`; the checker models the worst-case composite.
-const LIGHT_CHROME_FILL: f64 = 0.86;
-const DARK_CHROME_FILL: f64 = 0.80;
-const LIGHT_CHAT_FILL: f64 = 0.92;
-const DARK_CHAT_FILL: f64 = 0.84;
-const LIGHT_BLOOM_ALPHA: f64 = 0.82;
-const DARK_BLOOM_ALPHA: f64 = 0.42;
 
 /// Parse one colour token, keeping the original string for the report.
 fn token_color(tokens: &BTreeMap<String, String>, path: &str) -> Option<Color> {

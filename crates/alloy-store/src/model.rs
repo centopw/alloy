@@ -290,6 +290,12 @@ pub struct MediaRecord {
     pub local_path: Option<String>,
     pub sha256: Option<String>,
     pub fetched_at: Option<i64>,
+    /// The network's thumbnail reference (opaque, never parsed by the host).
+    pub thumbnail_ref: Option<String>,
+    /// The preview's own type, which can differ from `mime`.
+    pub thumbnail_mime: Option<String>,
+    /// The cached thumbnail file, separate from `local_path`.
+    pub thumbnail_path: Option<String>,
 }
 
 /// Metadata a connector reports for a `MediaRef`. `insert_media` dedupes on
@@ -304,6 +310,8 @@ pub struct NewMedia {
     pub height: Option<i64>,
     pub duration_ms: Option<i64>,
     pub file_name: Option<String>,
+    pub thumbnail_ref: Option<String>,
+    pub thumbnail_mime: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

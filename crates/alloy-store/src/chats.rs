@@ -1,12 +1,13 @@
 //! Chat projection and user-owned chat state.
 
+use std::collections::HashMap;
+
 use rusqlite::OptionalExtension;
 use uuid::Uuid;
 
 use crate::Store;
 use crate::error::StoreError;
-use crate::events;
-use crate::model::{ChatFlagsUpdate, ChatRecord, ChatUpsert, now_ms};
+use crate::model::{ChatFlagsUpdate, ChatRecord, ChatUpsert, MessageRecord, now_ms};
 use crate::rows;
 
 impl Store {
@@ -49,17 +50,8 @@ impl Store {
                 ],
                 |row| row.get(0),
             )?;
-            let record = rows::chat_by_id(&tx, &chat_id)?;
-            events::append(
-                &tx,
-                &record.account_id,
-                Some(record.chat_id.as_str()),
-                "chat.upsert",
-                serde_json::to_value(&record)?,
-                now_ms(),
-            )?;
             tx.commit()?;
-            Ok(record.chat_id)
+            Ok(chat_id)
         })
         .await
     }
@@ -97,6 +89,75 @@ impl Store {
             let rows =
                 stmt.query_map(rusqlite::params![account_id, archived, limit], rows::chat)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+    }
+
+    /// The room list: every chat of every account, live and archived, in its final order.
+    ///
+    /// The order is the one the room-list projection shows, applied once here instead of being
+    /// re-sorted in the engine: pinned chats first in the order the user (or the network) gave
+    /// them, then everything else by the time of its latest message. Each archive state keeps its
+    /// own `limit`, as the room-list view always has: a busy live list must not push archived
+    /// chats out of the window entirely.
+    pub async fn list_room_list_chats(&self, limit: u32) -> Result<Vec<ChatRecord>, StoreError> {
+        self.with_conn(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT * FROM (
+                     SELECT * FROM (
+                         SELECT * FROM chats WHERE is_archived = 0
+                         ORDER BY is_pinned DESC, pin_order IS NULL, pin_order ASC,
+                                  COALESCE(last_activity_at, 0) DESC, chat_id ASC
+                         LIMIT ?1
+                     )
+                     UNION ALL
+                     SELECT * FROM (
+                         SELECT * FROM chats WHERE is_archived = 1
+                         ORDER BY is_pinned DESC, pin_order IS NULL, pin_order ASC,
+                                  COALESCE(last_activity_at, 0) DESC, chat_id ASC
+                         LIMIT ?1
+                     )
+                 )
+                 ORDER BY is_pinned DESC, pin_order IS NULL, pin_order ASC,
+                          COALESCE(last_activity_at, 0) DESC, chat_id ASC",
+            )?;
+            let rows = stmt.query_map([limit], rows::chat)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+    }
+
+    /// The messages carrying `message_ids`, keyed by id, in one query.
+    ///
+    /// The room list needs the preview of every chat's last message. One `WHERE message_id IN
+    /// (...)` read replaces a `get_message` per chat, so a refresh costs one round trip no matter
+    /// how many chats it shows. Unknown ids are simply absent from the map.
+    pub async fn messages_by_ids(
+        &self,
+        message_ids: &[String],
+    ) -> Result<HashMap<String, MessageRecord>, StoreError> {
+        if message_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let message_ids = message_ids.to_vec();
+        self.with_conn(move |conn| {
+            let placeholders = (1..=message_ids.len())
+                .map(|index| format!("?{index}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut stmt = conn.prepare(&format!(
+                "SELECT * FROM messages WHERE message_id IN ({placeholders})"
+            ))?;
+            let rows = stmt.query_map(
+                rusqlite::params_from_iter(message_ids.iter()),
+                rows::message,
+            )?;
+            let mut messages = HashMap::with_capacity(message_ids.len());
+            for row in rows {
+                let message = row?;
+                messages.insert(message.message_id.clone(), message);
+            }
+            Ok(messages)
         })
         .await
     }
@@ -222,14 +283,6 @@ impl Store {
                     record.tags_updated_at
                 ],
             )?;
-            events::append(
-                &tx,
-                &record.account_id,
-                Some(record.chat_id.as_str()),
-                "chat.flags",
-                serde_json::to_value(&record)?,
-                now_ms(),
-            )?;
             tx.commit()?;
             Ok(record)
         })
@@ -273,17 +326,6 @@ impl Store {
                 .query_map([&account_id], rows::chat)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             drop(stmt);
-            let now = now_ms();
-            for record in &records {
-                events::append(
-                    &tx,
-                    &record.account_id,
-                    Some(record.chat_id.as_str()),
-                    "chat.flags",
-                    serde_json::to_value(record)?,
-                    now,
-                )?;
-            }
             tx.commit()?;
             Ok(records)
         })
@@ -324,14 +366,6 @@ impl Store {
             tx.execute(
                 "UPDATE chats SET is_pinned = ?2, pin_order = ?3 WHERE chat_id = ?1",
                 rusqlite::params![chat_id, record.is_pinned, record.pin_order],
-            )?;
-            events::append(
-                &tx,
-                &record.account_id,
-                Some(record.chat_id.as_str()),
-                "chat.flags",
-                serde_json::to_value(&record)?,
-                now_ms(),
             )?;
             tx.commit()?;
             Ok(record)
@@ -434,14 +468,6 @@ impl Store {
                 return Err(StoreError::NotFound("chat"));
             }
             let record = rows::chat_by_id(&tx, &chat_id)?;
-            events::append(
-                &tx,
-                &record.account_id,
-                Some(record.chat_id.as_str()),
-                "chat.updated",
-                serde_json::to_value(&record)?,
-                now_ms(),
-            )?;
             tx.commit()?;
             Ok(record)
         })
@@ -467,14 +493,6 @@ impl Store {
                 return Err(StoreError::NotFound("chat"));
             }
             let record = rows::chat_by_id(&tx, &chat_id)?;
-            events::append(
-                &tx,
-                &record.account_id,
-                Some(record.chat_id.as_str()),
-                "chat.updated",
-                serde_json::to_value(&record)?,
-                now_ms(),
-            )?;
             tx.commit()?;
             Ok(record)
         })
@@ -502,14 +520,6 @@ impl Store {
                 return Err(StoreError::NotFound("chat"));
             }
             let record = rows::chat_by_id(&tx, &chat_id)?;
-            events::append(
-                &tx,
-                &record.account_id,
-                Some(record.chat_id.as_str()),
-                "chat.updated",
-                serde_json::to_value(&record)?,
-                now_ms(),
-            )?;
             tx.commit()?;
             Ok(record)
         })

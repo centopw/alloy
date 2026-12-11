@@ -673,6 +673,16 @@ pub(crate) async fn reseal_after_revoke(ctx: &EngineContext, epoch: u32) -> Revo
         return outcome;
     }
     outcome.recovery_stale = had_master;
+    // The archive key is wrapped in the folder's `key.blob` under the master that just changed.
+    // Re-wrapping it here, before the old master is dropped, is what keeps the folder readable by
+    // a device that has only `key.blob`. An unreachable folder records a pending re-wrap instead,
+    // and the archive still opens on this device from the keychain copy.
+    if let Err(error) = crate::archive::rewrap_after_rotation(ctx, &master).await {
+        outcome.error = Some(format!(
+            "the archive key could not be re-wrapped, so the re-wrap is pending: {}",
+            error.message
+        ));
+    }
     // The old escrow wraps a master that will never seal new data again. The phrase is not kept,
     // so the escrow cannot be re-sealed here; it is reported and `CreateRecoveryPhrase` replaces
     // it. A failure to record the flag is reported, never hidden.

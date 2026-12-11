@@ -142,9 +142,7 @@
     box-sizing: border-box;
     max-height: calc(100vh - 2 * var(--alloy-space-2));
     overflow: auto;
-    background: var(--alloy-glass-sheen), var(--alloy-glass-fill-strong);
-    -webkit-backdrop-filter: var(--alloy-glass-filter-strong);
-    backdrop-filter: var(--alloy-glass-filter-strong);
+    background: var(--alloy-glass-fill-strong);
     color: var(--alloy-color-text-primary);
     border: 1px solid var(--alloy-glass-rim);
     border-radius: var(--alloy-glass-radius-panel);

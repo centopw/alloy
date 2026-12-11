@@ -34,10 +34,10 @@ pub const MAX_BLOB_BYTES: usize = 1024 * 1024;
 /// Cap on a logical id. The server never sees it; the bound is for this codec.
 pub const MAX_LOGICAL_ID: usize = 128;
 
-const TAG_LEN: usize = 16;
+pub(crate) const TAG_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 const FIXED_HEADER_LEN: usize = 1 + 1 + 2 + 8 + 4 + 4 + 4 + NONCE_LEN;
-const MAX_HEADER_LEN: usize = FIXED_HEADER_LEN + MAX_LOGICAL_ID;
+pub(crate) const MAX_HEADER_LEN: usize = FIXED_HEADER_LEN + MAX_LOGICAL_ID;
 const MAX_PADDED_LEN: usize = MAX_BLOB_BYTES - MAX_HEADER_LEN - TAG_LEN;
 const AAD_DOMAIN: &[u8] = b"alloy-sync-v1/blob/aad";
 
@@ -52,6 +52,9 @@ pub enum Layer {
     Roster = 4,
     Escrow = 5,
     Message = 6,
+    /// Sealed chunks of the local encrypted archive (ADR 0024). Never goes on the wire to the
+    /// sync server; the tag exists so a chunk relabelled as another layer fails to decrypt.
+    Media = 7,
 }
 
 impl Layer {
@@ -68,6 +71,7 @@ impl Layer {
             4 => Some(Self::Roster),
             5 => Some(Self::Escrow),
             6 => Some(Self::Message),
+            7 => Some(Self::Media),
             _ => None,
         }
     }
@@ -82,6 +86,7 @@ impl fmt::Display for Layer {
             Self::Roster => "roster",
             Self::Escrow => "escrow",
             Self::Message => "message",
+            Self::Media => "media",
         })
     }
 }
@@ -511,6 +516,24 @@ mod tests {
                 found: Layer::Config
             }
         );
+    }
+
+    #[test]
+    fn media_layer_round_trips_and_rejects_a_relabel() {
+        let ring = ring(&[0]);
+        let slot = addr(Layer::Media, "hmac-id", 3, 0);
+        let blob = seal(&key(0), &slot, b"chunk").unwrap();
+        assert_eq!(&open(&ring, &slot, &blob).unwrap()[..], b"chunk");
+
+        let err = open(&ring, &addr(Layer::Message, "hmac-id", 3, 0), &blob).unwrap_err();
+        assert_eq!(
+            err,
+            BlobError::WrongLayer {
+                expected: Layer::Message,
+                found: Layer::Media
+            }
+        );
+        assert_eq!(Layer::Media.as_u8(), 7, "next free wire tag after Message");
     }
 
     #[test]

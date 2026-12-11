@@ -308,6 +308,12 @@ impl GroupHandler for SettingsHandler {
                 let value = serde_json::from_str(&value_json).map_err(|e| {
                     EngineError::invalid_argument(format!("Invalid JSON value: {}", e))
                 })?;
+                // Enabling the archive needs a folder that exists and is writable. Checked before
+                // the write, so a rejected request leaves settings.json untouched and the UI can
+                // show this exact message.
+                if key == "archive" {
+                    crate::archive::validate_enable(&value)?;
+                }
 
                 // Load, update, and save under the write lock, so concurrent commands cannot
                 // lose each other's keys.
@@ -324,6 +330,12 @@ impl GroupHandler for SettingsHandler {
                     );
                     Self::write_settings_file(ctx, settings)
                 })?;
+
+                // A toggle takes effect without a restart: enabling starts the writer (and its
+                // backfill pass), disabling stops queuing new writes and keeps the files.
+                if key == "archive" {
+                    crate::archive::start_if_enabled(ctx);
+                }
 
                 Ok(EngineResponse::SettingSet { key })
             }
