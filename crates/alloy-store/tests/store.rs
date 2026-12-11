@@ -1602,3 +1602,264 @@ async fn pending_attachment_paths_lists_only_unfinished_sends() {
         "only the unfinished send's attachment is still needed: {queued}"
     );
 }
+
+struct SeededMedia<'a> {
+    remote_chat_id: &'a str,
+    remote_msg_id: &'a str,
+    sent_at: i64,
+    activity: i64,
+    remote_ref: &'a str,
+    /// Places a file at the media row, the way the pre-fix archive stored the CDN's ciphertext.
+    cached: Option<&'a str>,
+}
+
+/// Seeds one chat and one image message whose media carries `seed.remote_ref`, returning
+/// `(chat_id, media_id)`.
+async fn archived_media_message(
+    store: &Store,
+    account_id: &str,
+    seed: SeededMedia<'_>,
+) -> (String, String) {
+    let chat_id = store
+        .upsert_chat(ChatUpsert {
+            account_id: account_id.to_owned(),
+            remote_chat_id: seed.remote_chat_id.to_owned(),
+            kind: ChatKind::Group,
+            title: None,
+            avatar_media_id: None,
+            last_message_id: None,
+            last_activity_at: Some(seed.activity),
+            parent_remote_chat_id: None,
+            is_forum: false,
+        })
+        .await
+        .expect("seed chat");
+    let media_id = store
+        .insert_media(NewMedia {
+            account_id: account_id.to_owned(),
+            remote_ref: seed.remote_ref.to_owned(),
+            mime: Some("image/jpeg".to_owned()),
+            size_bytes: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+            file_name: None,
+            thumbnail_ref: None,
+            thumbnail_mime: None,
+        })
+        .await
+        .expect("seed media");
+    if let Some(path) = seed.cached {
+        store
+            .set_media_local_path(
+                &media_id,
+                Some(path.to_owned()),
+                Some("sha".to_owned()),
+                Some(1),
+            )
+            .await
+            .expect("cache the file");
+    }
+    store
+        .upsert_message(NewMessage {
+            chat_id: chat_id.clone(),
+            message_id: None,
+            remote_msg_id: Some(seed.remote_msg_id.to_owned()),
+            txn_id: None,
+            sender_remote_id: "e2ee-sender".to_owned(),
+            is_own: false,
+            sent_at: seed.sent_at,
+            edited_at: None,
+            kind: MessageKind::Image,
+            body: None,
+            formatted: None,
+            reply_to_message_id: None,
+            media_id: Some(media_id.clone()),
+            send_state: None,
+            extra: None,
+        })
+        .await
+        .expect("seed message");
+    (chat_id, media_id)
+}
+
+#[tokio::test]
+async fn chats_with_plain_e2ee_media_names_only_chats_the_repair_must_revisit() {
+    let store = Store::open_in_memory(KEY).expect("open");
+    let (account_id, _) = account_and_chat(&store).await;
+    let other = store
+        .insert_account(NewAccount {
+            account_id: None,
+            network: Network::Messenger,
+            remote_user_id: Some("remote-user-2".to_owned()),
+            display_name: Some("Other".to_owned()),
+            state: AccountState::Active,
+        })
+        .await
+        .expect("second account");
+
+    // Two chats need repair; the older one also carries an `e2ee:` media row ahead of its plain
+    // rows, which must not drag the anchor earlier than the oldest message still to repair.
+    let (old_chat, _) = archived_media_message(
+        &store,
+        &account_id,
+        SeededMedia {
+            remote_chat_id: "e2ee:archive-old",
+            remote_msg_id: "e2ee-old-1",
+            sent_at: 1_500,
+            activity: 9_000,
+            remote_ref: "https://cdn.example/old-1.enc",
+            cached: Some("/cache/old-1.enc"),
+        },
+    )
+    .await;
+    archived_media_message(
+        &store,
+        &account_id,
+        SeededMedia {
+            remote_chat_id: "e2ee:archive-old",
+            remote_msg_id: "e2ee-old-2",
+            sent_at: 500,
+            activity: 9_000,
+            remote_ref: "http://cdn.example/old-2.enc",
+            cached: None,
+        },
+    )
+    .await;
+    archived_media_message(
+        &store,
+        &account_id,
+        SeededMedia {
+            remote_chat_id: "e2ee:archive-old",
+            remote_msg_id: "e2ee-old-3",
+            sent_at: 100,
+            activity: 9_000,
+            remote_ref: "e2ee:already-repaired",
+            cached: None,
+        },
+    )
+    .await;
+    let (new_chat, _) = archived_media_message(
+        &store,
+        &account_id,
+        SeededMedia {
+            remote_chat_id: "e2ee:archive-new",
+            remote_msg_id: "e2ee-new-1",
+            sent_at: 7_000,
+            activity: 9_500,
+            remote_ref: "https://cdn.example/new-1.enc",
+            cached: None,
+        },
+    )
+    .await;
+
+    // An e2ee chat whose only media is already encrypted is finished.
+    archived_media_message(
+        &store,
+        &account_id,
+        SeededMedia {
+            remote_chat_id: "e2ee:archive-fine",
+            remote_msg_id: "e2ee-fine-1",
+            sent_at: 8_000,
+            activity: 8_000,
+            remote_ref: "e2ee:fine",
+            cached: None,
+        },
+    )
+    .await;
+
+    // An avatar is named on the chat, not by a message, and is never in scope.
+    let avatar_id = store
+        .insert_media(NewMedia {
+            account_id: account_id.clone(),
+            remote_ref: "https://cdn.example/avatar.jpg".to_owned(),
+            mime: Some("image/jpeg".to_owned()),
+            size_bytes: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+            file_name: None,
+            thumbnail_ref: None,
+            thumbnail_mime: None,
+        })
+        .await
+        .expect("seed avatar");
+    let (_avatar_chat, _) = archived_media_message(
+        &store,
+        &account_id,
+        SeededMedia {
+            remote_chat_id: "e2ee:archive-avatar",
+            remote_msg_id: "e2ee-avatar-text",
+            sent_at: 6_000,
+            activity: 7_000,
+            remote_ref: "e2ee:text",
+            cached: None,
+        },
+    )
+    .await;
+    store
+        .upsert_chat(ChatUpsert {
+            account_id: account_id.clone(),
+            remote_chat_id: "e2ee:archive-avatar".to_owned(),
+            kind: ChatKind::Group,
+            title: None,
+            avatar_media_id: Some(avatar_id),
+            last_message_id: None,
+            last_activity_at: Some(7_000),
+            parent_remote_chat_id: None,
+            is_forum: false,
+        })
+        .await
+        .expect("name the avatar");
+
+    // An unencrypted Messenger chat names its files with ordinary HTTPS URLs and is correct.
+    archived_media_message(
+        &store,
+        &account_id,
+        SeededMedia {
+            remote_chat_id: "fbsess-plain",
+            remote_msg_id: "plain-1",
+            sent_at: 4_000,
+            activity: 6_000,
+            remote_ref: "https://cdn.example/plain.jpg",
+            cached: None,
+        },
+    )
+    .await;
+
+    // Another account's e2ee chat never leaks into this account's scan.
+    archived_media_message(
+        &store,
+        &other.account_id,
+        SeededMedia {
+            remote_chat_id: "e2ee:archive-other",
+            remote_msg_id: "other-1",
+            sent_at: 3_000,
+            activity: 5_000,
+            remote_ref: "https://cdn.example/other.enc",
+            cached: None,
+        },
+    )
+    .await;
+
+    let chats = store
+        .chats_with_plain_e2ee_media(&account_id)
+        .await
+        .expect("scan for plain archive media");
+    assert_eq!(
+        chats,
+        vec![
+            alloy_store::ArchiveMediaRepairChat {
+                chat_id: new_chat,
+                remote_chat_id: "e2ee:archive-new".to_owned(),
+                oldest_sent_at: 7_000,
+            },
+            alloy_store::ArchiveMediaRepairChat {
+                chat_id: old_chat,
+                remote_chat_id: "e2ee:archive-old".to_owned(),
+                oldest_sent_at: 500,
+            },
+        ],
+        "newest activity first, exact oldest plain message, and nothing out of scope"
+    );
+}

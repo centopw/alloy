@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::Store;
 use crate::error::StoreError;
-use crate::model::{MediaRecord, NewMedia};
+use crate::model::{ArchiveMediaRepairChat, MediaRecord, NewMedia};
 use crate::rows;
 
 impl Store {
@@ -92,6 +92,46 @@ impl Store {
             )?;
             let rows = stmt.query_map([account_id], local_path)?;
             Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+        })
+        .await
+    }
+
+    /// Chats of one account whose archived media is still stored behind a plain HTTP(S) reference.
+    ///
+    /// Rows written before the archive kept its `e2ee:` reference hold the archive CDN URL as
+    /// `remote_ref`, so the cached file is the network's ciphertext rather than the attachment.
+    /// The repair reads this list, re-applies the affected messages from the network (which
+    /// inserts the `e2ee:` row and repoints `messages.media_id`) and never rewrites a row or a
+    /// cached file, so this query is read-only.
+    ///
+    /// Only `e2ee:` chats are listed on purpose: an unencrypted Messenger chat names its
+    /// attachments with ordinary HTTPS URLs and those are correct. Avatars never match because
+    /// the scan runs through `messages.media_id`, not the avatar columns of any table.
+    pub async fn chats_with_plain_e2ee_media(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<ArchiveMediaRepairChat>, StoreError> {
+        let account_id = account_id.to_owned();
+        self.with_conn(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT c.chat_id, c.remote_chat_id, MIN(m.sent_at)
+                 FROM chats c
+                 JOIN messages m ON m.chat_id = c.chat_id
+                 JOIN media md ON md.media_id = m.media_id
+                 WHERE c.account_id = ?1
+                   AND c.remote_chat_id LIKE 'e2ee:%'
+                   AND (md.remote_ref LIKE 'https://%' OR md.remote_ref LIKE 'http://%')
+                 GROUP BY c.chat_id, c.remote_chat_id
+                 ORDER BY COALESCE(c.last_activity_at, 0) DESC, c.chat_id ASC",
+            )?;
+            let rows = stmt.query_map([account_id], |row| {
+                Ok(ArchiveMediaRepairChat {
+                    chat_id: row.get(0)?,
+                    remote_chat_id: row.get(1)?,
+                    oldest_sent_at: row.get(2)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
         .await
     }

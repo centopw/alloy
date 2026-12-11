@@ -314,6 +314,20 @@ pub struct NewMedia {
     pub thumbnail_mime: Option<String>,
 }
 
+/// One chat whose archived media is still stored behind a plain HTTP(S) reference.
+///
+/// Rows written before the archive kept its `e2ee:` reference name the archive's CDN URL as
+/// `remote_ref`, so the cached file is the network's ciphertext rather than the attachment. The
+/// repair pass re-applies those messages from the network; nothing is rewritten in place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveMediaRepairChat {
+    pub chat_id: String,
+    pub remote_chat_id: String,
+    /// `sent_at` of the oldest message whose media still carries a plain reference: paging to
+    /// repair the chat can stop once it reaches that point.
+    pub oldest_sent_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReactionRecord {
     pub message_id: String,

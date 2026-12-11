@@ -30,6 +30,10 @@ const BACKFILL_CHATS: u32 = 20;
 const BACKFILL_MESSAGES: usize = 30;
 /// Chat page size for the startup sync.
 const SYNC_PAGE: usize = 100;
+/// The `sync_state` scope that records the one-shot archive media repair as finished.
+const ARCHIVE_MEDIA_REPAIR_SCOPE: &str = "archive_media_repair_v1";
+/// How many backwards pages one chat may yield to the archive media repair per pass.
+const MAX_REPAIR_PAGES: u32 = 20;
 
 /// Timing and wall-clock source for per-account startup retries.
 ///
@@ -1098,6 +1102,163 @@ pub async fn initial_sync(ctx: &EngineContext, runtime: &AccountRuntime) {
     }
 
     ctx.bus.chats();
+    repair_archive_media(ctx, runtime).await;
+}
+
+/// Re-applies archived messages whose media was stored before the archive kept its `e2ee:` reference.
+///
+/// A Messenger archive attachment restored before 29b8d86 stored the archive CDN URL as the media
+/// `remote_ref`, so the cached file is the network's ciphertext and never decodes. The startup sync
+/// skips any chat that already has local messages, so those rows would otherwise stay broken. This
+/// pass re-runs the network's own backfill for the affected chats: every message that returns now
+/// carries the `e2ee:` reference, `apply_message` inserts a new media row and repoints
+/// `messages.media_id` at it, and the old row and its cached file are left untouched (cache reclaim
+/// removes them later). Nothing is rewritten in place.
+///
+/// The pass is one-shot per account, recorded in `sync_state`, and only marked finished when every
+/// affected chat was handled. An unenrolled device, a PIN/auth failure or a transient network error
+/// leaves the marker unset so a later launch (or the enrolment handler) runs it again.
+pub(crate) async fn repair_archive_media(ctx: &EngineContext, runtime: &AccountRuntime) {
+    if runtime.network != StoreNetwork::Messenger {
+        return;
+    }
+    let account_id = runtime.account_id.as_str();
+    match ctx
+        .store
+        .get_sync_cursor(account_id, ARCHIVE_MEDIA_REPAIR_SCOPE)
+        .await
+    {
+        Ok(Some(cursor)) if cursor == "done" => return,
+        Ok(_) => {}
+        Err(err) => {
+            tracing::warn!(account = %account_id, error = %err, "cannot read the archive media repair marker");
+            return;
+        }
+    }
+    let chats = match ctx.store.chats_with_plain_e2ee_media(account_id).await {
+        Ok(chats) => chats,
+        Err(err) => {
+            tracing::warn!(account = %account_id, error = %err, "cannot list chats with plain archive media");
+            return;
+        }
+    };
+    if chats.is_empty() {
+        mark_archive_media_repair_done(ctx, account_id).await;
+        return;
+    }
+    let enrolled = runtime
+        .history
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .enrolled;
+    if !enrolled {
+        // The archive cannot be read until the user enters the PIN; `EnrolHistory` runs this pass
+        // right after it succeeds, so nothing is lost by leaving the marker unset here.
+        return;
+    }
+
+    let mut all_completed = true;
+    'chats: for chat in chats {
+        let mut cursor: Option<String> = None;
+        let mut pages = 0;
+        loop {
+            let page = match runtime
+                .connector
+                .backfill(&chat.remote_chat_id, cursor.clone(), BACKFILL_MESSAGES)
+                .await
+            {
+                Ok(page) => page,
+                // A network that has no history API for this chat (Messenger's encrypted groups)
+                // answers NotSupported while enrolled too. That is a capability, not a failure.
+                Err(ConnectorError::NotSupported { .. }) => {
+                    tracing::debug!(chat = %chat.chat_id, "this chat has no archive to repair");
+                    break;
+                }
+                Err(err) => {
+                    all_completed = false;
+                    log_repair_failure(&chat.chat_id, &err);
+                    // A PIN, auth or account-wide failure repeats for every chat: stop the pass
+                    // instead of reporting the same problem once per chat. A transient error is
+                    // per call, so the remaining chats still get their attempt.
+                    if is_account_wide_repair_failure(&err) {
+                        break 'chats;
+                    }
+                    break;
+                }
+            };
+            if page.items.is_empty() {
+                break;
+            }
+            let oldest_sent_at = page
+                .items
+                .iter()
+                .map(|message| message.sent_at)
+                .min()
+                .unwrap_or(chat.oldest_sent_at);
+            let next_cursor = page.next_cursor;
+            for message in page.items {
+                // `apply_message` emits the room list and timeline change itself, so a repaired
+                // message becomes visible as soon as it lands.
+                if let Err(err) = crate::actor::apply_message(ctx, account_id, message, false).await
+                {
+                    all_completed = false;
+                    tracing::warn!(
+                        chat = %chat.chat_id,
+                        error = %err.message,
+                        "failed to apply a repaired archive message"
+                    );
+                }
+            }
+            pages += 1;
+            if oldest_sent_at <= chat.oldest_sent_at || next_cursor.is_none() {
+                break;
+            }
+            if pages >= MAX_REPAIR_PAGES {
+                tracing::debug!(chat = %chat.chat_id, "archive media repair reached its page cap");
+                break;
+            }
+            cursor = next_cursor;
+        }
+    }
+    if all_completed {
+        mark_archive_media_repair_done(ctx, account_id).await;
+    }
+}
+
+/// Whether one repair failure would repeat for every chat of the account. Those stop the pass; a
+/// transient error only costs the chat it happened on.
+fn is_account_wide_repair_failure(err: &ConnectorError) -> bool {
+    matches!(
+        err,
+        ConnectorError::Unauthorized
+            | ConnectorError::PinBackupUnavailable
+            | ConnectorError::PinRejected { .. }
+            | ConnectorError::PinLockedOut
+    )
+}
+
+fn log_repair_failure(chat_id: &str, err: &ConnectorError) {
+    match err {
+        // The same "this account has no backup" outcome the enrolment handler treats as a
+        // capability rather than a warning.
+        ConnectorError::PinBackupUnavailable => {
+            tracing::debug!(chat = %chat_id, error = %err, "the account has no archive to repair")
+        }
+        ConnectorError::PinRejected { .. } | ConnectorError::PinLockedOut => {
+            tracing::warn!(chat = %chat_id, error = %err, "the archive refused the repair")
+        }
+        _ => tracing::warn!(chat = %chat_id, error = %err, "archive media repair backfill failed"),
+    }
+}
+
+async fn mark_archive_media_repair_done(ctx: &EngineContext, account_id: &str) {
+    if let Err(err) = ctx
+        .store
+        .set_sync_cursor(account_id, ARCHIVE_MEDIA_REPAIR_SCOPE, "done")
+        .await
+    {
+        tracing::warn!(account = %account_id, error = %err, "cannot record the archive media repair as finished");
+    }
 }
 
 /// Records that an account can only be used again after a fresh login, and tells the UI.

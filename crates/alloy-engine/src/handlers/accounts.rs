@@ -8,7 +8,7 @@ use alloy_protocol::{
     LoginId, LoginInputDto, LoginStepDto, Network,
 };
 use alloy_store::AccountState as StoreAccountState;
-use alloy_store::{AccountRecord, NewAccount};
+use alloy_store::{AccountRecord, Network as StoreNetwork, NewAccount};
 use uuid::Uuid;
 
 use crate::accounts::{
@@ -657,6 +657,16 @@ async fn enrol_history(
     if matches!(outcome, HistoryEnrolmentOutcome::Enrolled) {
         let accounts = accounts_dto(ctx).await?;
         ctx.sink.emit(EngineEvent::AccountsChanged { accounts });
+        // Enrolling unlocks the archive for an account that was started before the PIN existed, so
+        // the startup pass may have stopped at the unenrolled check. Run the one-shot media repair
+        // now, in the background: it re-reads the network's archive and must not delay the reply.
+        if runtime.network == StoreNetwork::Messenger {
+            let ctx = ctx.clone();
+            let runtime = runtime.clone();
+            tokio::spawn(async move {
+                crate::accounts::repair_archive_media(&ctx, &runtime).await;
+            });
+        }
     }
     Ok(EngineResponse::HistoryEnrolment { outcome })
 }

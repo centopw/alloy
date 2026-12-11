@@ -34,10 +34,10 @@ use rusqlite::Connection;
 pub use error::StoreError;
 pub use migrate::{CURRENT_SCHEMA_VERSION, migrate};
 pub use model::{
-    AccountRecord, AccountState, ChatFlagsUpdate, ChatKind, ChatRecord, ChatUpsert, EventRecord,
-    HistoryCapabilities, MediaRecord, MessageKind, MessageRecord, Network, NewAccount, NewEvent,
-    NewMedia, NewMessage, NewOutboxItem, OutboxItem, OutboxOp, OutboxState, ParticipantRecord,
-    ReactionRecord, ReadMarkerRecord, RoomMediaQuery, SendState,
+    AccountRecord, AccountState, ArchiveMediaRepairChat, ChatFlagsUpdate, ChatKind, ChatRecord,
+    ChatUpsert, EventRecord, HistoryCapabilities, MediaRecord, MessageKind, MessageRecord, Network,
+    NewAccount, NewEvent, NewMedia, NewMessage, NewOutboxItem, OutboxItem, OutboxOp, OutboxState,
+    ParticipantRecord, ReactionRecord, ReadMarkerRecord, RoomMediaQuery, SendState,
 };
 pub use reclaim::{RECLAIM_MIN_FREELIST_BYTES, ReclaimAction, ReclaimOutcome};
 

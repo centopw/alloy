@@ -4,15 +4,20 @@
 //! contains it and logs nothing that contains it. The expected shortfalls are typed outcomes, not
 //! command failures, and none of them is a warning.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use alloy_connector::fake::{FAKE_CHAT_DIRECT, FAKE_CODE, FakeConnector};
+use alloy_connector::fake::{
+    FAKE_CHAT_CHANNEL, FAKE_CHAT_DIRECT, FAKE_CHAT_FORUM, FAKE_CHAT_GROUP, FAKE_CODE,
+    FAKE_TOPIC_GENERAL, FAKE_TOPIC_RELEASE_NOTES, FakeConnector,
+};
 use alloy_connector::{
-    Capabilities, Connector, ConnectorError, ConnectorEvent, HistoryCapabilities, LoginInput,
-    LoginStep, MediaRef, Network, OutgoingMessage, Page, RemoteChat, RemoteMember, RemoteMessage,
-    RemoteUser, SendAck, SessionBlob,
+    Capabilities, Connector, ConnectorError, ConnectorEvent, HistoryCapabilities, HistoryEnrolment,
+    LoginInput, LoginStep, MediaRef, MessageKind as ConnectorMessageKind, Network, OutgoingMessage,
+    Page, RemoteChat, RemoteMember, RemoteMessage, RemoteUser, SendAck, SessionBlob,
 };
 use alloy_engine::accounts::start_with_connector;
 use alloy_engine::factory::ConnectorFactory;
@@ -22,7 +27,10 @@ use alloy_protocol::{
     TimelineItemContent,
 };
 use alloy_storage::InMemorySecretStore;
-use alloy_store::{AccountRecord, AccountState, Network as StoreNetwork, NewAccount, Store};
+use alloy_store::{
+    AccountRecord, AccountState, ChatKind, ChatUpsert, MessageKind, Network as StoreNetwork,
+    NewAccount, NewMedia, NewMessage, Store,
+};
 use tempfile::TempDir;
 use tokio::sync::mpsc::Sender;
 use tracing::field::{Field, Visit};
@@ -107,6 +115,9 @@ impl ConnectorFactory for UnusedFactory {
     }
 }
 
+/// Pages served for one chat, keyed by the `before` anchor each one answers.
+type ScriptedPages = HashMap<String, HashMap<Option<String>, Page<RemoteMessage>>>;
+
 /// A connector that predates the archive method: every required call is delegated, but
 /// `enrol_history` is left to the trait's default body, which answers `NotSupported`. It can also
 /// refuse `backfill` with a chosen error, so paging's honest reason can be exercised.
@@ -116,15 +127,53 @@ struct OlderConnector {
     /// Every `before` anchor `backfill` was handed, in call order: `None` is an unanchored ask
     /// for the chat's newest page.
     backfill_anchors: Mutex<Vec<Option<String>>>,
+    /// Every remote chat id `backfill` was handed, in call order.
+    backfill_chats: Mutex<Vec<String>>,
+    /// Pages served for one chat instead of the fake's, keyed by the `before` anchor they answer:
+    /// `None` is the newest page, then each page's `next_cursor` names the next one.
+    scripted_pages: Mutex<ScriptedPages>,
+    /// Whether `enrol_history` reaches the fake (a current connector) or keeps the trait's default
+    /// `NotSupported` (a connector that predates the archive).
+    supports_enrolment: bool,
 }
 
 impl OlderConnector {
     fn new(inner: Arc<FakeConnector>) -> Self {
+        Self::with_enrolment(inner, false)
+    }
+
+    /// A connector that can also enrol in the archive, for tests that need the repair to run after
+    /// the PIN is accepted.
+    fn with_enrolment(inner: Arc<FakeConnector>, supports_enrolment: bool) -> Self {
         Self {
             inner,
             backfill_error: Mutex::new(None),
             backfill_anchors: Mutex::new(Vec::new()),
+            backfill_chats: Mutex::new(Vec::new()),
+            scripted_pages: Mutex::new(HashMap::new()),
+            supports_enrolment,
         }
+    }
+
+    /// Serves `pages` for one chat, newest first and linked by their own `next_cursor`s, instead of
+    /// the fake's history.
+    fn script_pages(&self, remote_chat_id: &str, pages: Vec<Page<RemoteMessage>>) {
+        let mut by_anchor = HashMap::new();
+        let mut anchor: Option<String> = None;
+        for page in pages {
+            let next = page.next_cursor.clone();
+            by_anchor.insert(anchor, page);
+            anchor = next;
+        }
+        self.scripted_pages
+            .lock()
+            .expect("scripted pages lock")
+            .insert(remote_chat_id.to_string(), by_anchor);
+    }
+
+    /// Takes the remote chat ids of every call made so far.
+    fn take_backfill_chats(&self) -> Vec<String> {
+        std::mem::take(&mut *self.backfill_chats.lock().expect("backfill lock"))
     }
 
     /// Refuses later backfills, after the setup's own sync has stored its history.
@@ -165,6 +214,19 @@ impl Connector for OlderConnector {
         self.inner.restore(session).await
     }
 
+    async fn enrol_history(
+        &self,
+        pin: alloy_connector::HistoryPin,
+    ) -> Result<HistoryEnrolment, ConnectorError> {
+        if self.supports_enrolment {
+            self.inner.enrol_history(pin).await
+        } else {
+            Err(ConnectorError::NotSupported {
+                feature: "history_pin".to_string(),
+            })
+        }
+    }
+
     async fn start(&self, events: Sender<ConnectorEvent>) -> Result<(), ConnectorError> {
         self.inner.start(events).await
     }
@@ -198,8 +260,24 @@ impl Connector for OlderConnector {
             .lock()
             .expect("backfill lock")
             .push(before.clone());
+        self.backfill_chats
+            .lock()
+            .expect("backfill lock")
+            .push(remote_chat_id.to_string());
         if let Some(error) = self.backfill_error.lock().expect("backfill lock").clone() {
             return Err(error);
+        }
+        let scripted = {
+            let pages = self.scripted_pages.lock().expect("scripted pages lock");
+            pages.get(remote_chat_id).map(|by_anchor| {
+                by_anchor.get(&before).cloned().unwrap_or(Page {
+                    items: Vec::new(),
+                    next_cursor: None,
+                })
+            })
+        };
+        if let Some(page) = scripted {
+            return Ok(page);
         }
         self.inner.backfill(remote_chat_id, before, limit).await
     }
@@ -303,12 +381,20 @@ struct Harness {
 
 /// Starts one account on a file-backed store so the test can inspect what was written.
 async fn harness(connector: Arc<dyn Connector>, history: HistoryCapabilities) -> Harness {
+    harness_on(StoreNetwork::Fake, connector, history).await
+}
+
+/// A fresh file-backed store and engine context for one account, before any connector runs.
+///
+/// The account already exists, so a test can seed chats and media that must be present when the
+/// startup sync finishes (the archive media repair runs at its end).
+async fn seeded_account(network: StoreNetwork) -> (TempDir, Store, EngineContext, AccountRecord) {
     let dir = TempDir::new().expect("temp dir");
     let store = Store::open(dir.path().join("alloy.db"), KEY).expect("open the store");
     let record: AccountRecord = store
         .insert_account(NewAccount {
             account_id: None,
-            network: StoreNetwork::Fake,
+            network,
             remote_user_id: Some("fake-self".to_string()),
             display_name: Some("Test".to_string()),
             state: AccountState::Active,
@@ -321,6 +407,18 @@ async fn harness(connector: Arc<dyn Connector>, history: HistoryCapabilities) ->
         Arc::new(InMemorySecretStore::new()),
         Arc::new(UnusedFactory),
     );
+    (dir, store, ctx, record)
+}
+
+/// Starts the account in `seeded_account` and waits for its first sync.
+async fn start_harness(
+    dir: TempDir,
+    store: Store,
+    ctx: EngineContext,
+    record: AccountRecord,
+    connector: Arc<dyn Connector>,
+    history: HistoryCapabilities,
+) -> Harness {
     let runtime = start_with_connector(&ctx, record.clone(), connector, None, history)
         .await
         .expect("start the account");
@@ -332,6 +430,15 @@ async fn harness(connector: Arc<dyn Connector>, history: HistoryCapabilities) ->
         dir,
         account_id: AccountId(record.account_id),
     }
+}
+
+async fn harness_on(
+    network: StoreNetwork,
+    connector: Arc<dyn Connector>,
+    history: HistoryCapabilities,
+) -> Harness {
+    let (dir, store, ctx, record) = seeded_account(network).await;
+    start_harness(dir, store, ctx, record, connector, history).await
 }
 
 async fn enrol(harness: &Harness) -> HistoryEnrolmentOutcome {
@@ -667,5 +774,435 @@ async fn an_empty_chat_refused_by_an_unenrolled_archive_is_not_its_start() {
         connector.take_backfill_anchors(),
         vec![None],
         "the refusal must come from a real unanchored request"
+    );
+}
+
+/// The `sync_state` scope the one-shot archive media repair records completion under.
+const REPAIR_SCOPE: &str = "archive_media_repair_v1";
+
+fn archive_message(
+    remote_chat_id: &str,
+    remote_msg_id: &str,
+    sent_at: i64,
+    body: Option<&str>,
+    media_ref: Option<&str>,
+) -> RemoteMessage {
+    RemoteMessage {
+        remote_chat_id: remote_chat_id.to_string(),
+        remote_msg_id: remote_msg_id.to_string(),
+        txn_id: None,
+        sender_remote_id: "e2ee-sender".to_string(),
+        sender: None,
+        is_own: false,
+        sent_at,
+        edited_at: None,
+        kind: if media_ref.is_some() {
+            ConnectorMessageKind::Image
+        } else {
+            ConnectorMessageKind::Text
+        },
+        body: body.map(str::to_owned),
+        formatted: None,
+        reply_to_remote_msg_id: None,
+        media: media_ref.map(|remote_ref| MediaRef {
+            remote_ref: remote_ref.to_string(),
+            mime: "image/jpeg".to_string(),
+            size_bytes: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+            file_name: None,
+            thumbnail: None,
+        }),
+        pinned: false,
+    }
+}
+
+/// A newest page of text, then the archived message that now returns an `e2ee:` reference. The
+/// affected message is on the second page, so the repair must follow the cursor to reach it.
+fn archive_pages(remote_chat_id: &str, repaired: RemoteMessage) -> Vec<Page<RemoteMessage>> {
+    vec![
+        Page {
+            items: vec![
+                archive_message(remote_chat_id, "e2ee-newest", 3_000, Some("newest"), None),
+                archive_message(remote_chat_id, "e2ee-middle", 2_000, Some("middle"), None),
+            ],
+            next_cursor: Some("e2ee-middle".to_string()),
+        },
+        Page {
+            items: vec![repaired],
+            next_cursor: None,
+        },
+    ]
+}
+
+/// Seeds one chat and one image message whose media carries `remote_ref`, returning
+/// `(chat_id, media_id)`. `local_path` reproduces the ciphertext the pre-fix archive cached under
+/// the plain URL.
+async fn seed_plain_archive_message(
+    store: &Store,
+    account_id: &str,
+    remote_chat_id: &str,
+    remote_msg_id: &str,
+    sent_at: i64,
+    remote_ref: &str,
+    local_path: Option<&str>,
+) -> (String, String) {
+    let chat_id = store
+        .upsert_chat(ChatUpsert {
+            account_id: account_id.to_owned(),
+            remote_chat_id: remote_chat_id.to_owned(),
+            kind: ChatKind::Group,
+            title: None,
+            avatar_media_id: None,
+            last_message_id: None,
+            last_activity_at: Some(sent_at),
+            parent_remote_chat_id: None,
+            is_forum: false,
+        })
+        .await
+        .expect("seed chat");
+    let media_id = store
+        .insert_media(NewMedia {
+            account_id: account_id.to_owned(),
+            remote_ref: remote_ref.to_owned(),
+            mime: Some("image/jpeg".to_owned()),
+            size_bytes: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+            file_name: None,
+            thumbnail_ref: None,
+            thumbnail_mime: None,
+        })
+        .await
+        .expect("seed media");
+    if let Some(path) = local_path {
+        store
+            .set_media_local_path(
+                &media_id,
+                Some(path.to_owned()),
+                Some("sha".to_owned()),
+                Some(1),
+            )
+            .await
+            .expect("cache the ciphertext");
+    }
+    store
+        .upsert_message(NewMessage {
+            chat_id: chat_id.clone(),
+            message_id: None,
+            remote_msg_id: Some(remote_msg_id.to_owned()),
+            txn_id: None,
+            sender_remote_id: "e2ee-sender".to_owned(),
+            is_own: false,
+            sent_at,
+            edited_at: None,
+            kind: MessageKind::Image,
+            body: None,
+            formatted: None,
+            reply_to_message_id: None,
+            media_id: Some(media_id.clone()),
+            send_state: None,
+            extra: None,
+        })
+        .await
+        .expect("seed message");
+    (chat_id, media_id)
+}
+
+/// Stores one text message in every chat the fake lists, so the startup sync has nothing to
+/// backfill and a test can count exactly the calls the archive repair makes.
+async fn seed_fake_chat_histories(store: &Store, account_id: &str) {
+    for (remote_chat_id, sent_at) in [
+        (FAKE_CHAT_DIRECT, 4_000),
+        (FAKE_CHAT_GROUP, 5_000),
+        (FAKE_CHAT_CHANNEL, 6_000),
+        (FAKE_CHAT_FORUM, 7_000),
+        (FAKE_TOPIC_GENERAL, 8_000),
+        (FAKE_TOPIC_RELEASE_NOTES, 8_500),
+    ] {
+        let chat_id = store
+            .upsert_chat(ChatUpsert {
+                account_id: account_id.to_owned(),
+                remote_chat_id: remote_chat_id.to_owned(),
+                kind: ChatKind::Group,
+                title: None,
+                avatar_media_id: None,
+                last_message_id: None,
+                last_activity_at: Some(sent_at),
+                parent_remote_chat_id: None,
+                is_forum: false,
+            })
+            .await
+            .expect("seed a fake chat");
+        store
+            .upsert_message(NewMessage {
+                chat_id,
+                message_id: None,
+                remote_msg_id: Some(format!("stored-{remote_chat_id}")),
+                txn_id: None,
+                sender_remote_id: "fake-self".to_owned(),
+                is_own: false,
+                sent_at,
+                edited_at: None,
+                kind: MessageKind::Text,
+                body: Some("stored before the repair".to_owned()),
+                formatted: None,
+                reply_to_message_id: None,
+                media_id: None,
+                send_state: None,
+                extra: None,
+            })
+            .await
+            .expect("seed a stored message");
+    }
+}
+
+async fn repair_marker(harness: &Harness) -> Option<String> {
+    harness
+        .store
+        .get_sync_cursor(&harness.account_id.0, REPAIR_SCOPE)
+        .await
+        .expect("read the repair marker")
+}
+
+/// Waits for the background repair the enrolment handler spawns.
+async fn wait_for_repair(harness: &Harness) {
+    for _ in 0..300 {
+        if repair_marker(harness).await.as_deref() == Some("done") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the archive media repair did not finish");
+}
+
+#[tokio::test]
+async fn archive_media_repair_repoints_plain_archive_media_across_pages_once() {
+    let fake = logged_in_fake().await;
+    fake.set_history(true, true).await;
+    let connector = Arc::new(OlderConnector::with_enrolment(fake, true));
+    connector.script_pages(
+        "e2ee:archive-group",
+        archive_pages(
+            "e2ee:archive-group",
+            archive_message(
+                "e2ee:archive-group",
+                "e2ee-old",
+                1_000,
+                None,
+                Some("e2ee:repaired-key"),
+            ),
+        ),
+    );
+
+    let (dir, store, ctx, record) = seeded_account(StoreNetwork::Messenger).await;
+    let account_id = record.account_id.clone();
+    let (chat_id, plain_media_id) = seed_plain_archive_message(
+        &store,
+        &account_id,
+        "e2ee:archive-group",
+        "e2ee-old",
+        1_000,
+        "https://cdn.example/old.enc",
+        Some("/cache/old.enc"),
+    )
+    .await;
+    // The same shape on an unencrypted chat is legitimate and must never be backfilled.
+    let (plain_chat_id, plain_chat_media_id) = seed_plain_archive_message(
+        &store,
+        &account_id,
+        "fbsess-plain",
+        "plain-1",
+        800,
+        "https://cdn.example/plain.jpg",
+        None,
+    )
+    .await;
+    seed_fake_chat_histories(&store, &account_id).await;
+
+    let harness = start_harness(
+        dir,
+        store,
+        ctx,
+        record,
+        connector.clone(),
+        HistoryCapabilities {
+            pin_backup: true,
+            enrolled: true,
+        },
+    )
+    .await;
+
+    let record = harness
+        .store
+        .find_message_by_remote(&chat_id, "e2ee-old")
+        .await
+        .expect("read the message")
+        .expect("the message survived");
+    let repaired_media_id = record.media_id.expect("a media message keeps a media id");
+    assert_ne!(
+        repaired_media_id, plain_media_id,
+        "the repair must point the message at a new e2ee media row"
+    );
+    let repaired = harness
+        .store
+        .get_media(&repaired_media_id)
+        .await
+        .expect("read the repaired row")
+        .expect("the repaired row");
+    assert_eq!(repaired.remote_ref, "e2ee:repaired-key");
+    assert_eq!(
+        repaired.local_path, None,
+        "the repaired row starts with no cached ciphertext"
+    );
+
+    let old = harness
+        .store
+        .get_media(&plain_media_id)
+        .await
+        .expect("read the old row")
+        .expect("the old row is left intact");
+    assert_eq!(
+        old.local_path.as_deref(),
+        Some("/cache/old.enc"),
+        "the repair never rewrites or deletes the old row or its cache"
+    );
+
+    assert_eq!(
+        repair_marker(&harness).await.as_deref(),
+        Some("done"),
+        "a finished pass records itself"
+    );
+
+    let calls = connector.take_backfill_chats();
+    assert_eq!(
+        calls,
+        vec![
+            "e2ee:archive-group".to_string(),
+            "e2ee:archive-group".to_string()
+        ],
+        "only the affected chat is paged, twice: the second page holds the message to repair"
+    );
+    let plain_record = harness
+        .store
+        .find_message_by_remote(&plain_chat_id, "plain-1")
+        .await
+        .expect("read the plain message")
+        .expect("the plain message");
+    assert_eq!(
+        plain_record.media_id.as_deref(),
+        Some(plain_chat_media_id.as_str())
+    );
+
+    // The second startup sync must not repair again: the marker is the whole one-shot guarantee.
+    let runtime = harness
+        .ctx
+        .accounts
+        .get(&harness.account_id.0)
+        .await
+        .expect("the running account");
+    alloy_engine::accounts::initial_sync(&harness.ctx, &runtime).await;
+    let repeated = connector.take_backfill_chats();
+    assert!(
+        repeated.is_empty(),
+        "the one-shot marker stops every backfill of a second sync: {repeated:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_unenrolled_account_defers_the_archive_media_repair_until_enrolment() {
+    let fake = logged_in_fake().await;
+    fake.set_history(true, false).await;
+    let connector = Arc::new(OlderConnector::with_enrolment(fake, true));
+    connector.script_pages(
+        "e2ee:archive-late",
+        archive_pages(
+            "e2ee:archive-late",
+            archive_message(
+                "e2ee:archive-late",
+                "e2ee-late",
+                1_000,
+                None,
+                Some("e2ee:late-key"),
+            ),
+        ),
+    );
+
+    let (dir, store, ctx, record) = seeded_account(StoreNetwork::Messenger).await;
+    let account_id = record.account_id.clone();
+    let (chat_id, plain_media_id) = seed_plain_archive_message(
+        &store,
+        &account_id,
+        "e2ee:archive-late",
+        "e2ee-late",
+        1_000,
+        "https://cdn.example/late.enc",
+        Some("/cache/late.enc"),
+    )
+    .await;
+
+    let harness = start_harness(
+        dir,
+        store,
+        ctx,
+        record,
+        connector.clone(),
+        HistoryCapabilities {
+            pin_backup: true,
+            enrolled: false,
+        },
+    )
+    .await;
+
+    assert_eq!(
+        repair_marker(&harness).await,
+        None,
+        "an unenrolled device must not claim the repair finished"
+    );
+    let calls = connector.take_backfill_chats();
+    assert!(
+        !calls.iter().any(|chat| chat == "e2ee:archive-late"),
+        "nothing can be read from the archive before the PIN: {calls:?}"
+    );
+    let still_plain = harness
+        .store
+        .find_message_by_remote(&chat_id, "e2ee-late")
+        .await
+        .expect("read the message")
+        .expect("the message");
+    assert_eq!(
+        still_plain.media_id.as_deref(),
+        Some(plain_media_id.as_str())
+    );
+
+    assert_eq!(enrol(&harness).await, HistoryEnrolmentOutcome::Enrolled);
+    wait_for_repair(&harness).await;
+
+    let repaired = harness
+        .store
+        .find_message_by_remote(&chat_id, "e2ee-late")
+        .await
+        .expect("read the message")
+        .expect("the message");
+    let repaired_media_id = repaired.media_id.expect("a media message keeps a media id");
+    assert_ne!(repaired_media_id, plain_media_id);
+    assert_eq!(
+        harness
+            .store
+            .get_media(&repaired_media_id)
+            .await
+            .expect("read the repaired row")
+            .expect("the repaired row")
+            .remote_ref,
+        "e2ee:late-key"
+    );
+    assert!(
+        connector
+            .take_backfill_chats()
+            .iter()
+            .any(|chat| chat == "e2ee:archive-late"),
+        "enrolment runs the pass the startup sync had to skip"
     );
 }
