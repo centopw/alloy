@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -33,11 +36,17 @@ import (
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	waTypes "go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"go.mau.fi/whatsmeow/util/cbcutil"
+	"go.mau.fi/whatsmeow/util/hkdfutil"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 // e2eeMediaRef is the opaque MediaRef.remote_ref used for encrypted attachments. It carries
 // exactly what fetch_media needs to decrypt and download, and nothing the host should read.
+//
+// DirectPath is a WhatsApp media path for a live download, or the archive's own CDN URL when the
+// attachment was restored from Meta's encrypted archive: both serve the same encrypted blob,
+// encrypted and authenticated with MediaKey, FileSHA256 and FileEncSHA256.
 type e2eeMediaRef struct {
 	E2EE          bool   `json:"e2ee"`
 	MediaType     string `json:"media_type"`
@@ -1205,21 +1214,110 @@ func (m *Messenger) setTypingE2EE(ctx context.Context, cli *messagix.Client, jid
 	return nil, nil
 }
 
-// fetchE2EEMedia decrypts and writes one encrypted attachment.
+// fetchE2EEMedia downloads, decrypts and writes one encrypted attachment.
 func (m *Messenger) fetchE2EEMedia(ctx context.Context, ref *e2eeMediaRef, destPath string) (uint64, *WireError) {
-	client, werr := m.e2eeClient()
-	if werr != nil {
-		return 0, werr
-	}
-	data, err := client.DownloadMediaWithPath(ctx, ref.DirectPath, ref.FileEncSHA256, ref.FileSHA256,
-		ref.MediaKey, whatsmeow.MediaType(ref.MediaType), "", false)
-	if err != nil {
-		return 0, mapE2EEError(err)
+	var data []byte
+	if archiveMediaURL(ref.DirectPath) {
+		blob, werr := m.downloadArchiveBlob(ctx, ref.DirectPath)
+		if werr != nil {
+			return 0, werr
+		}
+		decrypted, werr := decryptMediaBlob(ref, blob)
+		if werr != nil {
+			return 0, werr
+		}
+		data = decrypted
+	} else {
+		client, werr := m.e2eeClient()
+		if werr != nil {
+			return 0, werr
+		}
+		decrypted, err := client.DownloadMediaWithPath(ctx, ref.DirectPath, ref.FileEncSHA256,
+			ref.FileSHA256, ref.MediaKey, whatsmeow.MediaType(ref.MediaType), "", false)
+		if err != nil {
+			return 0, mapE2EEError(err)
+		}
+		data = decrypted
 	}
 	if err := writeMediaFile(destPath, data); err != nil {
 		return 0, err
 	}
 	return uint64(len(data)), nil
+}
+
+// archiveMediaURL reports whether a reference's download location is a full archive URL rather
+// than a WhatsApp media path. A live download builds its URL from a media host and a path; the
+// encrypted archive hands out the CDN URL of the same encrypted blob.
+func archiveMediaURL(path string) bool {
+	return strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "http://")
+}
+
+// downloadArchiveBlob fetches the encrypted blob an archive CDN URL points at, with the logged-in
+// session's headers: the URL is scoped to the account that owns the archive.
+func (m *Messenger) downloadArchiveBlob(ctx context.Context, url string) ([]byte, *WireError) {
+	cli, werr := m.requireClient()
+	if werr != nil {
+		return nil, werr
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, errInvalidInput("archive media location is not a valid URL: " + err.Error())
+	}
+	headers := cli.GetHTTP().BuildHeaders(true, false)
+	headers.Set("accept", "*/*")
+	req.Header = headers
+	resp, err := cli.GetHTTP().HTTP.Do(req)
+	if err != nil {
+		return nil, errNetwork(err.Error())
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, errNetwork(fmt.Sprintf("archive media download returned HTTP %d", resp.StatusCode))
+	}
+	blob, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes+1))
+	if err != nil {
+		return nil, errNetwork(fmt.Sprintf("archive media download failed: %v", err))
+	}
+	if uint64(len(blob)) > maxFetchBytes {
+		return nil, errProtocol(fmt.Sprintf("archive media download exceeds the accepted limit of %d bytes", maxFetchBytes))
+	}
+	return blob, nil
+}
+
+// archiveMediaMACLength is the trailing MAC every WhatsApp media blob carries.
+const archiveMediaMACLength = 10
+
+// decryptMediaBlob decrypts one media blob with the reference's key and runs the same integrity
+// checks a live download does: the encrypted-file hash over the whole blob (the MAC included),
+// the HMAC over IV plus ciphertext, and the plaintext hash after AES-CBC decryption. The blob is
+// ciphertext served by the archive's CDN, which is why a plain download showed nothing.
+func decryptMediaBlob(ref *e2eeMediaRef, blob []byte) ([]byte, *WireError) {
+	if len(blob) <= archiveMediaMACLength {
+		return nil, errNetwork("archive media blob is too short to carry a MAC")
+	}
+	encrypted, mac := blob[:len(blob)-archiveMediaMACLength], blob[len(blob)-archiveMediaMACLength:]
+	if len(ref.FileEncSHA256) != sha256.Size || sha256.Sum256(blob) != [sha256.Size]byte(ref.FileEncSHA256) {
+		return nil, errNetwork("archive media blob does not match its encrypted hash")
+	}
+	expanded := hkdfutil.SHA256(ref.MediaKey, nil, []byte(ref.MediaType), 112)
+	if len(expanded) != 112 {
+		return nil, errNetwork("archive media reference has no usable media key")
+	}
+	iv, cipherKey, macKey := expanded[:16], expanded[16:48], expanded[48:80]
+	digest := hmac.New(sha256.New, macKey)
+	digest.Write(iv)
+	digest.Write(encrypted)
+	if !hmac.Equal(digest.Sum(nil)[:archiveMediaMACLength], mac) {
+		return nil, errNetwork("archive media blob failed its authentication check")
+	}
+	data, err := cbcutil.Decrypt(cipherKey, iv, encrypted)
+	if err != nil {
+		return nil, errNetwork(fmt.Sprintf("archive media blob cannot be decrypted: %v", err))
+	}
+	if len(ref.FileSHA256) != sha256.Size || sha256.Sum256(data) != [sha256.Size]byte(ref.FileSHA256) {
+		return nil, errNetwork("archive media blob does not match its plaintext hash")
+	}
+	return data, nil
 }
 
 // waMessageKey builds the WhatsApp message key used for edits, revokes and reactions.

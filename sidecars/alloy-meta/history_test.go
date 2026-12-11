@@ -15,6 +15,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/securehistory"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waArmadilloBackupCommon"
 	"go.mau.fi/whatsmeow/proto/waArmadilloBackupMessage"
 	"go.mau.fi/whatsmeow/proto/waCommon"
@@ -434,10 +435,27 @@ func TestArchiveMappingMatchesLiveShape(t *testing.T) {
 	if row.EditedAt == nil || *row.EditedAt != 1_700_000_000_500 {
 		t.Errorf("edited_at = %v", row.EditedAt)
 	}
-	if row.Media == nil || row.Media.RemoteRef != "https://cdn.example/photo.jpg" {
-		t.Errorf("media = %#v, want the archive attachment URL", row.Media)
+	if row.Media == nil {
+		t.Fatal("media ref is missing")
 	}
-	if row.Media != nil && (row.Media.Mime != "image/jpeg" || row.Media.Width == nil || *row.Media.Width != 1280) {
+	ref, err := decodeE2EEMediaRef(row.Media.RemoteRef)
+	if err != nil {
+		t.Fatalf("archive media ref is not an e2ee reference: %v (%q)", err, row.Media.RemoteRef)
+	}
+	if ref.DirectPath != "https://cdn.example/photo.jpg" {
+		t.Errorf("direct_path = %q, want the archive attachment URL", ref.DirectPath)
+	}
+	if ref.MediaType != string(whatsmeow.MediaImage) {
+		t.Errorf("media_type = %q, want the image key", ref.MediaType)
+	}
+	if !bytes.Equal(ref.MediaKey, bytes.Repeat([]byte{8}, 32)) {
+		t.Errorf("media_key = %x, want the transport key", ref.MediaKey)
+	}
+	if !bytes.Equal(ref.FileSHA256, bytes.Repeat([]byte{7}, 32)) ||
+		!bytes.Equal(ref.FileEncSHA256, bytes.Repeat([]byte{9}, 32)) {
+		t.Errorf("hashes lost: sha256 = %x enc_sha256 = %x", ref.FileSHA256, ref.FileEncSHA256)
+	}
+	if row.Media.Mime != "image/jpeg" || row.Media.Width == nil || *row.Media.Width != 1280 {
 		t.Errorf("media transport fields lost: %#v", row.Media)
 	}
 
@@ -453,6 +471,36 @@ func TestArchiveMappingMatchesLiveShape(t *testing.T) {
 	}
 	if !sawReaction {
 		t.Errorf("no reaction event was emitted for the archive supplemental")
+	}
+}
+
+// TestArchiveMappingWithoutAttachmentKeepsLivePath pins that a page which carries no attachment
+// for the transport's object id leaves the reference on the live WhatsApp media path: only a
+// matching attachment moves the download location to the archive.
+func TestArchiveMappingWithoutAttachmentKeepsLivePath(t *testing.T) {
+	transportRaw, err := imageTransport("object-2", "image/jpeg", 0, 0)
+	if err != nil {
+		t.Fatalf("build image transport: %v", err)
+	}
+	var image waConsumerApplication.ConsumerApplication_ImageMessage
+	if err := image.Set(transportRaw); err != nil {
+		t.Fatalf("set image transport: %v", err)
+	}
+	for name, urls := range map[string]map[string]string{
+		"no attachments":    nil,
+		"another object id": {"object-1": "https://cdn.example/other.jpg"},
+	} {
+		ref := archiveImageRef(&image, urls)
+		if ref == nil {
+			t.Fatalf("%s: media ref is missing", name)
+		}
+		decoded, err := decodeE2EEMediaRef(ref.RemoteRef)
+		if err != nil {
+			t.Fatalf("%s: media ref is not an e2ee reference: %v", name, err)
+		}
+		if decoded.DirectPath != "/v/t62.7118-24/photo.enc" {
+			t.Errorf("%s: direct_path = %q, want the live media path", name, decoded.DirectPath)
+		}
 	}
 }
 

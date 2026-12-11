@@ -229,15 +229,21 @@ func archiveAttachmentURLs(attachments []securehistory.ArchiveAttachment) map[st
 	return urls
 }
 
-// archiveTransportRef builds the same MediaRef the live path builds, then swaps in the archive URL
-// when the transport's ancillary names an attachment this page carried.
+// archiveTransportRef builds the same MediaRef the live path builds, then moves the download
+// location to the archive URL when the transport's ancillary names an attachment this page
+// carried. The key and hashes stay: the archive's CDN serves the same encrypted blob a live
+// download fetches by path, so the host must still decrypt and verify it. This mirrors
+// mautrix-meta, which clones the transport and sets only Integral.DirectPath
+// (pkg/msgconv/from-whatsapp.go:244-248).
 func archiveTransportRef(mediaType whatsmeow.MediaType, transport *waMediaTransport.WAMediaTransport, width, height uint32, urls map[string]string) *MediaRef {
 	ref := transportRef(mediaType, transport, width, height)
 	if ref == nil || transport == nil {
 		return ref
 	}
+	integral := transport.GetIntegral()
 	if url := urls[transport.GetAncillary().GetObjectID()]; url != "" {
-		ref.RemoteRef = url
+		ref.RemoteRef = encodeE2EEMediaRef(mediaType, url, integral.GetMediaKey(),
+			integral.GetFileSHA256(), integral.GetFileEncSHA256())
 	}
 	return ref
 }
