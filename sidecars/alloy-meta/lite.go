@@ -139,14 +139,20 @@ func (l *liteLogin) poll(ctx context.Context, userInput map[string]string) (lite
 	if step == nil {
 		return litePoll{}, nil
 	}
-	out := &liteStep{ID: step.StepID, Instructions: step.Instructions}
+	out := &liteStep{ID: step.StepID, Instructions: step.Instructions.String()}
 	if step.UserInputParams != nil {
 		for _, field := range step.UserInputParams.Fields {
+			// The network takes an option's value back as the answer, so the value is what the host
+			// shows and submits.
+			var options []string
+			for _, option := range field.Options {
+				options = append(options, option.Value)
+			}
 			out.Fields = append(out.Fields, liteInputField{
 				ID:      field.ID,
-				Name:    field.Name,
+				Name:    field.Name.String(),
 				Type:    string(field.Type),
-				Options: field.Options,
+				Options: options,
 			})
 		}
 	}

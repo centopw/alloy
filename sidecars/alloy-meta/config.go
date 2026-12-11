@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -122,8 +123,8 @@ func (s settings) newMessagixClient(log zerolog.Logger, c *cookies.Cookies) *mes
 		addr := s.proxy.String()
 		// Mirror mautrix-meta (pkg/connector/login.go getMessagixClient): the HTTP client asks for
 		// the proxy again when a request fails, and re-applies it on the same client.
-		cli.GetHTTP().GetNewProxy = func(string) (string, error) { return addr, nil }
-		if !cli.GetHTTP().UpdateProxy("startup") {
+		cli.GetHTTP().GetNewProxy = func(context.Context, string) (string, error) { return addr, nil }
+		if !cli.GetHTTP().UpdateProxy(context.Background(), "startup") {
 			log.Error().Str("proxy", redactProxy(addr)).Msg("Failed to apply the proxy")
 		}
 	}

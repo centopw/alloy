@@ -327,7 +327,7 @@ func TestPinNeverLeaks(t *testing.T) {
 }
 
 // TestDecryptDegradesPerMessage proves one unsupported message does not cost the page: the library
-// fails the whole page, the wrapper isolates the message and returns the rest.
+// skips it and returns the rest, which backfillArchive relies on.
 func TestDecryptDegradesPerMessage(t *testing.T) {
 	good := unencryptedArchiveMessage(t, "mid.good", "200", 1_700_000_000_000, textContent("hello archive"))
 	bad := &securehistory.ArchiveMessage{
@@ -348,15 +348,11 @@ func TestDecryptDegradesPerMessage(t *testing.T) {
 			"epoch-1": {ID: "epoch-1", AnonID: []byte("1"), RootKey: bytes.Repeat([]byte{2}, 32)},
 		},
 	}
-	if _, err := page.Decrypt(device, "200", 100, false); err == nil {
-		t.Fatal("the library is expected to fail the whole page")
-	}
-
-	m, _, _ := testMessenger(t, &fakeHistoryTransport{})
-	decrypted := m.decryptArchivePage(page, device, "200", 100, false)
+	decrypted := page.Decrypt(t.Context(), device, "200", 100, false)
 	if len(decrypted) != 1 {
 		t.Fatalf("decrypted messages = %d, want 1", len(decrypted))
 	}
+	m, _, _ := testMessenger(t, &fakeHistoryTransport{})
 	rows := m.archiveRows(decrypted, "e2ee:fbid:200@msgr", waTypesJID("200"))
 	if len(rows) != 1 || rows[0].RemoteMsgID != "mid.good" {
 		t.Fatalf("rows = %#v, want only the good message", rows)

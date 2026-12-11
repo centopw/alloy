@@ -211,11 +211,11 @@ func TestProxyReachesEveryClient(t *testing.T) {
 	if http.GetNewProxy == nil {
 		t.Fatal("client was built without the proxy provider")
 	}
-	addr, err := http.GetNewProxy("test")
+	addr, err := http.GetNewProxy(t.Context(), "test")
 	if err != nil || addr != "socks5://127.0.0.1:1080" {
 		t.Fatalf("proxy provider = %q, %v", addr, err)
 	}
-	if !http.UpdateProxy("test") {
+	if !http.UpdateProxy(t.Context(), "test") {
 		t.Fatal("client rejected the configured proxy")
 	}
 	// The HTTP and websocket clients are compiled from these settings, so the proxy being here is

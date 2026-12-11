@@ -303,7 +303,8 @@ func (m *Messenger) backfillArchive(ctx context.Context, params BackfillParams, 
 		m.publishSession()
 	}
 
-	decrypted := m.decryptArchivePage(page, device, threadID, ownID, group)
+	// The library skips, and logs, a message it cannot open instead of failing the whole page.
+	decrypted := page.Decrypt(m.logger().WithContext(ctx), device, threadID, ownID, group)
 	items := m.archiveRows(decrypted, chatID, jid)
 	if len(items) > limit {
 		items = items[:limit]
@@ -356,36 +357,4 @@ func archiveFetchFailure(err error) any {
 	default:
 		return errProtocol(message)
 	}
-}
-
-// decryptArchivePage opens a page. The library fails the entire page on the first message it does
-// not understand, so a failed page is retried one message at a time and the unsupported ones are
-// skipped with a debug line instead of costing the whole page.
-func (m *Messenger) decryptArchivePage(page *securehistory.MessageRange, device *securehistory.Device, threadID string, ownID int64, group bool) []*securehistory.DecryptedMessage {
-	if page == nil {
-		return nil
-	}
-	if messages, err := page.Decrypt(device, threadID, ownID, group); err == nil {
-		return messages
-	}
-	out := make([]*securehistory.DecryptedMessage, 0, len(page.Messages))
-	for _, archived := range page.Messages {
-		single := *page
-		single.Messages = []*securehistory.ArchiveMessage{archived}
-		messages, err := single.Decrypt(device, threadID, ownID, group)
-		if err != nil || len(messages) != 1 {
-			m.log.Debug().Err(err).Str("archive_otid", archiveOTID(archived)).
-				Msg("Skipping an archive message this client cannot open")
-			continue
-		}
-		out = append(out, messages[0])
-	}
-	return out
-}
-
-func archiveOTID(message *securehistory.ArchiveMessage) string {
-	if message == nil {
-		return ""
-	}
-	return message.ID
 }
