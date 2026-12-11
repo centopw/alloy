@@ -4,7 +4,7 @@
   import { offsetForBottomGap } from './scrollAnchor';
   import type { VListHandle } from 'virtua/svelte';
   import type { TimelineItemDto } from '$lib/generated';
-  import { timelineStore, findRowIndexByEventId } from '$lib/stores/timeline.svelte';
+  import { timelineStore, findRowIndexByEventId, isConfirmed } from '$lib/stores/timeline.svelte';
   import { membersStore } from '$lib/stores/members.svelte';
   import { roomsStore } from '$lib/stores/rooms.svelte';
   import { prefs, backgroundUrl } from '$lib/stores/prefs.svelte';
@@ -344,9 +344,10 @@
     return () => (cancelled = true);
   });
 
-  // The newest event counts as read when the room opens, when a message arrives while the user is
-  // at the bottom, when the window returns to the foreground, and when the user's own message
-  // arrives (they have read up to it even if the list is scrolled up).
+  // The newest confirmed event counts as read when the room opens, when a message arrives while the
+  // user is at the bottom, when the window returns to the foreground, and when the user's own message
+  // is confirmed by the network (they have read up to it even if the list is scrolled up). An own
+  // echo does not count until it is `Sent`, so a send produces one `MarkRead` and no refused call.
   // "Visible" means the document is not hidden: a merely unfocused window is still showing the
   // conversation, and treating a desktop click elsewhere as "not reading" stopped receipts entirely.
   // (Scrolling alone never fires for a short list, which left the unread dot on.)
@@ -357,11 +358,13 @@
     return () => document.removeEventListener('visibilitychange', update);
   });
   /**
-   * The newest row that carries an event id. Memoized here rather than scanned inside the read-receipt
+   * The newest row the network has confirmed. Memoized here rather than scanned inside the read-receipt
    * effect: the effect also depends on the window visibility, and re-walking the list on a visibility
-   * change (or any other dependency) is work every row pays for and none of them changes.
+   * change (or any other dependency) is work every row pays for and none of them changes. Only a
+   * confirmed row counts: your own echo carries an event id from the moment it is stored, so relying
+   * on the id alone fired a `MarkRead` for the still-Sending row that the engine refuses.
    */
-  const newestRow = $derived(rows.findLast((r) => r.event_id));
+  const newestRow = $derived(rows.findLast(isConfirmed));
   $effect(() => {
     const newest = newestRow;
     void windowVisible;

@@ -19,17 +19,33 @@ vi.mock('../ipc/index.js', () => ({
 }));
 vi.mock('./rooms.svelte.js', () => ({ roomsStore: { markRead: rooms.markRead } }));
 
-const item = (eventId: string | null, own = false) =>
-  ({ event_id: eventId, is_own: own }) as unknown as TimelineItemDto;
+/** Delivery status of one row, narrowed from the protocol union. */
+type SendStatus = TimelineItemDto['send_state']['status'];
+
+/** The engine projects every stored row with its local message id, whatever its delivery state. */
+const sendState = (status: SendStatus, eventId: string | null): TimelineItemDto['send_state'] => {
+  switch (status) {
+    case 'Queued':
+    case 'Sending':
+      return { status, data: { transaction_id: 'txn-1' } };
+    case 'Sent':
+      return { status, data: { event_id: eventId } };
+    case 'Failed':
+      return { status, data: { error: 'network unreachable', can_retry: true } };
+  }
+};
+
+const row = (eventId: string | null, own = false, status: SendStatus = 'Sent') =>
+  ({ event_id: eventId, is_own: own, send_state: sendState(status, eventId) }) as unknown as TimelineItemDto;
 
 function visible(state: 'visible' | 'hidden') {
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
 }
 
-async function openRoom(ids: (string | null)[], ownLast = false) {
+async function openRoom(rows: TimelineItemDto[]) {
   await timelineStore.close();
   timelineStore.roomId = 'r-room';
-  timelineStore.items = ids.map((id, i) => item(id, ownLast && i === ids.length - 1));
+  timelineStore.items = rows;
 }
 
 const marked = { type: 'ReadMarked' as const };
@@ -44,7 +60,7 @@ beforeEach(async () => {
 describe('markRead', () => {
   it('publishes the newest confirmed event and does not repeat it', async () => {
     ipc.invoke.mockResolvedValue(marked);
-    await openRoom(['$a', '$b']);
+    await openRoom([row('$a'), row('$b')]);
 
     await timelineStore.markRead();
     expect(ipc.invoke).toHaveBeenCalledWith({
@@ -58,20 +74,64 @@ describe('markRead', () => {
     expect(ipc.invoke).toHaveBeenCalledTimes(1);
   });
 
-  it('skips local echoes that have no event id yet', async () => {
+  it('skips an own echo that is still sending, though it already carries the message id', async () => {
     ipc.invoke.mockResolvedValue(marked);
-    await openRoom(['$a', null]);
+    await openRoom([row('$a'), row('$b', true, 'Sending')]);
 
     await timelineStore.markRead();
     expect(ipc.invoke).toHaveBeenCalledWith({
       action: 'MarkRead',
       params: { room_id: 'r-room', event_id: '$a' },
     });
+    expect(timelineStore.receiptError).toBeNull();
+
+    await timelineStore.markRead();
+    expect(ipc.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips an own echo still sitting in the outbox', async () => {
+    ipc.invoke.mockResolvedValue(marked);
+    await openRoom([row('$a'), row('$b', true, 'Queued')]);
+
+    await timelineStore.markRead();
+    expect(ipc.invoke).toHaveBeenCalledWith({
+      action: 'MarkRead',
+      params: { room_id: 'r-room', event_id: '$a' },
+    });
+    expect(timelineStore.receiptError).toBeNull();
+  });
+
+  it('publishes the own echo once the network confirms it', async () => {
+    ipc.invoke.mockResolvedValue(marked);
+    await openRoom([row('$a'), row('$b', true, 'Sending')]);
+    await timelineStore.markRead();
+    expect(timelineStore.lastReceiptEvent).toBe('$a');
+
+    timelineStore.items = [row('$a'), row('$b', true, 'Sent')];
+    await timelineStore.markRead();
+    expect(ipc.invoke).toHaveBeenLastCalledWith({
+      action: 'MarkRead',
+      params: { room_id: 'r-room', event_id: '$b' },
+    });
+    expect(timelineStore.lastReceiptEvent).toBe('$b');
+    expect(timelineStore.receiptError).toBeNull();
+  });
+
+  it('uses the newest sent row when the newest own message failed', async () => {
+    ipc.invoke.mockResolvedValue(marked);
+    await openRoom([row('$a'), row('$b', true, 'Failed')]);
+
+    await timelineStore.markRead();
+    expect(ipc.invoke).toHaveBeenCalledWith({
+      action: 'MarkRead',
+      params: { room_id: 'r-room', event_id: '$a' },
+    });
+    expect(timelineStore.receiptError).toBeNull();
   });
 
   it('reports a failed receipt and leaves the event retryable', async () => {
     ipc.invoke.mockRejectedValueOnce(new Error('sync offline'));
-    await openRoom(['$a', '$b']);
+    await openRoom([row('$a'), row('$b')]);
 
     await timelineStore.markRead();
     expect(timelineStore.lastReceiptEvent).toBeNull();
@@ -88,7 +148,7 @@ describe('markRead', () => {
 
   it('never publishes while the document is hidden', async () => {
     ipc.invoke.mockResolvedValue(marked);
-    await openRoom(['$a']);
+    await openRoom([row('$a')]);
     visible('hidden');
 
     await timelineStore.markRead();
@@ -99,7 +159,7 @@ describe('markRead', () => {
   it('shares one request between overlapping triggers', async () => {
     const pending = Promise.withResolvers<{ type: 'ReadMarked' }>();
     ipc.invoke.mockReturnValueOnce(pending.promise);
-    await openRoom(['$a']);
+    await openRoom([row('$a')]);
 
     const first = timelineStore.markRead();
     const second = timelineStore.markRead();
@@ -111,7 +171,7 @@ describe('markRead', () => {
 
   it('forgets the receipt when the room closes', async () => {
     ipc.invoke.mockResolvedValue(marked);
-    await openRoom(['$a']);
+    await openRoom([row('$a')]);
     await timelineStore.markRead();
     expect(timelineStore.lastReceiptEvent).toBe('$a');
 

@@ -36,6 +36,15 @@ export function isPending(item: TimelineItemDto): boolean {
 }
 
 /**
+ * Whether the network has confirmed the row. `event_id` is the local message id and is set from the
+ * moment the row is stored, so a Queued, Sending or Failed echo carries one too: only `Sent` means
+ * the event exists on the network and can be named in `MarkRead` or a delete-for-everyone.
+ */
+export function isConfirmed(item: TimelineItemDto): boolean {
+  return !!item.event_id && item.send_state.status === 'Sent';
+}
+
+/**
  * Whether the edit action applies: your own sent text, an account that allows editing, and inside
  * the network's edit window when it has one.
  */
@@ -56,7 +65,7 @@ export function canDeleteForEveryone(
   item: TimelineItemDto,
   capabilities: CapabilitiesDto | null
 ): boolean {
-  return !!item.event_id && item.send_state.status === 'Sent' && !!capabilities?.delete_for_everyone;
+  return isConfirmed(item) && !!capabilities?.delete_for_everyone;
 }
 
 /**
@@ -597,11 +606,15 @@ class TimelineStore {
     }
   }
 
-  /** The newest event that the engine has confirmed (a sending echo has no event id yet). */
+  /**
+   * The newest event the network has confirmed. A Queued, Sending or Failed echo already carries the
+   * local `event_id`, so asking for any row with an id would publish a receipt the engine refuses
+   * until the echo turns `Sent`.
+   */
   private newestEventId(): string | null {
     for (let i = this.items.length - 1; i >= 0; i--) {
-      const id = this.items[i].event_id;
-      if (id) return id;
+      const item = this.items[i];
+      if (isConfirmed(item)) return item.event_id;
     }
     return null;
   }
