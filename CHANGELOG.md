@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.1 (pre-release)
+
+### Fixed
+- **Messenger's encrypted chats can register again.** Meta stopped answering a lookup the Messenger helper made before registering a new device for end-to-end encrypted chats, so registration failed with a 404 on every attempt, for cookie and password logins alike. Encrypted chats and the history PIN stayed unavailable. The helper now registers without that lookup, and a password login registers under its own device id.
+- **The encrypted history PIN field accepts a six-digit PIN.** Every PIN was refused with "Match the requested format", because the field's digit pattern was mangled when the page was built.
+
+### Changed
+- **The Messenger helper moves to a newer mautrix-meta.** The fix above is not in a tagged release yet, so the helper pins upstream commit 0896a57, which carries 254 upstream commits since v0.2610.0, among them newer Messenger and Chrome user agents.
+
 ## 0.6.0 (pre-release)
 
 ### Added
