@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use alloy_connector::{ConnectorError, LocalAttachment, OutgoingMessage};
+use alloy_protocol::ConnectionStatus;
 use alloy_store::{MessageRecord, OutboxItem, OutboxOp, SendState, StoreError};
 use serde::Deserialize;
 use tokio::time::Instant;
@@ -124,6 +125,13 @@ pub async fn run(ctx: EngineContext, runtime: Arc<AccountRuntime>) {
     }
     let mut next_wake: Option<Instant> = None;
     loop {
+        // A terminal runtime (the unauthorized arm below, or the actor's own `NeedsRelogin`
+        // report) must not hand anything else to its connector, and must not claim more rows:
+        // the session is gone until a fresh login replaces this runtime. Ending here leaves
+        // unprocessed rows to the next runtime, which recovers this account's in-flight rows.
+        if !may_dispatch(&runtime) {
+            return;
+        }
         let claimed = ctx
             .store
             .claim_due_outbox(&runtime.account_id, now_ms(), CLAIM_BATCH)
@@ -141,6 +149,11 @@ pub async fn run(ctx: EngineContext, runtime: Arc<AccountRuntime>) {
         // idle recheck below must not delay them.
         let batch_full = items.len() as u32 >= CLAIM_BATCH;
         for item in items {
+            // Checked before every row, so the rest of an already claimed batch is not dispatched
+            // on the session the previous row just proved dead; it is recovered by the next one.
+            if !may_dispatch(&runtime) {
+                return;
+            }
             let chat_id = item.chat_id.clone();
             match perform(&ctx, &runtime, &item).await {
                 Ok(()) => {
@@ -210,6 +223,15 @@ pub async fn run(ctx: EngineContext, runtime: Arc<AccountRuntime>) {
             }
         }
     }
+}
+
+/// Whether this runtime may still dispatch.
+///
+/// A terminal status is set by the unauthorized arm below (a connector that rejects the stored
+/// session) and by the actor's `NeedsRelogin` path; both mean the session is gone until a fresh
+/// login replaces the runtime. `Terminated` is final for a runtime, so this never reopens.
+fn may_dispatch(runtime: &AccountRuntime) -> bool {
+    runtime.connection_status() != Some(ConnectionStatus::Terminated)
 }
 
 async fn perform(

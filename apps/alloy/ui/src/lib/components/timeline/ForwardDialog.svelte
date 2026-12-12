@@ -5,6 +5,7 @@
   import { contextMenu } from '$lib/stores/contextmenu.svelte';
   import { resolveAvatar } from '$lib/stores/avatars.svelte';
   import { roomsStore, roomTitle } from '$lib/stores/rooms.svelte';
+  import { activityOf } from '$lib/stores/roomSort';
 
   import { t } from '$lib/i18n';
   let query = $state('');
@@ -20,7 +21,7 @@
     roomsStore.rooms
       .filter((r) => !r.archived)
       .filter((r) => !query.trim() || roomTitle(r).toLowerCase().includes(query.trim().toLowerCase()))
-      .toSorted((a, b) => (b.latest_event?.timestamp_millis ?? 0) - (a.latest_event?.timestamp_millis ?? 0)),
+      .toSorted((a, b) => activityOf(b) - activityOf(a)),
   );
 
   $effect(() => {

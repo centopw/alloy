@@ -4,7 +4,7 @@ import { groupRoomsByTag, sortForGroupToggle, sortRooms, type RoomSortContext } 
 
 function room(
   id: string,
-  p: { title?: string; tags?: string[]; ts?: number; unread?: number } = {},
+  p: { title?: string; tags?: string[]; ts?: number; unread?: number; activity?: number } = {},
 ): RoomSummary {
   return {
     id,
@@ -17,6 +17,7 @@ function room(
     unread_notifications: { highlight_count: 0, notification_count: p.unread ?? 0 },
     latest_event:
       p.ts === undefined ? null : { sender: 'user-a', timestamp_millis: p.ts, body: '' },
+    last_activity_millis: p.activity ?? null,
     pinned: false,
     pin_order: null,
     archived: false,
@@ -45,6 +46,34 @@ describe('sortRooms', () => {
 
   it('orders by newest activity, breaking ties by title', () => {
     expect(ids(sortRooms(rooms, 'activity', ctxWith()))).toEqual(['b', 'c', 'd', 'a']);
+  });
+
+  it('ranks a chat by its network clock when this device holds no preview', () => {
+    const mixed = [
+      room('stale', { title: 'Stale', ts: 500 }),
+      room('never-opened', { title: 'Never opened', activity: 900 }),
+      room('seen', { title: 'Seen', ts: 700 }),
+    ];
+    expect(ids(sortRooms(mixed, 'activity', ctxWith()))).toEqual(['never-opened', 'seen', 'stale']);
+  });
+
+  it('prefers the activity clock to a preview when the two disagree', () => {
+    // A stored preview can be older than the network's last-activity time; the documented sort
+    // field wins, and the preview only fills a gap.
+    const clocks = [
+      room('local-preview', { title: 'Local preview', ts: 4000 }),
+      room('network-clock', { title: 'Network clock', ts: 1000, activity: 5000 }),
+    ];
+    expect(ids(sortRooms(clocks, 'activity', ctxWith()))).toEqual(['network-clock', 'local-preview']);
+  });
+
+  it('uses the same activity clock in the unread and tag tie-breaks', () => {
+    const tied = [
+      room('preview', { ts: 4000, unread: 1 }),
+      room('network', { activity: 5000, unread: 1 }),
+    ];
+    expect(ids(sortRooms(tied, 'unread', ctxWith()))).toEqual(['network', 'preview']);
+    expect(ids(sortRooms(tied, 'tag', ctxWith()))).toEqual(['network', 'preview']);
   });
 
   it('orders by title', () => {

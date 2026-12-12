@@ -10,6 +10,7 @@
   import type { RoomSummary } from '$lib/generated';
   import { resolveAvatar } from '$lib/stores/avatars.svelte';
   import { networkName, roomTitle, roomsStore } from '$lib/stores/rooms.svelte';
+  import { activityOf } from '$lib/stores/roomSort';
 
   import { t } from '$lib/i18n';
 
@@ -46,9 +47,7 @@
     const pinned = listed.filter((room) => room.pinned && !hasDraft(room));
     if (drafts.length === 0 && pinned.length === 0) {
       // A stable sort keeps the list's own order for chats that moved at the same time.
-      listed.sort(
-        (a, b) => (b.latest_event?.timestamp_millis ?? 0) - (a.latest_event?.timestamp_millis ?? 0)
-      );
+      listed.sort((a, b) => activityOf(b) - activityOf(a));
       return { mode: 'recent' as const, rooms: listed.slice(0, MAX_PICKS) };
     }
     return { mode: 'resume' as const, rooms: [...drafts, ...pinned].slice(0, MAX_PICKS) };
@@ -69,7 +68,8 @@
   function statusOf(room: RoomSummary): string {
     if (hasDraft(room)) return t('inbox-start-draft');
     if (room.pinned) return t('sidebar-pinned');
-    return room.latest_event ? formatListTime(room.latest_event.timestamp_millis) : '';
+    const at = activityOf(room);
+    return at > 0 ? formatListTime(at) : '';
   }
 </script>
 
@@ -139,7 +139,8 @@
     /* 4px inline is ring room inside the scroll box; the bottom pad counts inside the centred
        box, so the block sits just above the midpoint. The top pad only matters once the box is
        capped by a short window. */
-    padding: clamp(8px, 4vh, 24px) 4px clamp(0px, 12vh, 120px);
+    padding: clamp(var(--alloy-spacing-scale-2), 4vh, var(--alloy-spacing-scale-6))
+      var(--alloy-spacing-scale-1) clamp(0px, 12vh, calc(var(--alloy-spacing-scale-8) * 3));
     overflow-y: auto;
     color: var(--alloy-color-text-primary);
   }
@@ -208,7 +209,9 @@
   .jump kbd {
     flex: none;
     margin-left: auto;
-    padding: 3px 6px;
+    /* One pixel under the 4px step and two under the 8px step: the chip hugs the meta text
+       without inflating the key cap. */
+    padding: calc(var(--alloy-spacing-scale-1) - 1px) calc(var(--alloy-spacing-scale-2) - 2px);
     border: 1px solid var(--alloy-color-border-hairline);
     border-radius: var(--alloy-radii-sm);
     background: color-mix(in srgb, var(--alloy-color-text-primary) 4%, transparent);

@@ -324,6 +324,13 @@ impl AccountRuntime {
             let runtime = Arc::clone(self);
             tokio::spawn(async move {
                 match body.await {
+                    // The outbox worker ends on purpose when its runtime is terminal: the session
+                    // is gone until a fresh login replaces the runtime, so this is expected.
+                    Ok(())
+                        if runtime.connection_status() == Some(ConnectionStatusDto::Terminated) =>
+                    {
+                        return;
+                    }
                     Ok(()) => tracing::warn!(
                         account = %account_id,
                         task = what,

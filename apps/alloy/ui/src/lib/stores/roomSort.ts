@@ -22,9 +22,20 @@ export interface TagGroup {
   rooms: RoomSummary[];
 }
 
+/**
+ * When a room last saw activity, in milliseconds since the epoch; 0 when this device knows no
+ * clock for it.
+ *
+ * The chat's own timestamp is the network's "last message" time and exists even when this device
+ * has no history for the conversation; the preview's timestamp only fills a gap. Sorting on the
+ * preview alone dropped every never-opened chat to the bottom of the list.
+ */
+export function activityOf(room: RoomSummary): number {
+  return room.last_activity_millis ?? room.latest_event?.timestamp_millis ?? 0;
+}
+
 function byActivity(a: RoomSummary, b: RoomSummary, ctx: RoomSortContext): number {
-  const newest = (r: RoomSummary) => r.latest_event?.timestamp_millis ?? 0;
-  return newest(b) - newest(a) || ctx.titleOf(a).localeCompare(ctx.titleOf(b));
+  return activityOf(b) - activityOf(a) || ctx.titleOf(a).localeCompare(ctx.titleOf(b));
 }
 
 /** Lowest index among the room's tags, or -1 when none of them is in the index. */

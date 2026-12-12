@@ -207,6 +207,37 @@ describe('InboxStart', () => {
     expect(pickIds(root)).toEqual(['newest', 'middle', 'second', 'oldest']);
   });
 
+  it('ranks a chat by its network clock when this device holds no history', () => {
+    mocks.visible.push(
+      room({ id: 'quiet-local', latest_event: activity(2000) }),
+      room({ id: 'fresh-network', last_activity_millis: 5000 }),
+      room({ id: 'stale', latest_event: activity(3000) })
+    );
+
+    const root = render();
+
+    expect(root.querySelector('.resume-title')?.textContent?.trim()).toBe('Recent chats');
+    expect(pickIds(root)).toEqual(['fresh-network', 'stale', 'quiet-local']);
+  });
+
+  it('dates a row by the network clock, and leaves a row with no clock undated', () => {
+    const at = Date.now() - 5 * 60_000;
+    mocks.visible.push(
+      room({ id: 'network-only', last_activity_millis: at }),
+      room({ id: 'stored', latest_event: activity(at) }),
+      room({ id: 'undated' })
+    );
+
+    const root = render();
+    const meta = (id: string) =>
+      root.querySelector(`[data-room-id="${id}"] .pick-meta`)?.textContent?.trim();
+
+    // One instant, two sources: the row reads the same whether or not this device stored it.
+    expect(meta('network-only')).not.toBe('');
+    expect(meta('network-only')).toBe(meta('stored'));
+    expect(meta('undated')).toBe('');
+  });
+
   it('keeps the wordmark, the search control and nothing else while the list is empty', () => {
     const root = render();
 

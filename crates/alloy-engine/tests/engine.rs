@@ -10,7 +10,7 @@ use alloy_connector::fake::{
     FAKE_CHALLENGE_CODE, FAKE_CHAT_CHANNEL, FAKE_CHAT_DIRECT, FAKE_CHAT_FORUM, FAKE_CHAT_GROUP,
     FAKE_CODE, FAKE_USER_ID, FakeConnector,
 };
-use alloy_connector::{ConnectionState, Connector, ConnectorEvent};
+use alloy_connector::{ConnectionState, Connector, ConnectorError, ConnectorEvent};
 use alloy_engine::factory::FakeConnectorFactory;
 use alloy_engine::support::{OutgoingDraft, account_record, queue_message};
 use alloy_engine::{AppEngine, Engine, EngineContext};
@@ -20,7 +20,9 @@ use alloy_protocol::{
     SubscriptionId, TimelineItemContent, TimelineItemDto, UserId, VectorDiffDto,
 };
 use alloy_storage::{InMemorySecretStore, SecretStore};
-use alloy_store::{MessageKind, NewMessage, SendState, Store};
+use alloy_store::{
+    AccountState as StoreAccountState, MessageKind, NewMessage, OutboxState, SendState, Store,
+};
 use tempfile::TempDir;
 use tokio::sync::broadcast;
 
@@ -2070,4 +2072,173 @@ async fn an_offline_report_names_the_connectors_own_retry_delay() {
         )
     })
     .await;
+}
+
+/// A rejected session ends the outbox worker before it dispatches anything else: the follow-up
+/// claimed beside it is recovered by the next runtime and sent once after a fresh login, while the
+/// rejected message stays failed and retryable only by hand.
+#[tokio::test]
+async fn a_rejected_session_ends_the_worker_and_a_relink_sends_only_the_follow_up() {
+    let harness = Harness::new();
+    let engine = &harness.engine;
+    let account = login(engine).await;
+    let room = chat_id_by_title(engine, "Ada Lovelace").await;
+    let mut events = harness.events();
+    let ctx = engine.context();
+    let connector = harness.factory.last().expect("a connector was built");
+    let runtime = ctx
+        .accounts
+        .get(&account.id.0)
+        .await
+        .expect("the account is running");
+    runtime.stop_tasks().await;
+
+    // Both sends are queued while nothing dispatches them, so the driven worker claims one batch;
+    // the row it reaches first is rejected, the other stays claimed and undelivered.
+    let chat = ctx
+        .store
+        .get_chat(&room.0)
+        .await
+        .expect("read the chat")
+        .expect("the chat exists");
+    let record = account_record(ctx, &AccountId(chat.account_id.clone()))
+        .await
+        .expect("read the account");
+    // Stable transaction ids: the claim order is SQLite's to choose, so the test never binds the
+    // rejected row to a position.
+    let mut first_draft = OutgoingDraft::text("one");
+    first_draft.txn_id = Some("outbox-one".to_string());
+    let first = queue_message(ctx, &chat, &record, first_draft)
+        .await
+        .expect("queue the first send");
+    let mut second_draft = OutgoingDraft::text("two");
+    second_draft.txn_id = Some("outbox-two".to_string());
+    let second = queue_message(ctx, &chat, &record, second_draft)
+        .await
+        .expect("queue the second send");
+    connector
+        .fail_sends(Some(ConnectorError::Unauthorized))
+        .await;
+
+    // The worker itself ends on the terminal status instead of waiting for more work.
+    tokio::time::timeout(
+        WAIT,
+        tokio::spawn(alloy_engine::outbox::run(ctx.clone(), runtime.clone())),
+    )
+    .await
+    .expect("the worker must end on a terminal runtime")
+    .expect("the worker must end cleanly");
+
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::ConnectionStatus { account_id, status }
+                if *account_id == account.id && *status == ConnectionStatus::Terminated
+        )
+    })
+    .await;
+    let stored = ctx
+        .store
+        .get_account(&account.id.0)
+        .await
+        .expect("read the account")
+        .expect("the account exists");
+    assert_eq!(stored.state, StoreAccountState::NeedsRelogin);
+
+    // Exactly one row was rejected: a hand-retryable failure. The other was claimed in the same
+    // batch and never dispatched.
+    let rows = ctx
+        .store
+        .pending_outbox_for_chat(&chat.chat_id)
+        .await
+        .expect("read the queue");
+    assert_eq!(rows.len(), 2, "both sends are still unfinished");
+    let rejected_row = rows
+        .iter()
+        .find(|row| row.state == OutboxState::Pending && row.next_attempt_at == i64::MAX)
+        .expect("one row is parked after the rejection");
+    let claimed_row = rows
+        .iter()
+        .find(|row| row.state == OutboxState::InFlight)
+        .expect("the other row stays claimed");
+    assert_eq!(rejected_row.attempts, 1);
+    assert_eq!(
+        rejected_row.last_error.as_deref(),
+        Some("the stored session is no longer valid")
+    );
+    assert_eq!(claimed_row.attempts, 0);
+    assert!(
+        connector.sent_messages().await.is_empty(),
+        "a terminal runtime hands nothing to its connector"
+    );
+    let rejected = rejected_row.txn_id.clone();
+    let untouched = claimed_row.txn_id.clone();
+    assert!(rejected == first || rejected == second);
+    let rejected_message = ctx
+        .store
+        .find_message_by_txn(&rejected)
+        .await
+        .expect("find the rejected message")
+        .expect("the rejected message is retained");
+    assert_eq!(rejected_message.send_state, Some(SendState::Failed));
+    let untouched_message = ctx
+        .store
+        .find_message_by_txn(&untouched)
+        .await
+        .expect("find the untouched message")
+        .expect("the untouched message is retained");
+    assert_eq!(untouched_message.send_state, Some(SendState::Queued));
+
+    // A fresh login replaces the runtime, which recovers the claimed row and sends it once.
+    let relinked = login(engine).await;
+    assert_eq!(relinked.id, account.id);
+    assert_eq!(relinked.state, AccountState::Active);
+    let relinked_connector = harness.factory.last().expect("the restarted connector");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let record = ctx
+            .store
+            .find_message_by_txn(&untouched)
+            .await
+            .expect("find the untouched message")
+            .expect("the untouched message is retained");
+        if record.send_state == Some(SendState::Sent) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the claimed row must be sent after a fresh login"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let sent = relinked_connector.sent_messages().await;
+    assert_eq!(
+        sent.len(),
+        1,
+        "only the claimed row goes out once: {sent:?}"
+    );
+    assert_eq!(
+        sent[0].txn_id, untouched,
+        "the row the dead session never received is the one sent"
+    );
+
+    // The rejected message is retained and still failed, not resent by the new session.
+    let rejected_after = ctx
+        .store
+        .find_message_by_txn(&rejected)
+        .await
+        .expect("find the rejected message")
+        .expect("the rejected message is retained");
+    assert_eq!(rejected_after.send_state, Some(SendState::Failed));
+    let rows_after = ctx
+        .store
+        .pending_outbox_for_chat(&chat.chat_id)
+        .await
+        .expect("read the queue");
+    let rejected_row_after = rows_after
+        .iter()
+        .find(|row| row.txn_id == rejected)
+        .expect("the rejected row stays unfinished");
+    assert_eq!(rejected_row_after.attempts, 1);
+    assert_eq!(rejected_row_after.next_attempt_at, i64::MAX);
 }

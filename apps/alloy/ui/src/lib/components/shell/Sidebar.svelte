@@ -20,7 +20,7 @@
   import { connectivity } from '$lib/stores/connectivity.svelte';
   import { refreshStore } from '$lib/stores/refresh.svelte';
   import UpdateNotice from '../updates/UpdateNotice.svelte';
-  import { groupRoomsByTag, ROOM_SORTS, sortForGroupToggle, type RoomSort } from '$lib/stores/roomSort';
+  import { activityOf, groupRoomsByTag, ROOM_SORTS, sortForGroupToggle, type RoomSort } from '$lib/stores/roomSort';
   import { rovingTabStop, rovingTargetIndex } from '$lib/platform/rovingFocus';
   import { roomRowSelector } from '$lib/platform/shellFocus';
   import type { Network, TagColour } from '$lib/generated';
@@ -541,6 +541,9 @@
     : ''}
   {@const dropBefore = dropTarget?.roomId === r.id && !dropTarget.after}
   {@const dropAfter = dropTarget?.roomId === r.id && dropTarget.after}
+  <!-- Same clock the list sorts by: the network's activity time stands in for a chat this device
+       has no history for, so its row is dated instead of blank. 0 means no known time. -->
+  {@const at = activityOf(r)}
   <div
     class="row-wrap"
     class:dragging={dragging?.roomId === r.id}
@@ -587,8 +590,8 @@
       <!-- Time over at most one mark: unread badge, else mute, else marked-unread dot, else the
            first tag's colour. Two marks never share the column. -->
       <span class="meta">
-        {#if r.latest_event}
-          <time class="time" datetime={new Date(r.latest_event.timestamp_millis).toISOString()}>{formatListTime(r.latest_event.timestamp_millis)}</time>
+        {#if at > 0}
+          <time class="time" datetime={new Date(at).toISOString()}>{formatListTime(at)}</time>
         {/if}
         {#if unread > 0 || muted || markedUnread || firstTag}
           <span class="mark">
@@ -1202,8 +1205,9 @@
     /* The row carries the whole inset now that the selection stripe is gone. */
     padding: 0 var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
   }
-  /* Section label: 11px caps, muted, 8px above and 4px below the heading, on the same left rail as
-     the avatars (4px list inset + 4px label inset). */
+  /* Section label: 11px caps, muted, 8px above and 4px below the heading. The inline inset is the
+     row's own content rail — its 8px inset plus the 1px transparent border — so the heading, its
+     count and every avatar below it start on one x. */
   .group h3,
   .group h4 {
     display: flex;
@@ -1211,7 +1215,7 @@
     justify-content: space-between;
     gap: var(--alloy-spacing-scale-2);
     margin: 0;
-    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-1);
+    padding: var(--alloy-spacing-scale-2) calc(var(--alloy-layout-row-inset) + 1px) var(--alloy-spacing-scale-1);
     font-size: var(--alloy-typography-size-xs);
     font-weight: var(--alloy-typography-weight-semibold);
     letter-spacing: 0.06em; /* token-audit: caps tracking for the 11px section label, not a size step */
@@ -1273,7 +1277,7 @@
     min-width: 0;
     min-height: 56px;
     box-sizing: border-box;
-    padding: 0 var(--alloy-spacing-scale-2);
+    padding: 0 var(--alloy-layout-row-inset);
     border: 1px solid transparent;
     border-radius: var(--alloy-radii-lg);
     background: transparent;
@@ -1642,7 +1646,7 @@
       align-items: center;
       box-sizing: border-box;
       height: 40px;
-      padding: 0 var(--alloy-spacing-scale-1);
+      padding: 0 calc(var(--alloy-layout-row-inset) + 1px);
     }
     .group > h3:first-child {
       padding-top: 0;

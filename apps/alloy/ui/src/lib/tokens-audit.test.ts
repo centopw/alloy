@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 
 /**
  * Guard test for ADR 0014 §6: components hold no colour, radius or spacing literals.
@@ -98,13 +100,21 @@ function stripFunctions(value: string): string {
   return current;
 }
 
-const modules = import.meta.glob<string>('./**/*.svelte', {
-  query: '?raw',
-  import: 'default',
-  eager: true,
-});
+/**
+ * Reads every component from disk at runtime rather than through `import.meta.glob`: Vite's
+ * module cache can serve a stale file list, so a new component would escape the audit.
+ */
+function componentSources(): Array<[file: string, source: string]> {
+  return fs
+    .readdirSync(__dirname, { recursive: true, encoding: 'utf8' })
+    .filter((entry) => entry.endsWith('.svelte'))
+    .map((entry) => [
+      `./${entry.split(path.sep).join('/')}`,
+      fs.readFileSync(path.join(__dirname, entry), 'utf8'),
+    ]);
+}
 
-const AUDITED = Object.entries(modules).filter(
+const AUDITED = componentSources().filter(
   ([file]) => !file.includes('/mock/') && !file.includes('/generated/')
 );
 

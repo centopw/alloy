@@ -208,3 +208,22 @@ describe('sidebar top rows', () => {
     dispose(component, target);
   });
 });
+
+describe('sidebar room row clock', () => {
+  const AT = 1_700_000_000_000;
+
+  it('dates a row from the network clock when this device has no history for the chat', () => {
+    roomsStore.rooms = [{ ...ROOM, latest_event: null, last_activity_millis: AT }];
+    const { target, component } = render();
+    const time = target.querySelector('.row .time');
+    expect(time?.getAttribute('datetime')).toBe(new Date(AT).toISOString());
+    expect(time?.textContent?.trim()).not.toBe('');
+    dispose(component, target);
+  });
+
+  it('leaves the time off a row the network gives no clock for', () => {
+    const { target, component } = render();
+    expect(target.querySelector('.row .time')).toBeNull();
+    dispose(component, target);
+  });
+});
