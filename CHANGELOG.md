@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.3 (pre-release)
+
+### Changed
+- **Switch between networks from the inbox.** Select the Telegram or Messenger icon to filter chats, or the Alloy icon to see both. Unread, archived and sort options are next to Search. Open More for Settings, Refresh and Add account.
+- **Pick up where you left off on desktop.** The start screen shows drafts and pinned chats. When you have neither, it shows up to four recent chats. The inbox and forwarding list also use network activity when a chat has no local history.
+- **Files have one download card.** Attachments no longer sit inside a second bubble. Long filenames keep their extensions visible, and replies and download controls fit on narrow screens.
+
+### Fixed
+- **Interrupted sends recover when you reconnect.** Alloy retries pending messages for the affected account and preserves confirmed delivery if a failure arrives late.
+- **An expired session stops outgoing messages.** After you sign in again, Alloy resumes messages it had not attempted. You can retry the rejected message manually.
+- **Sending a message no longer flashes a read receipt error.** Alloy waits for confirmation before marking the message as read.
+- **Android handles the background sync time limit.** Alloy stops its connection service when Android requests it and starts it again when you return to the app.
+
 ## 0.6.2 (pre-release)
 
 ### Fixed
