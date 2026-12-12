@@ -211,17 +211,18 @@ impl AppEngine {
         // One restore pass at a time: `RefreshSync` runs the same pass and the two used to
         // interleave stop-all with start-each.
         let _restore = ctx.accounts.lock_restore().await;
-        // No worker is running yet, so recovering rows a previous run claimed cannot steal a live
-        // send: the store-wide reset is only safe before the workers start.
-        if let Err(err) = ctx.store.reset_in_flight_outbox().await {
-            tracing::warn!(error = %err, "cannot recover interrupted outbox rows");
-        }
+        // Interrupted rows are recovered by each account's own worker as it starts, so a restart
+        // never touches a sibling account that is still running.
         restore_accounts(ctx).await
     }
 
     /// Stops every account actor; the stored data stays untouched.
     pub async fn stop(&self) {
-        self.router.context().accounts.stop_all().await;
+        let ctx = self.router.context();
+        // A restore pass that is still starting accounts would reopen one after `stop_all`
+        // returned; waiting for the gate makes `stop` final.
+        let _restore = ctx.accounts.lock_restore().await;
+        ctx.accounts.stop_all().await;
     }
 
     pub fn router(&self) -> &RouterEngine {

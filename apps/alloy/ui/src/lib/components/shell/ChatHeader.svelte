@@ -2,6 +2,7 @@
   import type { RoomSummary } from '$lib/generated/protocol';
   import { Avatar } from '../common';
   import Icon from '$lib/icons/Icon.svelte';
+  import NetworkIcon from '$lib/icons/NetworkIcon.svelte';
   import { CheckCheck, ChevronLeft, Info, Search, Users } from '$lib/icons';
   import { contextmenu } from '$lib/platform/contextmenu';
   import { shortcutLabel } from '$lib/platform/shortcuts';
@@ -116,12 +117,14 @@
       <span class="identity-text">
         <span class="title-line">
           <span class="title">{title}</span>
-          {#if !phone}
-            <span class="net" data-network={room.network}>
-              <span class="net-dot" aria-hidden="true"></span>
-              <span class="net-name">{networkName(room.network)}</span>
+          <!-- Source identification (ADR 0023): the platform's own glyph beside its name. The glyph
+               is decorative — the name is the label, so assistive tech announces the source once. -->
+          <span class="net" data-network={room.network}>
+            <span class="net-icon" aria-hidden="true">
+              <NetworkIcon network={room.network} label={networkName(room.network)} size={13} />
             </span>
-          {/if}
+            <span class="net-name">{networkName(room.network)}</span>
+          </span>
         </span>
         {#if subtitle}
           <!-- A topic reads topic over forum; a forum shows its topic count instead. -->
@@ -192,6 +195,14 @@
     font-size: inherit;
     font-weight: inherit;
   }
+  /* The heading takes programmatic focus when a phone opens a conversation. Left unstyled it kept
+     the UA's blue ring, which reads as a foreign control in this shell: give it the copper ring the
+     shell's other programmatic focus targets use, inset so it stays inside the header row. */
+  .heading:focus-visible {
+    outline: 2px solid var(--alloy-color-accent-primary);
+    outline-offset: -2px;
+    border-radius: var(--alloy-radii-sm);
+  }
   /* The identity is a block: avatar column and a two-line text column. It hugs its content so the
      rest of the `h1` stays a drag region and the window can still be moved from its own header. */
   .identity {
@@ -243,12 +254,12 @@
     letter-spacing: -0.01em;
     color: var(--alloy-color-text-primary);
   }
-  /* Source identification (ADR 0023): dot plus platform name, never colour alone. */
+  /* Source identification (ADR 0023): the platform glyph plus its name, never colour alone. */
   .net {
     flex: none;
     display: inline-flex;
     align-items: center;
-    gap: 5px; /* token-audit: optical spacing between 7px source dot and source label */
+    gap: 5px; /* token-audit: optical spacing between the 13px source glyph and its label */
     padding: 2px var(--alloy-spacing-scale-2);
     border: 1px solid var(--alloy-chat-rim);
     border-radius: var(--alloy-radii-full);
@@ -258,21 +269,22 @@
     font-weight: var(--alloy-typography-weight-medium);
     line-height: 1;
   }
-  .net-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-text-muted);
+  .net-icon {
+    display: flex;
     flex: none;
+    color: var(--alloy-color-text-muted);
   }
-  .net[data-network='telegram'] .net-dot {
-    background: var(--alloy-color-source-telegram);
+  .net-icon :global(svg) {
+    display: block;
+  }
+  .net[data-network='telegram'] .net-icon {
+    color: var(--alloy-color-source-telegram);
   }
   .net[data-network='telegram'] .net-name {
     color: var(--alloy-color-source-telegram-text);
   }
-  .net[data-network='messenger'] .net-dot {
-    background: var(--alloy-color-source-messenger);
+  .net[data-network='messenger'] .net-icon {
+    color: var(--alloy-color-source-messenger);
   }
   .net[data-network='messenger'] .net-name {
     color: var(--alloy-color-source-messenger-text);
@@ -343,6 +355,17 @@
     .back {
       width: 44px;
       height: 44px;
+    }
+    /* Phones keep the glyph and drop the chip and its name: the room name owns the width it would
+       have taken, and the two 44px touch actions keep theirs. */
+    .net {
+      gap: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+    }
+    .net-name {
+      display: none;
     }
   }
 </style>

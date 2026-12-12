@@ -26,7 +26,11 @@ try {
   await new Promise((r) => setTimeout(r, 1200));
   await page.screenshot({ path: resolve(out, 'chat.png') });
 
-  await page.click('button[aria-label="Settings"]');
+  // Settings lives behind the sidebar's More menu now; the shell's own shortcut (Control+,) is the
+  // stable way in and does not depend on where that menu sits at a given width.
+  await page.keyboard.down('Control');
+  await page.keyboard.press(',');
+  await page.keyboard.up('Control');
   await page.waitForSelector('[role=dialog]');
   await page.screenshot({ path: resolve(out, 'settings.png') });
   console.log('screens saved in', out);

@@ -12,10 +12,11 @@ use alloy_connector::fake::{
 };
 use alloy_connector::{ConnectionState, Connector, ConnectorEvent};
 use alloy_engine::factory::FakeConnectorFactory;
+use alloy_engine::support::{OutgoingDraft, account_record, queue_message};
 use alloy_engine::{AppEngine, Engine, EngineContext};
 use alloy_protocol::{
-    Account, AccountState, ConnectionStatus, EngineCommand, EngineEvent, EngineResponse, EventId,
-    EventSendState, LoginId, LoginInputDto, LoginStepDto, Network, RoomId, RoomSummary,
+    Account, AccountId, AccountState, ConnectionStatus, EngineCommand, EngineEvent, EngineResponse,
+    EventId, EventSendState, LoginId, LoginInputDto, LoginStepDto, Network, RoomId, RoomSummary,
     SubscriptionId, TimelineItemContent, TimelineItemDto, UserId, VectorDiffDto,
 };
 use alloy_storage::{InMemorySecretStore, SecretStore};
@@ -551,6 +552,226 @@ async fn send_text_reaches_sent_once_and_reconciles_the_echo() {
             .as_deref()
             .is_some_and(|id| id.starts_with("fake-msg-sent-")),
         "the network id is stored"
+    );
+}
+
+/// Waits until the account's outbox has no unfinished row, which is what a worker completed.
+async fn wait_for_outbox_drain(store: &Store, chat_id: &str) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let pending = store
+            .pending_outbox_for_chat(chat_id)
+            .await
+            .expect("pending queue");
+        if pending.is_empty() {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{} rows are still waiting in the outbox",
+            pending.len()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_claimed_send_with_a_remote_ack_is_closed_while_an_unconfirmed_row_is_retried() {
+    let harness = Harness::new();
+    login(&harness.engine).await;
+    let room = chat_id_by_title(&harness.engine, "Ada Lovelace").await;
+    let chat = harness
+        .engine
+        .context()
+        .store
+        .get_chat(&room.0)
+        .await
+        .expect("read the chat")
+        .expect("the chat exists");
+    let account = account_record(
+        harness.engine.context(),
+        &AccountId(chat.account_id.clone()),
+    )
+    .await
+    .expect("read the account");
+
+    // The crash window: both sends were queued and claimed by the worker that stopped, and one of
+    // them got its acknowledgement written before it could be completed.
+    harness.engine.stop().await;
+    let ctx = harness.engine.context();
+    let store = &ctx.store;
+    let confirmed_txn = queue_message(
+        ctx,
+        &chat,
+        &account,
+        OutgoingDraft::text("already acknowledged"),
+    )
+    .await
+    .expect("queue the acknowledged send");
+    let retried_txn = queue_message(ctx, &chat, &account, OutgoingDraft::text("still waiting"))
+        .await
+        .expect("queue the unconfirmed send");
+    let claimed = store
+        .claim_due_outbox(&chat.account_id, i64::MAX, 32)
+        .await
+        .expect("claim the interrupted batch");
+    assert_eq!(claimed.len(), 2, "the interrupted worker claimed both rows");
+    let confirmed = store
+        .find_message_by_txn(&confirmed_txn)
+        .await
+        .expect("find the acknowledged echo")
+        .expect("the acknowledged echo exists");
+    store
+        .set_send_state(
+            &confirmed.message_id,
+            SendState::Sent,
+            Some("remote-acked".to_string()),
+            Some(1_000),
+        )
+        .await
+        .expect("persist the send ack");
+    // `RetrySend` and the failure path keep the stored remote id while rewriting the state, so a
+    // stale `queued` row can still carry the network's id.
+    store
+        .set_send_state(&confirmed.message_id, SendState::Queued, None, None)
+        .await
+        .expect("simulate a retry that kept the remote id");
+
+    harness.engine.start().await.expect("restart the engine");
+
+    // The new worker recovers both claimed rows: the acknowledged one is closed and corrected to
+    // `sent`, the other is sent again exactly once.
+    wait_for_outbox_drain(store, &chat.chat_id).await;
+    let sent = harness
+        .factory
+        .last()
+        .expect("connector")
+        .sent_messages()
+        .await;
+    assert_eq!(
+        sent.len(),
+        1,
+        "only the send without a remote id reaches the network again"
+    );
+    assert_eq!(sent[0].body.as_deref(), Some("still waiting"));
+    let acknowledged = store
+        .get_message(&confirmed.message_id)
+        .await
+        .expect("read the acknowledged message")
+        .expect("the acknowledged message exists");
+    assert_eq!(
+        acknowledged.send_state,
+        Some(SendState::Sent),
+        "the stale queued row is corrected instead of sent again"
+    );
+    let resent = store
+        .find_message_by_txn(&retried_txn)
+        .await
+        .expect("read the retried message")
+        .expect("the retried message exists");
+    assert_eq!(resent.send_state, Some(SendState::Sent));
+}
+
+#[tokio::test]
+async fn a_confirmed_message_is_never_rewritten_as_failed() {
+    let harness = Harness::new();
+    let engine = &harness.engine;
+    login(engine).await;
+    let room = chat_id_by_title(engine, "Ada Lovelace").await;
+    let mut events = harness.events();
+    let _subscription = subscribe_timeline(engine, &room).await;
+    let response = engine
+        .handle(EngineCommand::SendText {
+            room_id: room,
+            body: "already delivered".to_string(),
+            reply_to: None,
+            txn_id: None,
+        })
+        .await
+        .expect("send text");
+    let EngineResponse::MessageQueued { txn_id } = response else {
+        panic!("unexpected response: {response:?}")
+    };
+    wait_for(&mut events, |event| match event {
+        EngineEvent::TimelineDiff { diff, .. } => has_sent_message(diff, "already delivered"),
+        _ => false,
+    })
+    .await;
+
+    let ctx = engine.context();
+    let record = ctx
+        .store
+        .find_message_by_txn(&txn_id)
+        .await
+        .expect("find the echo")
+        .expect("the local echo exists");
+    assert_eq!(record.send_state, Some(SendState::Sent));
+
+    // A failure recorded after the network accepted the message (a store error, a late retry of a
+    // row that was never completed) must not retract the acknowledgement.
+    alloy_engine::support::mark_message_failed(ctx, &record.message_id, "outbox row failed")
+        .await
+        .expect("record the failure");
+
+    let after = ctx
+        .store
+        .get_message(&record.message_id)
+        .await
+        .expect("read the message")
+        .expect("the message exists");
+    assert_eq!(
+        after.send_state,
+        Some(SendState::Sent),
+        "a confirmed message must not be downgraded to failed"
+    );
+    assert_eq!(after.remote_msg_id, record.remote_msg_id);
+}
+
+#[tokio::test]
+async fn a_full_batch_does_not_wait_for_the_idle_tick() {
+    let harness = Harness::new();
+    login(&harness.engine).await;
+    let room = chat_id_by_title(&harness.engine, "Ada Lovelace").await;
+    let store = &harness.engine.context().store;
+    let chat = store
+        .get_chat(&room.0)
+        .await
+        .expect("read the chat")
+        .expect("the chat exists");
+    let account = account_record(
+        harness.engine.context(),
+        &AccountId(chat.account_id.clone()),
+    )
+    .await
+    .expect("read the account");
+
+    // More due rows than one claim returns: after a full batch the worker must claim again rather
+    // than sleep until the idle recheck with work waiting.
+    const ROWS: usize = 40;
+    harness.engine.stop().await;
+    for index in 0..ROWS {
+        queue_message(
+            harness.engine.context(),
+            &chat,
+            &account,
+            OutgoingDraft::text(format!("batch message {index}")),
+        )
+        .await
+        .expect("queue the send");
+    }
+    harness.engine.start().await.expect("restart the engine");
+
+    wait_for_outbox_drain(store, &chat.chat_id).await;
+    assert_eq!(
+        harness
+            .factory
+            .last()
+            .expect("connector")
+            .sent_messages()
+            .await
+            .len(),
+        ROWS,
+        "every queued message really reached the connector"
     );
 }
 

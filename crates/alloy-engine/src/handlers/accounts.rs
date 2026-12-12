@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::accounts::{
     account_dto, accounts_dto, handle_connector_start_error, start_stored_account_locked,
-    start_with_connector_raw,
+    start_with_connector_raw, stop_failed_connector,
 };
 use crate::context::EngineContext;
 use crate::convert;
@@ -450,10 +450,8 @@ async fn reconnect(
     // Serialised with a relink, a logout or a startup restore of the same account: two restarts of
     // one connector would leave two sessions fighting over the same directory.
     let _guard = ctx.accounts.lock_lifecycle(&account_id.0).await;
-    if let Some(runtime) = ctx.accounts.get(&account_id.0).await {
-        runtime.reconnect().await.map_err(map_connector)?;
-        return Ok(EngineResponse::AccountReconnected);
-    }
+    // The store row is authoritative for both branches: a runtime for an account that was
+    // terminated meanwhile must not come back to life.
     let record = ctx
         .store
         .get_account(&account_id.0)
@@ -465,6 +463,20 @@ async fn reconnect(
             "account '{}' requires a fresh login before reconnecting",
             account_id.0
         )));
+    }
+    // A live runtime restarts its connector in place. A failed one (its task ended, the event
+    // channel is closed) is replaced by `start_stored_account_locked`.
+    if let Some(runtime) = ctx.accounts.get(&account_id.0).await
+        && !runtime.has_failed()
+    {
+        if let Err(err) = runtime.reconnect().await {
+            // The connector is between sessions; drop it and let the failure follow the same
+            // classification as a startup attempt (retry, or NeedsRelogin).
+            stop_failed_connector(&account_id.0, &runtime.connector, "reconnect").await;
+            ctx.accounts.remove(&account_id.0).await;
+            return Err(handle_connector_start_error(ctx, record, err).await);
+        }
+        return Ok(EngineResponse::AccountReconnected);
     }
     start_stored_account_locked(ctx, record).await?;
     Ok(EngineResponse::AccountReconnected)

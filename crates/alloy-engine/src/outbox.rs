@@ -28,6 +28,11 @@ const MAX_RETRY_DELAY_MS: i64 = 3_600_000;
 /// The store has no "next due row" query, so the worker cannot know a future retry exists until it
 /// looks; the tick bounds that blindness to one interval instead of polling per row.
 const OUTBOX_IDLE_RECHECK: Duration = Duration::from_secs(30);
+/// First retry delay for the account's recovery pass; doubles up to [`MAX_RECOVERY_RETRY`].
+const RECOVERY_RETRY: Duration = Duration::from_secs(5);
+/// Upper bound for the recovery retry: a store that stays broken is retried once a minute, not
+/// per tick, and the loop ends at the first success.
+const MAX_RECOVERY_RETRY: Duration = Duration::from_secs(60);
 
 /// What a failed outbox row does next.
 enum PerformError {
@@ -82,9 +87,41 @@ struct TypingPayload {
 ///
 /// Only this account's rows are claimed: a worker that claimed a sibling's rows would strand them
 /// in `in_flight` whenever this account is stopped mid-batch, and the sibling would wait for a
-/// process restart before sending them. Rows left `in_flight` by a crash are recovered once per
-/// engine start (or sync refresh), before any worker runs.
+/// process restart before sending them. Rows left `in_flight` by a crash are recovered for this
+/// account alone before the first claim: the worker only starts after the previous one stopped, so
+/// the rows it finds are its own interrupted ones and no live sibling is touched.
 pub async fn run(ctx: EngineContext, runtime: Arc<AccountRuntime>) {
+    // Claimed rows are invisible to this worker until they are recovered, so a transient store
+    // error must not leave them stranded: retry only until the first success, with the same
+    // backoff shape as a failed claim, and stop as soon as it works.
+    let mut recovery_delay = RECOVERY_RETRY;
+    loop {
+        match ctx
+            .store
+            .recover_account_in_flight_outbox(&runtime.account_id)
+            .await
+        {
+            Ok(0) => break,
+            Ok(recovered) => {
+                tracing::info!(
+                    account = %runtime.account_id,
+                    recovered,
+                    "recovered interrupted outbox rows"
+                );
+                break;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    account = %runtime.account_id,
+                    error = %err,
+                    retry_in_ms = recovery_delay.as_millis(),
+                    "cannot recover interrupted outbox rows"
+                );
+                tokio::time::sleep(recovery_delay).await;
+                recovery_delay = (recovery_delay * 2).min(MAX_RECOVERY_RETRY);
+            }
+        }
+    }
     let mut next_wake: Option<Instant> = None;
     loop {
         let claimed = ctx
@@ -100,6 +137,9 @@ pub async fn run(ctx: EngineContext, runtime: Arc<AccountRuntime>) {
             }
         };
 
+        // A full batch means more rows may already be due: claiming again is real work, so the
+        // idle recheck below must not delay them.
+        let batch_full = items.len() as u32 >= CLAIM_BATCH;
         for item in items {
             let chat_id = item.chat_id.clone();
             match perform(&ctx, &runtime, &item).await {
@@ -142,15 +182,17 @@ pub async fn run(ctx: EngineContext, runtime: Arc<AccountRuntime>) {
                     ctx.bus.timeline(&chat_id);
                     tracing::warn!(txn = %item.txn_id, error = %message, "outbox row failed permanently");
                     if unauthorized {
-                        ctx.sink
-                            .emit(alloy_protocol::EngineEvent::ConnectionStatus {
-                                account_id: alloy_protocol::AccountId(runtime.account_id.clone()),
-                                status: alloy_protocol::ConnectionStatus::Terminated,
-                            });
+                        // Under the status lock, so a late `Online` from the connector cannot
+                        // overwrite the termination this row just proved.
+                        runtime.report_status(&ctx, alloy_protocol::ConnectionStatus::Terminated);
                         crate::accounts::mark_needs_relogin(&ctx, &runtime.account_id).await;
                     }
                 }
             }
+        }
+
+        if batch_full {
+            continue;
         }
 
         match next_wake.take() {
@@ -209,11 +251,16 @@ async fn send(
         .map_err(store_failure)?
         .ok_or_else(|| fatal("the queued message is gone"))?;
 
-    if record.send_state == Some(SendState::Queued) {
-        ctx.store
-            .set_send_state(&record.message_id, SendState::Sending, None, None)
-            .await
-            .map_err(store_failure)?;
+    // One statement decides the attempt: a message the network already has (a persisted ack, an
+    // echo carrying its remote id, a retry of a row that was never completed) is corrected to
+    // `sent` and the row is closed instead of delivering it twice; anything else becomes `sending`.
+    if !ctx
+        .store
+        .begin_sending_message(&record.message_id)
+        .await
+        .map_err(store_failure)?
+    {
+        return Ok(());
     }
 
     // A copy the engine made only for this upload is deleted once the outcome is final; a
@@ -285,7 +332,10 @@ async fn send(
                 )
                 .await
                 .map_err(store_failure)?;
-            ctx.store
+            // The message is sent; a stale chat preview is cosmetic and must not fail the row or
+            // retract the acknowledgement.
+            if let Err(err) = ctx
+                .store
                 .update_chat_meta(
                     &item.chat_id,
                     None,
@@ -294,7 +344,14 @@ async fn send(
                     Some(ack.sent_at),
                 )
                 .await
-                .map_err(store_failure)?;
+            {
+                tracing::warn!(
+                    txn = %item.txn_id,
+                    chat = %item.chat_id,
+                    error = %err,
+                    "the message was sent, but its chat preview was not updated"
+                );
+            }
             Ok(())
         }
         Err(err) => Err(classify(err, item.attempts)),

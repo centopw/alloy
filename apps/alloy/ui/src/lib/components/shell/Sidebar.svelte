@@ -6,7 +6,8 @@
   import TagEditDialog from '../tags/TagEditDialog.svelte';
   import Icon from '$lib/icons/Icon.svelte';
   import NetworkIcon from '$lib/icons/NetworkIcon.svelte';
-  import { Archive, ArchiveRestore, ArrowUpDown, Bell, BellOff, CheckCheck, ChevronDown, ChevronUp, Copy, Ellipsis, Info, Mail, Palette, Pencil, Pin, PinOff, Plus, RefreshCw, Search, Settings, StickyNote, Tag, Trash2 } from '$lib/icons';
+  import AlloyMark from '$lib/icons/AlloyMark.svelte';
+  import { Archive, ArchiveRestore, ArrowUpDown, Bell, BellOff, CheckCheck, ChevronDown, ChevronUp, Copy, Ellipsis, Info, Mail, Palette, Pencil, Pin, PinOff, Plus, RefreshCw, Search, Settings, SlidersHorizontal, StickyNote, Tag, Trash2 } from '$lib/icons';
   import { contextmenu } from '$lib/platform/contextmenu';
   import { pullToRefresh } from '$lib/platform/pullToRefresh';
   import { shortcutLabel } from '$lib/platform/shortcuts';
@@ -62,23 +63,19 @@
   let avatars = $state<Record<string, string | null>>({});
   let renameTagId = $state<string | null>(null);
   let pendingTagDelete = $state<{ id: string; name: string; count: number } | null>(null);
-  const SORT_LABELS: Record<RoomSort, string> = {
+  // Derived, not a plain const: `t` reads the locale state, so a live locale switch relabels the
+  // switcher and the sort menu instead of leaving them in the language they were built in.
+  const SORT_LABELS = $derived<Record<RoomSort, string>>({
     activity: t('sidebar-sort-activity'),
     name: t('sidebar-sort-name'),
     unread: t('sidebar-sort-unread-first'),
     tag: t('sidebar-sort-by-tag'),
-  };
-  // The four filters people actually flip between; Archive and Sort stay in the More menu.
-  const PRIMARY_FILTERS: readonly RoomFilter[] = ['all', 'unread', 'direct', 'rooms'];
-  const PRIMARY_FILTER_ITEMS = PRIMARY_FILTERS.flatMap((value) => {
-    const item = ROOM_FILTERS.find((f) => f.value === value);
-    return item ? [item] : [];
   });
-  const NETWORK_SCOPES: readonly { value: Network | null; label: string }[] = [
+  const NETWORK_SCOPES = $derived<readonly { value: Network | null; label: string }[]>([
     { value: null, label: t('room-filter-all') },
     { value: 'telegram', label: t('chat-network-telegram') },
     { value: 'messenger', label: t('chat-network-messenger') },
-  ];
+  ]);
 
   function openRoom(roomId: string) {
     roomsStore.select(roomId);
@@ -212,13 +209,35 @@
     ];
   }
 
-  /** List controls: filter, sort, and the read state of what is in view. */
+  /**
+   * Pane actions that used to occupy the header: refresh, another account, settings. Refresh carries
+   * its shortcut and is disabled while a refresh runs, because a second press would queue one.
+   */
+  function moreItems(): MenuItem[] {
+    return [
+      {
+        id: 'refresh',
+        label: t('sidebar-refresh-with-shortcut', { shortcut: shortcutLabel('R') }),
+        icon: RefreshCw,
+        disabled: refreshStore.busy,
+        onselect: () => void refreshStore.run(),
+      },
+      { separator: true },
+      { id: 'add-account', label: t('account-add'), icon: Plus, onselect: () => session.openAddAccount() },
+      { id: 'settings', label: t('common-settings'), icon: Settings, onselect: () => onsettings?.() },
+    ];
+  }
+
+  /**
+   * List controls: filter, sort, and the read state of what is in view. The unread filter carries
+   * the count the header used to show, so the number lives where the filter that needs it does.
+   */
   function filterMenuItems(): MenuItem[] {
     return [
       ...ROOM_FILTERS.map(
         (f): MenuItem => ({
           id: `filter-${f.value}`,
-          label: f.label,
+          label: f.value === 'unread' && unreadRoomsCount > 0 ? `${f.label} (${unreadRoomsCount})` : f.label,
           selected: roomsStore.filter === f.value,
           onselect: () => (roomsStore.filter = f.value),
         }),
@@ -305,7 +324,8 @@
   }
 
   const filterLabel = $derived(ROOM_FILTERS.find((f) => f.value === roomsStore.filter)?.label ?? t('room-filter-all'));
-  const moreFilterActive = $derived(!PRIMARY_FILTERS.includes(roomsStore.filter));
+  /** The filter in force when it is not `all`; the filter control and its reset row key off this. */
+  const activeFilter = $derived(roomsStore.filter === 'all' ? null : roomsStore.filter);
   // The same count the shell badge shows: a forum counts once for its topics (`unreadChatCount`).
   const unreadRoomsCount = $derived(roomsStore.unreadChatCount);
   const multipleAccounts = $derived(roomsStore.accounts.length > 1);
@@ -488,6 +508,22 @@
   );
 </script>
 
+<!-- The pane's one overflow button: in the top row beside the glyphs, or on the search row when the
+     sidebar is too narrow to hold both (see `.pane-more-row`). One snippet, one implementation. -->
+{#snippet paneMore(cls: string)}
+  <button
+    type="button"
+    class="icon pane-more {cls}"
+    aria-label={t('common-more')}
+    data-tooltip={t('common-more')}
+    aria-haspopup="menu"
+    use:contextmenu={moreItems}
+    onclick={(e) => openMenuFrom(e.currentTarget as HTMLElement, moreItems(), t('common-more'))}
+  >
+    <Icon icon={Ellipsis} size={20} />
+  </button>
+{/snippet}
+
 {#snippet roomRow(r: RoomItem, opts: RoomRowOptions)}
   {@const unread = opts.unread ?? roomsStore.unreadOf(r)}
   {@const active = opts.active ?? r.id === roomsStore.activeRoomId}
@@ -648,38 +684,44 @@
 {/snippet}
 
 <section class="sidebar" aria-label={t('sidebar-rooms')}>
+  <!-- Row one is the network switcher: Alloy symbol for every network, then each network's glyph.
+       Selection is a copper bar plus `aria-pressed`, never colour alone. -->
   <header class="head" data-tauri-drag-region use:contextmenu={paneItems}>
-    <!-- On phones the room list is a screen of its own, so its title is that view's h1; the chat's
-         h1 is `display: none` while the list shows. On desktop the conversation owns the h1. -->
     {#if viewport.isPhone}
-      <h1 class="scope">{t('sidebar-chats')}</h1>
-    {:else}
-      <h2 class="scope" data-tauri-drag-region>{t('sidebar-chats')}</h2>
+      <!-- Phones keep the view's h1 for landmarks; the visible top line is the switcher. -->
+      <h1 class="visually-hidden">{t('sidebar-chats')}</h1>
     {/if}
-    {#if unreadRoomsCount > 0}
-      <span class="scope-meta" data-tauri-drag-region>{unreadRoomsCount} {t('sidebar-unread')}</span>
-    {/if}
-    <div class="actions">
-      <button
-        type="button"
-        class="icon"
-        aria-label={t('sidebar-refresh')}
-        data-tooltip={refreshStore.busy ? t('sidebar-refreshing') : t('sidebar-refresh-with-shortcut', { shortcut: shortcutLabel('R') })}
-        disabled={refreshStore.busy}
-        onclick={() => void refreshStore.run()}
-      >
-        <span class:spin={refreshStore.busy}><Icon icon={RefreshCw} size={20} /></span>
-      </button>
-      <button
-        type="button"
-        class="icon"
-        aria-label={t('common-settings')}
-        data-tooltip={t('common-settings')}
-        onclick={() => onsettings?.()}
-      >
-        <Icon icon={Settings} size={20} />
-      </button>
+    <div class="networks" role="group" aria-label={t('settings-networks-title')}>
+      {#each NETWORK_SCOPES as scope (scope.value ?? 'all')}
+        {@const net = scope.value}
+        {@const active =
+          net === null
+            ? roomsStore.networkFilter === null && roomsStore.accountFilter === null
+            : roomsStore.networkFilter === net}
+        <button
+          type="button"
+          class="network"
+          data-network={net ?? 'all'}
+          aria-label={scope.label}
+          title={scope.label}
+          aria-pressed={active}
+          onclick={() => {
+            roomsStore.networkFilter = net;
+            roomsStore.accountFilter = null;
+          }}
+        >
+          <span class="network-glyph">
+            {#if net === null}
+              <AlloyMark size={24} />
+            {:else}
+              <NetworkIcon network={net} label={scope.label} size={24} />
+            {/if}
+          </span>
+          <span class="network-bar" aria-hidden="true"></span>
+        </button>
+      {/each}
     </div>
+    {@render paneMore('')}
   </header>
 
   {#if refreshStore.busy}
@@ -688,88 +730,50 @@
     <p class="error" role="alert">{refreshStore.error}</p>
   {/if}
 
-  <div class="network-scope" role="toolbar" aria-label={t('settings-networks-title')}>
-    <div class="scope-pills">
-      {#each NETWORK_SCOPES as scope (scope.value ?? 'all')}
-        {@const active =
-          scope.value === null
-            ? roomsStore.networkFilter === null && roomsStore.accountFilter === null
-            : roomsStore.networkFilter === scope.value}
-        <button
-          type="button"
-          class="scope-pill"
-          class:on={active}
-          data-network={scope.value ?? 'all'}
-          aria-label={scope.label}
-          title={scope.label}
-          aria-pressed={active}
-          onclick={() => {
-            roomsStore.networkFilter = scope.value;
-            roomsStore.accountFilter = null;
-          }}
-        >
-          {#if scope.value !== null}
-            <span class="scope-dot" aria-hidden="true"></span>
-          {/if}
-          <span class="scope-label">{scope.label}</span>
-        </button>
-      {/each}
+  <!-- Row two: search field, plus one control holding every filter, the sort and mark-view. -->
+  <div class="search-row">
+    <div class="search">
+      <Icon icon={Search} size={16} />
+      <!-- Short placeholder: at 200px the long one clipped to "Search e". Full name stays on the input. -->
+      <input
+        type="search"
+        placeholder={t('common-search')}
+        aria-label={t('sidebar-search-rooms-and-messages')}
+        bind:value={roomsStore.query}
+      />
+      {#if !viewport.isPhone}<kbd>{shortcutLabel('K')}</kbd>{/if}
     </div>
     <button
       type="button"
-      class="scope-add"
-      aria-label={t('account-add')}
-      data-tooltip={t('account-add')}
-      onclick={() => session.openAddAccount()}
-    >
-      <Icon icon={Plus} size={16} />
-    </button>
-  </div>
-
-  <div class="search">
-    <Icon icon={Search} size={16} />
-    <input
-      type="search"
-      placeholder={t('sidebar-search-everything')}
-      aria-label={t('sidebar-search-rooms-and-messages')}
-      bind:value={roomsStore.query}
-    />
-    {#if !viewport.isPhone}<kbd>{shortcutLabel('K')}</kbd>{/if}
-  </div>
-
-  <div class="filters">
-    <div class="filter-tabs" role="group" aria-label={t('sidebar-filter-rooms')}>
-      {#each PRIMARY_FILTER_ITEMS as f (f.value)}
-        <button
-          type="button"
-          class="filter-tab"
-          class:on={roomsStore.filter === f.value}
-          aria-pressed={roomsStore.filter === f.value}
-          onclick={() => (roomsStore.filter = f.value)}
-        >
-          {f.label}
-        </button>
-      {/each}
-    </div>
-    <button
-      type="button"
-      class="filter-more"
-      class:on={moreFilterActive}
-      aria-pressed={moreFilterActive}
+      class="filter-open"
+      class:on={activeFilter !== null}
+      aria-pressed={activeFilter !== null}
       aria-haspopup="menu"
-      aria-label={moreFilterActive ? t('sidebar-room-list-options-filter', { filter: filterLabel }) : t('sidebar-room-list-options')}
+      aria-label={activeFilter ? t('sidebar-room-list-options-filter', { filter: filterLabel }) : t('sidebar-room-list-options')}
       data-tooltip={t('sidebar-filter-and-sort')}
       use:contextmenu={filterMenuItems}
       onclick={(e) => openMenuFrom(e.currentTarget as HTMLElement, filterMenuItems(), t('sidebar-room-list-options'))}
     >
-      <Icon icon={ChevronDown} size={16} />
-      {#if moreFilterActive}
-        <span class="tab-dot" aria-hidden="true"></span>
+      <Icon icon={SlidersHorizontal} size={20} />
+      {#if activeFilter}
+        <span class="filter-dot" aria-hidden="true"></span>
       {/if}
     </button>
+    {@render paneMore('pane-more-row')}
   </div>
 
+  {#if activeFilter}
+    <!-- The filter in force and the one press that clears it; shown only while filtering. -->
+    <div class="filter-context">
+      <span class="filter-context-label">{filterLabel}</span>
+      <button type="button" class="filter-reset" onclick={() => (roomsStore.filter = 'all')}>
+        {t('room-filter-all')}
+      </button>
+    </div>
+  {/if}
+
   {#if tagChips.length > 0}
+    <!-- Tags scroll sideways instead of wrapping into rows above the list. -->
     <div class="tag-filter" role="toolbar" aria-label={t('sidebar-filter-rooms-by-tag')}>
       {#each tagChips as chip (chip.def.id)}
         <div class="tag-chip" use:contextmenu={() => tagItems(chip.def.id)}>
@@ -782,8 +786,8 @@
           />
         </div>
       {/each}
-      <!-- Grouping lives beside the tags rather than only in the sort submenu: on a phone the list
-           showed the chips but never the sections, because nothing in the header said they existed. -->
+      <!-- Beside the chips, not only in the sort submenu: a menu toggle also loses the sort it
+           covered (#116). -->
       <TagChip
         label={t('sidebar-group')}
         title={prefs.roomSort === 'tag' ? t('sidebar-show-one-list') : t('sidebar-group-rooms-by-tag')}
@@ -881,184 +885,139 @@
     gap: var(--alloy-spacing-scale-2);
     flex-shrink: 0;
     height: var(--alloy-layout-header-height);
-    padding: 0 var(--alloy-spacing-scale-2);
+    padding: 0 var(--alloy-spacing-scale-1);
     border-bottom: 1px solid var(--alloy-chat-rim);
   }
   /* Desktop: the head starts after the macOS traffic lights (see layout.css); a no-op elsewhere. */
   @media (min-width: 900px) {
     .head {
-      padding-left: max(var(--alloy-spacing-scale-2), var(--alloy-titlebar-lights-inset));
+      padding-left: max(var(--alloy-spacing-scale-1), var(--alloy-titlebar-lights-inset));
     }
   }
-  /* Under the traffic lights the head keeps 84px on the left; a narrow list then cannot hold the
-     title, the unread chip and two actions, and the actions are what must never be clipped (the
-     settings gear is one of them). The chip yields first, then the word: both stay in the
-     accessibility tree, only their paint goes. */
-  @container (max-width: 300px) {
-    .scope-meta {
-      display: none;
-    }
-  }
-  @container (max-width: 255px) {
-    :root[data-titlebar='overlay']:not([data-fullscreen='true']) .scope {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip: rect(0 0 0 0);
-      white-space: nowrap;
-    }
-  }
-  .actions {
+  /* One switcher, three targets; the active glyph carries a copper bar plus `aria-pressed`. */
+  .networks {
     display: flex;
     align-items: center;
     gap: 2px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .network {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--alloy-radii-md);
+    background: transparent;
+    cursor: pointer;
+    transition:
+      background var(--alloy-motion-duration-fast) ease,
+      color var(--alloy-motion-duration-fast) ease;
+  }
+  .network-glyph {
+    display: grid;
+    place-items: center;
+    color: var(--alloy-color-text-primary);
+  }
+  /* Source identification: the glyph in the network's source colour, named by its aria-label. */
+  .network[data-network='telegram'] .network-glyph {
+    color: var(--alloy-color-source-telegram);
+  }
+  .network[data-network='messenger'] .network-glyph {
+    color: var(--alloy-color-source-messenger);
+  }
+  @media (hover: hover) {
+    .network:not([aria-pressed='true']):hover {
+      background: var(--alloy-glass-control);
+    }
+  }
+  .network:not([aria-pressed='true']):active {
+    background: var(--alloy-glass-control-hover);
+  }
+  .network[aria-pressed='true'] {
+    background: var(--alloy-color-accent-subtle);
+  }
+  .network:focus-visible {
+    outline: 2px solid var(--alloy-color-accent-primary);
+    outline-offset: 1px;
+  }
+  .network-bar {
+    position: absolute;
+    bottom: 3px;
+    left: 50%;
+    width: 16px;
+    height: 3px;
+    border-radius: var(--alloy-radii-full);
+    background: transparent;
+    translate: -50% 0;
+    transition: background var(--alloy-motion-duration-fast) ease;
+  }
+  .network[aria-pressed='true'] .network-bar {
+    background: var(--alloy-color-accent-fill);
+  }
+  .pane-more {
     flex: none;
     margin-left: auto;
   }
-  .scope {
-    margin: 0;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--alloy-font-size-title);
-    font-weight: var(--alloy-typography-weight-semibold);
-    letter-spacing: -0.015em;
-    color: var(--alloy-color-text-primary);
+  /* Row two's copy takes over under 240px; two selectors deep so `.icon` cannot outrank the hiding. */
+  .search-row > .pane-more-row {
+    display: none;
   }
-  /* A live read of the list: one glance answers "is anything waiting for me?". */
-  .scope-meta {
-    flex: none;
-    padding: 2px var(--alloy-spacing-scale-2);
-    border: 1px solid var(--alloy-glass-rim);
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-glass-control);
-    color: var(--alloy-color-text-secondary);
-    font-size: var(--alloy-font-size-meta);
-    font-weight: var(--alloy-typography-weight-medium);
-    white-space: nowrap;
-  }
-  .network-scope {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--alloy-spacing-scale-1);
-    flex-shrink: 0;
-    margin: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) 0;
-  }
-  /* Wrap rather than scroll-clip so pill labels stay legible across font metrics, locales, and
-     resized sidebars; individual pills fall back to an ellipsis only when space truly runs out. */
-  .scope-pills {
-    display: flex;
-    flex: 1 1 auto;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--alloy-spacing-scale-1);
-    min-width: 0;
-  }
-  .scope-pill {
-    display: inline-flex;
-    flex: 0 1 auto;
-    align-items: center;
-    justify-content: center;
-    gap: var(--alloy-spacing-scale-1);
-    max-width: 100%;
-    min-width: 0;
-    height: 26px;
-    padding: 0 var(--alloy-spacing-scale-2);
-    border: 1px solid var(--alloy-chat-rim);
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-surface-subtle);
-    color: var(--alloy-color-text-secondary);
-    font: inherit;
-    font-size: var(--alloy-font-size-preview);
-    font-weight: var(--alloy-typography-weight-medium);
-    white-space: nowrap;
-    cursor: pointer;
-    transition:
-      background var(--alloy-motion-duration-fast) ease,
-      border-color var(--alloy-motion-duration-fast) ease,
-      color var(--alloy-motion-duration-fast) ease;
-  }
-  .scope-label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .scope-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-text-primary);
-    flex: none;
-  }
-  .scope-pill[data-network='telegram'] .scope-dot {
-    background: var(--alloy-color-source-telegram);
-  }
-  .scope-pill[data-network='messenger'] .scope-dot {
-    background: var(--alloy-color-source-messenger);
-  }
-  @media (hover: hover) {
-    .scope-pill:not(.on):hover {
-      border-color: var(--alloy-glass-rim-strong);
-      background: var(--alloy-glass-control-hover);
-      color: var(--alloy-color-text-primary);
+  /* Narrow: the shortcut chip and then the leading glyph go, and the right padding tightens, so a
+     longer locale still fits beside the native search cancel slot instead of clipping mid-word. */
+  @container (max-width: 260px) {
+    .search kbd {
+      display: none;
     }
   }
-  .scope-pill:not(.on):active {
-    background: var(--alloy-glass-control-hover);
-    color: var(--alloy-color-text-primary);
-  }
-  .scope-pill.on {
-    border-color: var(--alloy-color-text-primary);
-    background: var(--alloy-color-text-primary);
-    color: var(--alloy-color-surface-panel);
-  }
-  .scope-pill.on[data-network='all'] .scope-dot {
-    background: var(--alloy-color-surface-panel);
-  }
-  .scope-pill:focus-visible {
-    outline: 2px solid var(--alloy-color-accent-primary);
-    outline-offset: 0;
-  }
-  .scope-add {
-    display: inline-grid;
-    flex: none;
-    place-items: center;
-    width: 26px;
-    height: 26px;
-    padding: 0;
-    border: 1px solid var(--alloy-chat-rim);
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-glass-control);
-    color: var(--alloy-color-text-secondary);
-    cursor: pointer;
-    transition:
-      background var(--alloy-motion-duration-fast) ease,
-      border-color var(--alloy-motion-duration-fast) ease,
-      color var(--alloy-motion-duration-fast) ease;
-  }
-  @media (hover: hover) {
-    .scope-add:hover {
-      border-color: var(--alloy-glass-rim-strong);
-      background: var(--alloy-glass-control-hover);
-      color: var(--alloy-color-text-primary);
+  @container (max-width: 220px) {
+    .search {
+      gap: 0;
+      padding-right: var(--alloy-spacing-scale-1);
+    }
+    /* The wrapper carries an inline `display`, so hiding it needs the override. */
+    .search > :global(.alloy-icon-wrapper) {
+      display: none !important;
     }
   }
-  .scope-add:active {
-    border-color: var(--alloy-glass-rim-strong);
-    background: var(--alloy-glass-control-hover);
-    color: var(--alloy-color-text-primary);
+  @container (max-width: 240px) {
+    .head .pane-more {
+      display: none;
+    }
+    .search-row > .pane-more-row {
+      display: inline-grid;
+      margin-left: 0;
+    }
   }
-  /* A quiet field: the sidebar's quick-switcher, not a toolbar. */
-  .search {
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .search-row {
     display: flex;
     align-items: center;
     gap: var(--alloy-spacing-scale-2);
     flex-shrink: 0;
-    height: 34px;
-    margin: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) 6px; /* token-audit: search box sits one step tighter than the 8px rhythm */
+    min-width: 0;
+    margin: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2);
+  }
+  .search {
+    display: flex;
+    align-items: center;
+    gap: var(--alloy-spacing-scale-2);
+    /* Zero basis with `min-width: 0` up the chain: the field shrinks instead of overflowing. */
+    flex: 1 1 0;
+    min-width: 0;
+    height: 36px;
+    margin: 0;
     padding: 0 var(--alloy-spacing-scale-2);
     border: 1px solid var(--alloy-chat-rim);
     border-radius: var(--alloy-radii-lg);
@@ -1107,121 +1066,121 @@
     line-height: 1;
     color: var(--alloy-color-text-muted);
   }
-  .filters {
-    display: flex;
-    align-items: center;
-    gap: var(--alloy-spacing-scale-2);
-    margin: 0 var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2);
-  }
-  /* A segmented control for the four views people flip between. Everything else — the remaining
-     filters, sorting, bulk read state — sits behind the chevron so the list keeps the room. */
-  .filter-tabs {
-    display: flex;
-    flex: 1 1 auto;
-    align-items: center;
-    gap: 2px;
-    min-width: 0;
-    padding: 2px;
-    border: 1px solid var(--alloy-chat-rim);
-    border-radius: var(--alloy-radii-lg);
-    background: var(--alloy-glass-control);
-  }
-  .filter-tab {
-    position: relative;
-    display: inline-flex;
-    flex: 1 1 auto;
-    align-items: center;
-    justify-content: center;
-    min-width: 0;
-    height: 24px;
-    padding: 0 var(--alloy-spacing-scale-1);
-    overflow: hidden;
-    border: 0;
-    border-radius: var(--alloy-radii-md);
-    background: transparent;
-    color: var(--alloy-color-text-secondary);
-    font: inherit;
-    font-size: var(--alloy-font-size-preview);
-    font-weight: var(--alloy-typography-weight-medium);
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    cursor: pointer;
-    transition:
-      background var(--alloy-motion-duration-fast) ease,
-      color var(--alloy-motion-duration-fast) ease,
-      box-shadow var(--alloy-motion-duration-fast) ease;
-  }
-  @media (hover: hover) {
-    .filter-tab:hover {
-      background: var(--alloy-glass-control-hover);
-      color: var(--alloy-color-text-primary);
-    }
-  }
-  .filter-tab:not(.on):active {
-    background: var(--alloy-glass-control-hover);
-    color: var(--alloy-color-text-primary);
-  }
-  .filter-tab.on {
-    background: var(--alloy-color-accent-fill);
-    color: var(--alloy-color-text-on-accent);
-  }
-  /* The menu trigger is a quiet icon button beside the control, not a fourth segment: an empty
-     segment made the switch look unfinished on wide screens. */
-  .filter-more {
+  /* The only filter surface: one control holding every filter, the sort and the bulk read action.
+     A filter in force shows as a filled control, a copper dot and its label under the field. */
+  .filter-open {
     position: relative;
     display: inline-grid;
     flex: none;
     place-items: center;
-    width: 26px;
-    height: 26px;
+    width: 36px;
+    height: 36px;
     padding: 0;
-    border: 0;
+    border: 1px solid var(--alloy-chat-rim);
     border-radius: var(--alloy-radii-md);
+    background: var(--alloy-glass-control);
+    color: var(--alloy-color-text-secondary);
+    cursor: pointer;
+    transition:
+      background var(--alloy-motion-duration-fast) ease,
+      border-color var(--alloy-motion-duration-fast) ease,
+      color var(--alloy-motion-duration-fast) ease;
+  }
+  @media (hover: hover) {
+    .filter-open:hover {
+      border-color: var(--alloy-glass-rim-strong);
+      background: var(--alloy-glass-control-hover);
+      color: var(--alloy-color-text-primary);
+    }
+  }
+  .filter-open:active {
+    background: var(--alloy-glass-control-hover);
+    color: var(--alloy-color-text-primary);
+  }
+  .filter-open.on {
+    border-color: var(--alloy-color-accent-fill);
+    background: var(--alloy-color-accent-subtle);
+    color: var(--alloy-color-text-primary);
+  }
+  .filter-open:focus-visible {
+    outline: 2px solid var(--alloy-color-accent-primary);
+    outline-offset: 1px;
+  }
+  .filter-dot {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 5px;
+    height: 5px;
+    border-radius: var(--alloy-radii-full);
+    background: var(--alloy-color-accent-fill);
+  }
+  .filter-context {
+    display: flex;
+    align-items: center;
+    gap: var(--alloy-spacing-scale-2);
+    flex-shrink: 0;
+    margin: 0 var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2);
+    font-size: var(--alloy-font-size-preview);
+    color: var(--alloy-color-text-secondary);
+  }
+  .filter-context-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: var(--alloy-typography-weight-medium);
+    color: var(--alloy-color-text-primary);
+  }
+  .filter-reset {
+    flex: none;
+    padding: 2px var(--alloy-spacing-scale-2);
+    border: 1px solid var(--alloy-chat-rim);
+    border-radius: var(--alloy-radii-full);
     background: transparent;
-    color: var(--alloy-color-text-muted);
+    color: var(--alloy-color-text-secondary);
+    font: inherit;
+    font-size: var(--alloy-font-size-preview);
     cursor: pointer;
     transition:
       background var(--alloy-motion-duration-fast) ease,
       color var(--alloy-motion-duration-fast) ease;
   }
   @media (hover: hover) {
-    .filter-more:hover {
+    .filter-reset:hover {
       background: var(--alloy-glass-control-hover);
       color: var(--alloy-color-text-primary);
     }
   }
-  .filter-more:active {
-    background: var(--alloy-glass-control-hover);
-    color: var(--alloy-color-text-primary);
-  }
-  .filter-more.on {
-    background: var(--alloy-glass-control);
-    color: var(--alloy-color-accent-primary);
-  }
-  /* A filter outside the segmented set is on; the dot is the only place that can show it. */
-  .tab-dot {
-    position: absolute;
-    top: 3px;
-    right: 3px;
-    width: 4px;
-    height: 4px;
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-accent-primary);
-  }
-  .filter-tab:focus-visible {
+  .filter-reset:focus-visible {
     outline: 2px solid var(--alloy-color-accent-primary);
     outline-offset: 1px;
   }
   .tag-chip {
     display: contents;
   }
+  /* 8px inline instead of TagChip's 12px: at 320px this keeps Group inside the strip. */
+  .tag-filter :global(.chip) {
+    padding: 0 var(--alloy-spacing-scale-2);
+  }
+  /* One compact strip that scrolls sideways: the same chips in the same order, without pushing the
+     list down by a row per wrapped tag. */
   .tag-filter {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     flex-shrink: 0;
     gap: var(--alloy-spacing-scale-1);
     margin: 0 var(--alloy-layout-row-inset) var(--alloy-spacing-scale-2);
+    padding: 2px 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
     touch-action: pan-x;
+  }
+  .tag-filter::-webkit-scrollbar {
+    display: none;
   }
   .error {
     margin: 0 var(--alloy-layout-row-inset) var(--alloy-spacing-scale-2);
@@ -1240,8 +1199,7 @@
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     touch-action: pan-y;
-    /* 4px here plus 4px of row padding is the 8px inset the row highlight has always had; making the
-       row itself carry more of it is what buys the preview its width back. */
+    /* The row carries the whole inset now that the selection stripe is gone. */
     padding: 0 var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
   }
   /* Section label: 11px caps, muted, 8px above and 4px below the heading, on the same left rail as
@@ -1315,7 +1273,7 @@
     min-width: 0;
     min-height: 56px;
     box-sizing: border-box;
-    padding: 0 var(--alloy-spacing-scale-1);
+    padding: 0 var(--alloy-spacing-scale-2);
     border: 1px solid transparent;
     border-radius: var(--alloy-radii-lg);
     background: transparent;
@@ -1342,17 +1300,7 @@
     border-color: transparent;
     color: var(--alloy-color-text-primary);
   }
-  button.row.active::before {
-    content: '';
-    position: absolute;
-    top: 50%;
-    left: 0;
-    width: 3px;
-    height: var(--alloy-spacing-scale-5);
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-accent-fill);
-    translate: 0 -50%;
-  }
+  /* No second marker on the selected row: the Copper tint is already a full surface. */
   .row.unread {
     color: var(--alloy-color-text-primary);
   }
@@ -1366,6 +1314,7 @@
     gap: var(--alloy-spacing-scale-1);
     min-width: 0;
   }
+  /* Title at full contrast, preview one step back; hierarchy is weight and tone. */
   .title {
     min-width: 0;
     overflow: hidden;
@@ -1375,7 +1324,7 @@
     font-weight: var(--alloy-typography-weight-medium);
     line-height: 20px;
     letter-spacing: -0.005em;
-    color: var(--alloy-color-text-secondary);
+    color: var(--alloy-color-text-primary);
   }
   /* Unread is hierarchy rather than a colour flip: a heavier title in full-contrast text and the
      accent timestamp, while a read row stays one step back on the same two lines. */
@@ -1390,16 +1339,18 @@
   .avatar {
     position: relative;
   }
+  /* Ringed in the list surface so the glyph never blends into a colourful avatar. */
   .net {
     position: absolute;
-    right: -3px;
-    bottom: -3px;
+    right: -4px;
+    bottom: -4px;
     display: grid;
     place-items: center;
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
     border-radius: var(--alloy-radii-full);
     background: var(--alloy-color-surface-panel);
+    box-shadow: 0 0 0 2px var(--alloy-color-surface-panel);
     color: var(--alloy-color-text-secondary);
   }
   .net[data-network='telegram'] {
@@ -1596,20 +1547,6 @@
     color: var(--alloy-color-text-muted);
     font-size: var(--alloy-typography-size-sm);
   }
-  .spin {
-    display: grid;
-    animation: sidebar-spin 900ms linear infinite;
-  }
-  @keyframes sidebar-spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .spin {
-      animation: none;
-    }
-  }
   .icon {
     display: grid;
     place-items: center;
@@ -1658,56 +1595,15 @@
     .search input {
       min-height: var(--alloy-touch-target, 44px);
     }
-    .scope-pill {
-      min-height: var(--alloy-touch-target, 44px);
-      height: var(--alloy-touch-target, 44px);
-      padding: 0 var(--alloy-spacing-scale-3);
-      font-size: var(--alloy-font-size-row);
-    }
-    .scope-add {
+    .network,
+    .filter-open {
       width: var(--alloy-touch-target, 44px);
       height: var(--alloy-touch-target, 44px);
     }
-    .filter-tabs {
-      gap: var(--alloy-spacing-scale-1);
-      padding: 0;
-      border: 0;
-      background: transparent;
-      overflow-x: auto;
-      overflow-y: hidden;
-      scrollbar-width: none;
-      -webkit-overflow-scrolling: touch;
-      overscroll-behavior-x: contain;
-      touch-action: pan-x;
-    }
-    .filter-tabs::-webkit-scrollbar {
-      display: none;
-    }
-    .filter-tab {
-      flex: 1 0 auto;
+    .filter-reset {
       min-height: var(--alloy-touch-target, 44px);
-      height: var(--alloy-touch-target, 44px);
       padding: 0 var(--alloy-spacing-scale-3);
-      border-radius: var(--alloy-radii-full);
       font-size: var(--alloy-font-size-row);
-    }
-    .filter-more {
-      width: var(--alloy-touch-target, 44px);
-      height: var(--alloy-touch-target, 44px);
-      border-radius: var(--alloy-radii-full);
-    }
-    .tag-filter {
-      flex-wrap: nowrap;
-      padding: 2px 0;
-      overflow-x: auto;
-      overflow-y: hidden;
-      scrollbar-width: none;
-      -webkit-overflow-scrolling: touch;
-      overscroll-behavior-x: contain;
-      touch-action: pan-x;
-    }
-    .tag-filter::-webkit-scrollbar {
-      display: none;
     }
     .hit {
       min-height: var(--alloy-touch-target, 44px);
@@ -1725,18 +1621,16 @@
       height: 56px;
       border-bottom: 0;
     }
-    .scope {
-      font-size: var(--alloy-typography-size-xl);
+    .search-row {
+      margin: var(--alloy-spacing-scale-2) var(--alloy-layout-gutter) var(--alloy-spacing-scale-2);
     }
     .search {
-      margin: var(--alloy-spacing-scale-2) var(--alloy-layout-gutter);
       padding: 0 var(--alloy-layout-row-pad-x);
     }
     .search input {
       font-size: var(--alloy-typography-size-lg);
     }
-    .network-scope,
-    .filters,
+    .filter-context,
     .tag-filter,
     .error {
       margin-left: var(--alloy-layout-gutter);

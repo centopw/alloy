@@ -891,3 +891,131 @@ async fn start_emits_accounts_changed_with_live_capabilities_and_late_subscriber
     forwarder.abort();
     engine.stop().await;
 }
+
+/// A runtime does not outrank the store: an account terminated meanwhile (NeedsRelogin) must not be
+/// brought back by pressing Reconnect just because a runtime is still registered.
+#[tokio::test]
+async fn reconnect_of_a_terminated_account_with_a_live_runtime_is_rejected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+    let (factory, _state) = ScriptedFactory::new();
+    let store = Store::open_in_memory(KEY).expect("open store");
+    let account_id = seed_active_account(&store, true).await;
+
+    let ctx =
+        EngineContext::with_store(store, dir.path().to_path_buf(), secrets, Arc::new(factory));
+    let engine = AppEngine::new(ctx);
+    engine.start().await.expect("start engine");
+    assert!(
+        engine.context().accounts.get(&account_id).await.is_some(),
+        "the account is running before it is terminated"
+    );
+
+    engine
+        .context()
+        .store
+        .update_account_state(&account_id, StoreAccountState::NeedsRelogin)
+        .await
+        .expect("terminate the account");
+
+    let result = engine
+        .handle(EngineCommand::ReconnectAccount {
+            account_id: AccountId(account_id.clone()),
+        })
+        .await;
+    assert!(
+        result.is_err(),
+        "a terminated account must not be reconnected through its live runtime"
+    );
+    assert!(
+        engine.context().accounts.get(&account_id).await.is_some(),
+        "a rejected reconnect leaves the account's runtime untouched"
+    );
+    let stored = engine
+        .context()
+        .store
+        .get_account(&account_id)
+        .await
+        .expect("get account")
+        .expect("account exists");
+    assert_eq!(stored.state, StoreAccountState::NeedsRelogin);
+
+    engine.stop().await;
+}
+
+/// An in-place reconnect whose connector fails must not leave a runtime that claims to be
+/// connected: it is cleaned up and the failure follows the startup classification (retry here).
+#[tokio::test]
+async fn a_failed_in_place_reconnect_is_removed_and_retried() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+    let (factory, state) = ScriptedFactory::new();
+    let store = Store::open_in_memory(KEY).expect("open store");
+    let account_id = seed_active_account(&store, true).await;
+
+    let ctx =
+        EngineContext::with_store(store, dir.path().to_path_buf(), secrets, Arc::new(factory));
+    // Long backoff: this test drives the first failure, and the retry must stay parked.
+    ctx.accounts
+        .set_retry_policy(RetryPolicy {
+            initial_backoff: Duration::from_secs(60),
+            max_backoff: Duration::from_secs(300),
+            poll_interval: Duration::from_millis(50),
+            wall_jump_threshold: Duration::from_secs(5),
+            wall_clock: Arc::new(SystemTime::now),
+        })
+        .await;
+    let engine = AppEngine::new(ctx);
+    let mut events = engine.sink().subscribe();
+    engine.start().await.expect("start engine");
+    assert!(engine.context().accounts.get(&account_id).await.is_some());
+
+    state.push_start(Err(ConnectorError::Network {
+        message: "socket closed".to_string(),
+    }));
+    let result = engine
+        .handle(EngineCommand::ReconnectAccount {
+            account_id: AccountId(account_id.clone()),
+        })
+        .await;
+    assert!(
+        result.is_err(),
+        "a reconnect whose connector cannot start must not report success"
+    );
+    assert!(
+        engine.context().accounts.get(&account_id).await.is_none(),
+        "the failed runtime is removed instead of staying registered with a closed channel"
+    );
+    assert!(
+        engine.context().accounts.is_retrying(&account_id).await,
+        "a transient reconnect failure follows the startup retry classification"
+    );
+    assert!(
+        state.stop_calls.load(Ordering::SeqCst) >= 2,
+        "both the reconnect and its cleanup stop the connector"
+    );
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::ConnectionStatus {
+                account_id: id,
+                status: ConnectionStatus::Reconnecting { attempt: 1, .. },
+            } if id.0 == account_id
+        )
+    })
+    .await;
+    let stored = engine
+        .context()
+        .store
+        .get_account(&account_id)
+        .await
+        .expect("get account")
+        .expect("account exists");
+    assert_eq!(
+        stored.state,
+        StoreAccountState::Active,
+        "a transient failure keeps the account active for the retry"
+    );
+
+    engine.stop().await;
+}

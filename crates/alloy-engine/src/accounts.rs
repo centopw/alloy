@@ -15,7 +15,7 @@ use alloy_protocol::{
 use alloy_store::{
     AccountRecord, AccountState as StoreAccountState, Network as StoreNetwork, StoreError,
 };
-use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard, RwLock, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard, RwLock, mpsc, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::context::EngineContext;
@@ -87,10 +87,13 @@ pub struct AccountRuntime {
     /// Latest connection status emitted for this account, replayed to late subscribers and after
     /// broadcast lag.
     status: Mutex<Option<ConnectionStatusDto>>,
+    /// Set when one of the account's supervised tasks ended on its own. The connector's event
+    /// channel is closed from then on, so the runtime must be replaced rather than reconnected.
+    failed: AtomicBool,
     tasks: Mutex<Vec<TaskSlot>>,
     /// The startup chat sync, when it is still running; awaited by
     /// [`AccountRuntime::wait_initial_sync`] and by shutdown.
-    sync: Mutex<Option<(AbortHandle, JoinHandle<()>)>>,
+    sync: Mutex<Option<SyncTask>>,
 }
 
 /// Best-effort text of a caught panic payload, for the log line that names it.
@@ -113,7 +116,72 @@ struct TaskSlot {
     watcher: JoinHandle<()>,
 }
 
+/// The startup chat sync and the completion marker every waiter shares.
+///
+/// The abort handle and the completion marker used to share one `Option` slot, so whichever of
+/// [`AccountRuntime::wait_initial_sync`] and [`AccountRuntime::stop_tasks`] took it first made the
+/// other return without waiting. Both now observe the same marker instead of consuming it.
+struct SyncTask {
+    abort: AbortHandle,
+    /// Joined by shutdown, so a stopped account really has no sync running.
+    watcher: JoinHandle<()>,
+    /// Goes to `true` when the sync and its watcher have ended; dropping the sender (a panic)
+    /// releases every waiter too. Cloned out of the slot, never taken.
+    finished: watch::Receiver<bool>,
+}
+
+/// Waits until the sync watcher ended, however it ended.
+async fn wait_finished(mut finished: watch::Receiver<bool>) {
+    // A closed channel means the watcher is gone as well: both outcomes mean "finished".
+    let _ = finished.wait_for(|done| *done).await;
+}
+
 impl AccountRuntime {
+    /// Whether one of the account's tasks has ended on its own, leaving the event channel closed.
+    pub fn has_failed(&self) -> bool {
+        self.failed.load(Ordering::SeqCst)
+    }
+
+    /// Reports that one of the runtime's tasks ended: the runtime is unusable in place, so it is
+    /// marked and reported disconnected. A `NeedsRelogin` report already recorded stays.
+    fn fail(&self, ctx: &EngineContext) {
+        self.failed.store(true, Ordering::SeqCst);
+        self.transition(ctx, ConnectionStatusDto::Disconnected, true);
+    }
+
+    /// Records and emits a connector status unless this runtime already owns a terminal one, or
+    /// has failed. Returns whether the status was recorded.
+    ///
+    /// The check, the record and the emit happen under one lock, so a supervisor's failure and a
+    /// late connector report cannot interleave and let the older one win.
+    pub fn report_status(&self, ctx: &EngineContext, status: ConnectionStatusDto) -> bool {
+        self.transition(ctx, status, false)
+    }
+
+    fn transition(
+        &self,
+        ctx: &EngineContext,
+        status: ConnectionStatusDto,
+        from_failure: bool,
+    ) -> bool {
+        let terminal = matches!(status, ConnectionStatusDto::Terminated);
+        let mut current = self.status.lock().unwrap_or_else(PoisonError::into_inner);
+        // `NeedsRelogin` is final for this runtime: only a fresh login replaces it.
+        if matches!(*current, Some(ConnectionStatusDto::Terminated)) && !terminal {
+            return false;
+        }
+        // A failed runtime's channel is closed; its late reports must not overwrite the failure.
+        if !from_failure && !terminal && self.has_failed() {
+            return false;
+        }
+        *current = Some(status.clone());
+        ctx.sink.emit(EngineEvent::ConnectionStatus {
+            account_id: AccountId(self.account_id.clone()),
+            status,
+        });
+        true
+    }
+
     /// Records that the connector reported itself offline and returns `true` when this report
     /// starts an outage, i.e. nothing was offline since the connector last reported live.
     ///
@@ -181,8 +249,9 @@ impl AccountRuntime {
             .unwrap_or_else(PoisonError::into_inner)
             .take()
         {
-            sync.0.abort();
-            sync.1.abort();
+            // The watcher is left running: it releases `wait_initial_sync` when the aborted body
+            // ends, and aborting it here would leave those waiters blocked for ever.
+            sync.abort.abort();
         }
         for slot in slots {
             slot.abort.abort();
@@ -204,9 +273,11 @@ impl AccountRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some((abort, watcher)) = sync {
-            abort.abort();
-            let _ = watcher.await;
+        if let Some(sync) = sync {
+            // Always abort and always wait: a concurrent `wait_initial_sync` (a login still
+            // waiting for its first sync) must not be able to make shutdown skip this.
+            sync.abort.abort();
+            let _ = sync.watcher.await;
         }
         for slot in &slots {
             slot.abort.abort();
@@ -218,14 +289,18 @@ impl AccountRuntime {
     }
 
     /// Waits for the startup chat sync to finish, if it is still running.
+    ///
+    /// The slot is not consumed: shutdown still sees the sync and aborts it, and every waiter is
+    /// released by the same completion marker.
     pub async fn wait_initial_sync(&self) {
         let sync = self
             .sync
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some((_abort, watcher)) = sync {
-            let _ = watcher.await;
+            .as_ref()
+            .map(|sync| sync.finished.clone());
+        if let Some(finished) = sync {
+            wait_finished(finished).await;
         }
     }
 
@@ -268,12 +343,9 @@ impl AccountRuntime {
                         "an account task failed; the account is reported disconnected"
                     ),
                 }
-                let status = ConnectionStatusDto::Disconnected;
-                runtime.set_connection_status(status.clone());
-                ctx.sink.emit(EngineEvent::ConnectionStatus {
-                    account_id: AccountId(account_id),
-                    status,
-                });
+                // A task that ended on its own cannot be restarted in place: a dead actor closes
+                // the event channel, and a dead outbox worker strands its queued sends.
+                runtime.fail(&ctx);
             })
         };
         self.tasks
@@ -301,6 +373,7 @@ impl AccountRuntime {
             tokio::spawn(async move { initial_sync(&ctx, &runtime).await })
         };
         let sync_abort = sync.abort_handle();
+        let (finished_tx, finished) = watch::channel(false);
         let account_id = self.account_id.clone();
         let ctx = ctx.clone();
         let runtime = Arc::clone(self);
@@ -314,15 +387,19 @@ impl AccountRuntime {
                     panic = %panic_message(err.into_panic()),
                     "the startup sync panicked; the account is reported disconnected"
                 );
-                let status = ConnectionStatusDto::Disconnected;
-                runtime.set_connection_status(status.clone());
-                ctx.sink.emit(EngineEvent::ConnectionStatus {
-                    account_id: AccountId(account_id),
-                    status,
-                });
+                // A plain reconnect never re-runs a sync, so the runtime is marked failed and a
+                // reconnect replaces it (which starts the sync again).
+                runtime.fail(&ctx);
             }
+            // Release `wait_initial_sync` whatever the outcome, including a cancelled body, or a
+            // login still waiting for its first sync would hang.
+            let _ = finished_tx.send(true);
         });
-        *self.sync.lock().unwrap_or_else(PoisonError::into_inner) = Some((sync_abort, watcher));
+        *self.sync.lock().unwrap_or_else(PoisonError::into_inner) = Some(SyncTask {
+            abort: sync_abort,
+            watcher,
+            finished,
+        });
     }
 }
 
@@ -626,7 +703,11 @@ fn classify_connector_error(err: ConnectorError) -> StartAttemptError {
     }
 }
 
-async fn stop_failed_connector(account_id: &str, connector: &Arc<dyn Connector>, phase: &str) {
+pub(crate) async fn stop_failed_connector(
+    account_id: &str,
+    connector: &Arc<dyn Connector>,
+    phase: &str,
+) {
     if let Err(stop_err) = connector.stop().await {
         tracing::warn!(
             account = %account_id,
@@ -908,11 +989,6 @@ pub(crate) async fn start_stored_account_locked(
     record: AccountRecord,
 ) -> Result<Arc<AccountRuntime>, EngineError> {
     ctx.accounts.cancel_retry(&record.account_id).await;
-    // Already running: starting again would create a second connector (and, for Messenger, a
-    // second sidecar on the same `e2ee.db`) only to replace the first a moment later.
-    if let Some(running) = ctx.accounts.get(&record.account_id).await {
-        return Ok(running);
-    }
     // The caller's row may predate a logout or a relink that ran while this start was queued. Act
     // on the store's current row, and refuse to start a runtime for a row that is gone: that is
     // what used to resurrect a deleted account as a zombie the UI could not see or delete.
@@ -931,6 +1007,24 @@ pub(crate) async fn start_stored_account_locked(
             "account '{}' is not active",
             current.account_id
         )));
+    }
+    // Already running: starting again would create a second connector (and, for Messenger, a
+    // second sidecar on the same `e2ee.db`) only to replace the first a moment later. A failed
+    // runtime is not running anything — its task ended and the event channel is closed — so it is
+    // stopped and removed here, under the lifecycle guard the caller holds, before the
+    // replacement connector and workers are built.
+    if let Some(running) = ctx.accounts.get(&current.account_id).await {
+        if !running.has_failed() {
+            return Ok(running);
+        }
+        if let Err(err) = running.connector.stop().await {
+            tracing::warn!(
+                account = %running.account_id,
+                error = %err,
+                "stopping a failed runtime's connector before replacing it failed"
+            );
+        }
+        ctx.accounts.remove(&current.account_id).await;
     }
     match attempt_start_stored_account(ctx, &current).await {
         Ok(runtime) => Ok(runtime),
@@ -959,6 +1053,7 @@ pub(crate) async fn start_with_connector_raw(
         wake: Arc::new(Notify::new()),
         offline: AtomicBool::new(false),
         status: Mutex::new(None),
+        failed: AtomicBool::new(false),
         tasks: Mutex::new(Vec::new()),
         sync: Mutex::new(None),
     });

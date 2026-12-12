@@ -179,11 +179,38 @@ impl Store {
 
     /// Return rows a previous run claimed but never finished to `pending`, so the outbox worker
     /// retries them after a crash. Returns how many rows moved.
+    ///
+    /// A requeued send that the network already confirmed is closed by the worker instead of being
+    /// sent twice (see `alloy_engine::outbox`), so this stays a plain reset.
     pub async fn reset_in_flight_outbox(&self) -> Result<usize, StoreError> {
-        self.with_conn(|conn| {
+        self.requeue_in_flight(None).await
+    }
+
+    /// The same recovery for one account alone.
+    ///
+    /// A worker that (re)starts for one account recovers only that account's rows: a sibling's
+    /// worker may be mid-send, and a process-wide pass would hand its in-progress row to a second
+    /// sender.
+    pub async fn recover_account_in_flight_outbox(
+        &self,
+        account_id: &str,
+    ) -> Result<usize, StoreError> {
+        self.requeue_in_flight(Some(account_id)).await
+    }
+
+    /// Return the claimed rows in scope to `pending`. `None` covers every account, which is only
+    /// safe while no worker is running (engine start, and a refresh that stopped them all).
+    async fn requeue_in_flight(&self, account_id: Option<&str>) -> Result<usize, StoreError> {
+        let account_id = account_id.map(str::to_owned);
+        self.with_conn(move |conn| {
             let reset = conn.execute(
-                "UPDATE outbox SET state = ?1 WHERE state = ?2",
-                rusqlite::params![OutboxState::Pending, OutboxState::InFlight],
+                "UPDATE outbox SET state = ?1
+                 WHERE state = ?2 AND (?3 IS NULL OR account_id = ?3)",
+                rusqlite::params![
+                    OutboxState::Pending,
+                    OutboxState::InFlight,
+                    account_id.as_deref()
+                ],
             )?;
             Ok(reset)
         })

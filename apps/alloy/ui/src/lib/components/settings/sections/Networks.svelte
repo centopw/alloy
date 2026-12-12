@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { SettingGroup } from '$lib/components/settings/controls';
+  import NetworkIcon from '$lib/icons/NetworkIcon.svelte';
   import NetworkSettingsForm from './NetworkSettingsForm.svelte';
   import TelegramAppForm from './TelegramAppForm.svelte';
   import { errorMessage } from '$lib/stores/errors';
@@ -41,8 +42,12 @@
     <ul class="networks">
       {#each session.networks as info (info.network)}
         <li class="network" data-network={info.network}>
+          <!-- The platform's own glyph, with the name as the label: the glyph is decorative, so a
+               network is announced once. A network without a glyph still reads by name. -->
           <span class="network-name">
-            <span class="network-dot" aria-hidden="true"></span>
+            <span class="network-icon" aria-hidden="true">
+              <NetworkIcon network={info.network} label={networkLabel(info.network)} size={14} />
+            </span>
             <span>{networkLabel(info.network)}</span>
           </span>
           <span class="network-state" class:ready={info.ready}>
@@ -130,18 +135,19 @@
     font-weight: var(--alloy-typography-weight-medium);
     color: var(--alloy-color-text-primary);
   }
-  .network-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-text-muted);
+  .network-icon {
+    display: flex;
     flex: none;
+    color: var(--alloy-color-text-muted);
   }
-  .network[data-network='telegram'] .network-dot {
-    background: var(--alloy-color-source-telegram);
+  .network-icon :global(svg) {
+    display: block;
   }
-  .network[data-network='messenger'] .network-dot {
-    background: var(--alloy-color-source-messenger);
+  .network[data-network='telegram'] .network-icon {
+    color: var(--alloy-color-source-telegram);
+  }
+  .network[data-network='messenger'] .network-icon {
+    color: var(--alloy-color-source-messenger);
   }
   .network-state {
     padding: 2px var(--alloy-spacing-scale-2);

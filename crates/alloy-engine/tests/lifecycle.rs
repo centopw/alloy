@@ -14,17 +14,18 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use alloy_connector::fake::{FAKE_USER_ID, FakeConnector};
+use alloy_connector::fake::{FAKE_CHAT_DIRECT, FAKE_USER_ID, FakeConnector};
 use alloy_connector::{
-    Capabilities, Connector, ConnectorError, ConnectorEvent, LoginInput, LoginStep, MediaRef,
-    Network, OutgoingMessage, Page, RemoteChat, RemoteMessage, RemoteUser, SendAck, SessionBlob,
+    Capabilities, ConnectionState, Connector, ConnectorError, ConnectorEvent, LoginInput,
+    LoginStep, MediaRef, Network, OutgoingMessage, Page, RemoteChat, RemoteMessage, RemoteUser,
+    SendAck, SessionBlob,
 };
 use alloy_engine::accounts::start_stored_account;
 use alloy_engine::factory::ConnectorFactory;
 use alloy_engine::{AppEngine, Engine, EngineContext};
 use alloy_protocol::{
     AccountId, ConnectionStatus, EngineCommand, EngineEvent, Network as ProtocolNetwork,
-    NetworkInfoDto,
+    NetworkInfoDto, RoomId,
 };
 use alloy_storage::InMemorySecretStore;
 use alloy_store::{
@@ -60,6 +61,13 @@ struct Hooks {
     created: AtomicUsize,
     /// Account ids whose restore waits, so only the account under test is slowed down.
     slow_accounts: Mutex<HashSet<String>>,
+    /// The fake behind the most recently built connector, so a test can emit events into the live
+    /// runtime and prove the actor is still draining them.
+    last: Mutex<Option<Arc<FakeConnector>>>,
+    /// Makes the next `send` panic inside the supervised outbox worker; one shot.
+    panic_send: AtomicBool,
+    /// Makes the next `list_chats` panic inside the supervised startup sync; one shot.
+    panic_list_chats: AtomicBool,
 }
 
 /// Marks the `send` future as dropped when its task ends, blocked or not.
@@ -137,6 +145,9 @@ impl Connector for HookedConnector {
         cursor: Option<String>,
         limit: usize,
     ) -> Result<Page<RemoteChat>, ConnectorError> {
+        if self.hooks.panic_list_chats.swap(false, Ordering::SeqCst) {
+            panic!("the startup sync was poisoned");
+        }
         let gate = self.hooks.list_chats_gate.lock().unwrap().clone();
         if let Some(gate) = gate {
             let _flag = SyncDropFlag(self.hooks.clone());
@@ -160,6 +171,9 @@ impl Connector for HookedConnector {
     }
 
     async fn send(&self, message: OutgoingMessage) -> Result<SendAck, ConnectorError> {
+        if self.hooks.panic_send.swap(false, Ordering::SeqCst) {
+            panic!("the outbox worker was poisoned");
+        }
         let _flag = SendDropFlag(self.hooks.clone());
         let gate = self.hooks.send_gate.lock().unwrap().clone();
         if let Some(gate) = gate {
@@ -259,8 +273,10 @@ impl ConnectorFactory for HookedFactory {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let inner = Arc::new(FakeConnector::new());
+        *self.hooks.last.lock().unwrap() = Some(Arc::clone(&inner));
         Ok(Arc::new(HookedConnector {
-            inner: Arc::new(FakeConnector::new()),
+            inner,
             hooks: self.hooks.clone(),
             account_id,
         }))
@@ -320,6 +336,78 @@ async fn within<F: Future>(what: &str, future: F) -> F::Output {
         Ok(value) => value,
         Err(_) => panic!("timed out waiting for {what}"),
     }
+}
+
+/// Waits for one account's connection status event.
+async fn wait_for_status(
+    events: &mut tokio::sync::broadcast::Receiver<EngineEvent>,
+    account_id: &str,
+    wanted: ConnectionStatus,
+) {
+    within("the connection status report", async {
+        loop {
+            if let EngineEvent::ConnectionStatus {
+                account_id: id,
+                status,
+            } = events.recv().await.expect("events")
+                && id.0 == account_id
+                && status == wanted
+            {
+                return;
+            }
+        }
+    })
+    .await;
+}
+
+/// Emits `state`, then a chat upsert on the same channel, and waits until that chat is stored.
+///
+/// The stored row proves the actor applied the connection report that preceded it, so a status
+/// assertion after this can never race the actor.
+async fn emit_connection_then_chat(
+    h: &Harness,
+    connector: &Arc<FakeConnector>,
+    account_id: &str,
+    state: ConnectionState,
+    remote_chat_id: &str,
+) {
+    connector
+        .emit_event(ConnectorEvent::Connection { state })
+        .await
+        .expect("emit the connection report");
+    connector
+        .emit_event(ConnectorEvent::ChatUpserted {
+            chat: RemoteChat {
+                remote_chat_id: remote_chat_id.to_string(),
+                kind: alloy_connector::ChatKind::Direct,
+                title: remote_chat_id.to_string(),
+                avatar: None,
+                last_activity_at: 1_000,
+                unread_count: 0,
+                is_pinned: false,
+                pin_order: None,
+                is_archived: false,
+                is_muted: false,
+                parent_remote_chat_id: None,
+                is_forum: false,
+            },
+        })
+        .await
+        .expect("emit a chat behind the connection report");
+    within("the actor to apply the connection report", async {
+        loop {
+            if h.store
+                .find_chat(account_id, remote_chat_id)
+                .await
+                .expect("find chat")
+                .is_some()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -585,17 +673,11 @@ async fn a_panicking_task_is_logged_and_reports_the_account_disconnected() {
     });
     // Keep the subscriber installed until the supervisor has logged the panic.
     let mut events = h.engine.sink().subscribe();
-    within("the failure report", async {
-        loop {
-            if let EngineEvent::ConnectionStatus { account_id, status } =
-                events.recv().await.expect("events")
-                && account_id.0 == record.account_id
-                && status == ConnectionStatus::Disconnected
-            {
-                return;
-            }
-        }
-    })
+    wait_for_status(
+        &mut events,
+        &record.account_id,
+        ConnectionStatus::Disconnected,
+    )
     .await;
     drop(_guard);
 
@@ -615,6 +697,385 @@ async fn a_panicking_task_is_logged_and_reports_the_account_disconnected() {
         !errors.is_empty(),
         "the panic must reach the debug log; got {:?}",
         capture.snapshot()
+    );
+}
+
+/// REC-1: a supervised worker that panics leaves its runtime unusable in place — a dead outbox
+/// worker strands the send it claimed, and a dead actor closes the event channel. Reconnect used to
+/// restart the connector into that dead runtime and report success; it must replace it instead.
+#[tokio::test]
+async fn a_failed_worker_is_replaced_so_a_reconnect_resumes_the_claimed_send() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let hooks = Arc::new(Hooks::default());
+    let h = harness(dir.path(), hooks.clone());
+    let record = seed_account(&h.store).await;
+    let runtime = start_stored_account(&h.ctx, record.clone())
+        .await
+        .expect("start the account");
+    runtime.set_connection_status(ConnectionStatus::Connected);
+    within("the first sync", runtime.wait_initial_sync()).await;
+    let chat_id = h
+        .store
+        .find_chat(&record.account_id, FAKE_CHAT_DIRECT)
+        .await
+        .expect("find chat")
+        .expect("the first sync imported the direct chat")
+        .chat_id;
+    let dead = Arc::as_ptr(&runtime);
+
+    // One deliberate panic inside the supervised outbox worker, before its network call: the row
+    // is claimed, then the worker dies with it.
+    hooks.panic_send.store(true, Ordering::SeqCst);
+    let mut events = h.engine.sink().subscribe();
+    h.engine
+        .handle(EngineCommand::SendText {
+            room_id: RoomId(chat_id.clone()),
+            body: "hello".to_string(),
+            reply_to: None,
+            txn_id: Some("txn-panic".to_string()),
+        })
+        .await
+        .expect("enqueue the send");
+    wait_for_status(
+        &mut events,
+        &record.account_id,
+        ConnectionStatus::Disconnected,
+    )
+    .await;
+
+    // A late "connected" event must not overwrite the failure, even with the actor still live.
+    let stale_connector = hooks
+        .last
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("a connector was built");
+    emit_connection_then_chat(
+        &h,
+        &stale_connector,
+        &record.account_id,
+        ConnectionState::Online,
+        "late-chat",
+    )
+    .await;
+    assert_eq!(
+        runtime.connection_status(),
+        Some(ConnectionStatus::Disconnected),
+        "a late online event must not overwrite the failure"
+    );
+
+    assert_eq!(
+        h.store
+            .pending_outbox_for_chat(&chat_id)
+            .await
+            .expect("queue")
+            .len(),
+        1,
+        "the send is claimed by the worker that died, and unfinished"
+    );
+    // The dead runtime stays registered (nothing respawns it) but is marked, so a reconnect knows
+    // it must be replaced instead of restarted in place.
+    let stale = h
+        .ctx
+        .accounts
+        .get(&record.account_id)
+        .await
+        .expect("the failed runtime is still registered until something replaces it");
+    assert!(
+        stale.has_failed(),
+        "a runtime whose worker ended must be marked as failed"
+    );
+    assert!(
+        Arc::ptr_eq(&stale, &runtime),
+        "sanity: the registry entry is the runtime that failed"
+    );
+
+    within(
+        "the reconnect",
+        AppEngine::new(h.ctx.clone()).handle(EngineCommand::ReconnectAccount {
+            account_id: AccountId(record.account_id.clone()),
+        }),
+    )
+    .await
+    .expect("reconnect");
+
+    let fresh = h
+        .ctx
+        .accounts
+        .get(&record.account_id)
+        .await
+        .expect("a runtime is registered after the reconnect");
+    assert!(
+        !std::ptr::eq(Arc::as_ptr(&fresh), dead),
+        "the reconnect must build a new runtime instead of reusing the dead one"
+    );
+    assert!(!fresh.has_failed(), "the replacement runtime is healthy");
+
+    // The row the dead worker claimed resumes on the replacement outbox, exactly once.
+    within("the claimed send to resume", async {
+        loop {
+            if h.store
+                .pending_outbox_for_chat(&chat_id)
+                .await
+                .expect("queue")
+                .is_empty()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    let replacement = hooks
+        .last
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("the replacement connector");
+    let sent = replacement.sent_messages().await;
+    assert_eq!(sent.len(), 1, "the claimed row is sent exactly once");
+    assert_eq!(sent[0].body.as_deref(), Some("hello"));
+}
+
+/// REC-2: `wait_initial_sync` and shutdown shared one `take()`-able slot, so a login waiting for
+/// its first sync could consume it and a logout then deleted the account while that sync was
+/// still paging chats into the store.
+#[tokio::test]
+async fn a_logout_waits_for_a_startup_sync_a_login_waits_on() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let gate = Arc::new(Notify::new());
+    let hooks = Arc::new(Hooks::default());
+    *hooks.list_chats_gate.lock().unwrap() = Some(gate.clone());
+    let h = harness(dir.path(), hooks.clone());
+    let record = seed_account(&h.store).await;
+
+    let runtime = start_stored_account(&h.ctx, record.clone())
+        .await
+        .expect("start the account");
+    within(
+        "the startup sync to begin",
+        hooks.list_chats_entered.notified(),
+    )
+    .await;
+
+    // `complete_login` waits for the first sync through `wait_initial_sync`. One biased poll proves
+    // the waiter is pending against the never-released gate while the ready branch ends the probe;
+    // the same future stays alive, so only the logout aborting the sync can end it.
+    let mut waiter = Box::pin(runtime.wait_initial_sync());
+    tokio::select! {
+        biased;
+        () = &mut waiter => panic!("the sync wait ended while the startup sync is still gated"),
+        () = std::future::ready(()) => {}
+    }
+
+    let logout = {
+        let ctx = h.ctx.clone();
+        let account_id = AccountId(record.account_id.clone());
+        tokio::spawn(async move {
+            AppEngine::new(ctx)
+                .handle(EngineCommand::Logout { account_id })
+                .await
+        })
+    };
+    within("the logout", logout)
+        .await
+        .expect("logout task")
+        .expect("logout");
+    within("the login's sync wait", waiter).await;
+
+    assert!(
+        hooks.list_chats_dropped.load(Ordering::SeqCst),
+        "the startup sync must be gone once the account is"
+    );
+    assert!(
+        h.store
+            .get_account(&record.account_id)
+            .await
+            .expect("read account")
+            .is_none(),
+        "the account row is deleted"
+    );
+}
+
+/// A `NeedsRelogin` report is terminal for its runtime: a later `Online` from the same connector
+/// must not put the account back to connected, and the replay agrees.
+#[tokio::test]
+async fn a_late_online_cannot_overwrite_needs_relogin() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let hooks = Arc::new(Hooks::default());
+    let h = harness(dir.path(), hooks.clone());
+    let record = seed_account(&h.store).await;
+    let runtime = start_stored_account(&h.ctx, record.clone())
+        .await
+        .expect("start the account");
+    within("the first sync", runtime.wait_initial_sync()).await;
+    let connector = hooks
+        .last
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("a connector was built");
+
+    let mut events = h.engine.sink().subscribe();
+    connector
+        .emit_event(ConnectorEvent::Connection {
+            state: ConnectionState::NeedsRelogin,
+        })
+        .await
+        .expect("emit NeedsRelogin");
+    wait_for_status(
+        &mut events,
+        &record.account_id,
+        ConnectionStatus::Terminated,
+    )
+    .await;
+    within("the stored account state", async {
+        loop {
+            let state = h
+                .store
+                .get_account(&record.account_id)
+                .await
+                .expect("get account")
+                .expect("account exists")
+                .state;
+            if state == StoreAccountState::NeedsRelogin {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+
+    // A late Online must not overwrite the terminal report, whichever order the actor sees them.
+    emit_connection_then_chat(
+        &h,
+        &connector,
+        &record.account_id,
+        ConnectionState::Online,
+        "after-terminated",
+    )
+    .await;
+
+    assert_eq!(
+        runtime.connection_status(),
+        Some(ConnectionStatus::Terminated),
+        "a late Online must not overwrite NeedsRelogin"
+    );
+    assert_eq!(
+        h.ctx.accounts.connection_status(&record.account_id).await,
+        Some(ConnectionStatus::Terminated),
+        "the replayed status stays terminated"
+    );
+    assert!(
+        h.ctx
+            .accounts
+            .connection_status_events()
+            .await
+            .iter()
+            .any(|event| matches!(
+                event,
+                EngineEvent::ConnectionStatus { account_id, status }
+                    if account_id.0 == record.account_id
+                        && *status == ConnectionStatus::Terminated
+            )),
+        "late subscribers replay the terminated status, not the late Online"
+    );
+}
+
+/// A panicked startup sync is a failed runtime: a plain reconnect never re-runs a sync, so the
+/// reconnect must replace the runtime and start a fresh sync.
+#[tokio::test]
+async fn a_panicked_startup_sync_is_replaced_by_a_reconnect() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let hooks = Arc::new(Hooks::default());
+    let h = harness(dir.path(), hooks.clone());
+    let record = seed_account(&h.store).await;
+    hooks.panic_list_chats.store(true, Ordering::SeqCst);
+
+    let mut events = h.engine.sink().subscribe();
+    let runtime = start_stored_account(&h.ctx, record.clone())
+        .await
+        .expect("start the account");
+    wait_for_status(
+        &mut events,
+        &record.account_id,
+        ConnectionStatus::Disconnected,
+    )
+    .await;
+    assert!(
+        runtime.has_failed(),
+        "a panicked startup sync leaves the runtime unusable in place"
+    );
+
+    within(
+        "the reconnect",
+        AppEngine::new(h.ctx.clone()).handle(EngineCommand::ReconnectAccount {
+            account_id: AccountId(record.account_id.clone()),
+        }),
+    )
+    .await
+    .expect("reconnect");
+    let fresh = h
+        .ctx
+        .accounts
+        .get(&record.account_id)
+        .await
+        .expect("a runtime is registered after the reconnect");
+    assert!(
+        !Arc::ptr_eq(&fresh, &runtime),
+        "the panicked sync's runtime is replaced, so its sync runs again"
+    );
+    assert!(!fresh.has_failed());
+    assert_eq!(
+        hooks.created.load(Ordering::SeqCst),
+        2,
+        "the replacement builds one new connector"
+    );
+}
+
+/// Shutdown must be final: a restore pass still blocked inside a connector must not insert its
+/// runtime after `stop` returned.
+#[tokio::test]
+async fn stop_racing_a_gated_startup_leaves_no_runtime_behind() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let gate = Arc::new(Notify::new());
+    let hooks = Arc::new(Hooks::default());
+    let h = harness(dir.path(), hooks.clone());
+    let record = seed_account(&h.store).await;
+    *hooks.restore_gate.lock().unwrap() = Some(gate.clone());
+    hooks
+        .slow_accounts
+        .lock()
+        .unwrap()
+        .insert(record.account_id.clone());
+
+    let start = {
+        let engine = AppEngine::new(h.ctx.clone());
+        tokio::spawn(async move { engine.start().await })
+    };
+    within(
+        "the slow restore to begin",
+        hooks.restore_entered.notified(),
+    )
+    .await;
+    let stop = {
+        let engine = AppEngine::new(h.ctx.clone());
+        tokio::spawn(async move { engine.stop().await })
+    };
+    // Let the stop reach the restore gate (or finish early, which is the defect).
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    gate.notify_waiters();
+    within("the start pass", start)
+        .await
+        .expect("the start task did not panic")
+        .expect("start");
+    within("the stop", stop)
+        .await
+        .expect("the stop task did not panic");
+
+    assert!(
+        h.ctx.accounts.get(&record.account_id).await.is_none(),
+        "stop returned before a concurrent restore pass finished, so the account reopened"
     );
 }
 

@@ -443,12 +443,12 @@ export function seedDemo(): DemoState {
   // === Telegram: Dev Circle ===
   const dev = DEMO_ROOM.telegramDev;
   const devSchemaId = stableId('media', 'telegram-store-schema');
-  const devSchema = textFileDataUrl(
+  // The row shows the file's own byte length; the stored data URL is a longer encoding of it.
+  const devSchemaSource =
     'CREATE TABLE accounts (account_id TEXT PRIMARY KEY, network TEXT NOT NULL);\n' +
-      'CREATE TABLE chats (chat_id TEXT PRIMARY KEY, account_id TEXT NOT NULL);\n' +
-      'CREATE TABLE messages (message_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL);\n'
-  );
-  media.set(devSchemaId, devSchema);
+    'CREATE TABLE chats (chat_id TEXT PRIMARY KEY, account_id TEXT NOT NULL);\n' +
+    'CREATE TABLE messages (message_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL);\n';
+  media.set(devSchemaId, textFileDataUrl(devSchemaSource));
   const devReview = text(
     dev,
     TG_MARA,
@@ -474,7 +474,7 @@ export function seedDemo(): DemoState {
       mime_type: 'text/plain',
       body: 'store-schema-v1.sql',
       media_kind: 'file',
-      size_bytes: devSchema.length,
+      size_bytes: new TextEncoder().encode(devSchemaSource).length,
       read_by: [TG_JONAS],
     }),
   ]);

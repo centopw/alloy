@@ -59,6 +59,22 @@
   const ratio = $derived(width && height ? width / height : 4 / 3);
   /** A caption that is only the file name belongs to the attachment row, not to the picture. */
   const caption = $derived(body || t('media-view-attachment'));
+  /**
+   * Splits the file name so truncation eats the stem, never the extension. The extension doubles as
+   * the file-type label; an unknown or over-long suffix stays part of the name instead of becoming
+   * a made-up type.
+   */
+  const fileParts = $derived.by(() => {
+    const name = caption;
+    const dot = name.lastIndexOf('.');
+    const suffix = dot > 0 && dot < name.length - 1 ? name.slice(dot + 1) : '';
+    const known = /^[A-Za-z0-9]{1,5}$/.test(suffix);
+    return {
+      base: known ? name.slice(0, dot) : name,
+      ext: known ? `.${suffix}` : '',
+      kind: known ? suffix.toUpperCase() : '',
+    };
+  });
 
   function retryLoad() {
     attempt += 1;
@@ -167,11 +183,9 @@
     {@render frameContent()}
   </button>
 {:else}
+  <!-- One surface, one save affordance: the document is the message, so nothing wraps it in a
+       second bubble and the only control is the leading circle. -->
   <div class="file">
-    <span class="file-copy">
-      <span class="file-name" title={caption}>{caption}</span>
-      <span class="file-meta">{formatBytes(sizeBytes)}</span>
-    </span>
     {#if ondownload}
       <button
         type="button"
@@ -180,9 +194,17 @@
         title={t('media-view-download')}
         onclick={ondownload}
       >
-        <Icon icon={Download} size={16} />
+        <Icon icon={Download} size={20} />
       </button>
     {/if}
+    <span class="file-copy">
+      <span class="file-name" title={caption}>
+        <span class="file-base">{fileParts.base}</span>{#if fileParts.ext}<span class="file-ext">{fileParts.ext}</span>{/if}
+      </span>
+      <span class="file-meta">
+        {#if fileParts.kind}<span class="file-kind">{fileParts.kind}</span><span aria-hidden="true">·</span>{/if}<span>{formatBytes(sizeBytes)}</span>
+      </span>
+    </span>
   </div>
 {/if}
 
@@ -244,17 +266,20 @@
     object-fit: cover;
   }
 
-  /* A file tile carries a name, its size and the save control on one readable row, so it measures
-     from its content instead of collapsing to the width of the longest word in a file name. The
-     minimum yields to the bubble on a narrow screen rather than spilling out of it. */
+  /* A file row carries the save control, a name, its type and size on one line. It hugs an ordinary
+     name, keeps a comfortable floor, and never passes its parent: the floor and cap both yield to
+     100%, so a 320px phone shrinks the row instead of overflowing, and a long unbroken name takes
+     the ellipsis on the stem while the extension stays whole. */
   .file {
     display: flex;
     flex-direction: row;
     gap: var(--alloy-spacing-scale-3);
     align-items: center;
-    min-width: min(240px, 100%);
+    box-sizing: border-box;
+    width: fit-content;
+    min-width: min(200px, 100%);
     max-width: 100%;
-    padding: var(--alloy-spacing-bubble-y) var(--alloy-spacing-bubble-x);
+    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
     border: 1px solid var(--file-border, var(--alloy-color-border-subtle));
     border-radius: var(--alloy-bubble-radius-nested);
     background: var(--file-surface, var(--alloy-color-surface-elevated));
@@ -270,50 +295,87 @@
     min-width: 0;
   }
 
-  /* A file row keeps its download control visible: the tile is the only affordance on touch. */
+  /* The save control never hides: it is the only affordance on touch. A quiet tinted circle at
+     rest, Copper on hover or keyboard focus (Ink on Copper), and a 44px target on touch. */
   .file-download {
     display: inline-grid;
     flex: none;
     place-items: center;
-    width: 28px;
-    height: 28px;
+    width: 36px;
+    height: 36px;
     padding: 0;
     border: 0;
-    border-radius: var(--alloy-radii-md);
-    background: transparent;
+    border-radius: var(--alloy-radii-full);
+    background: color-mix(in srgb, currentColor 8%, transparent);
     color: inherit;
     cursor: pointer;
+    transition:
+      background-color var(--alloy-motion-duration-fast) ease-out,
+      color var(--alloy-motion-duration-fast) ease-out;
   }
 
-  .file-download:hover {
-    background: color-mix(in srgb, currentColor 10%, transparent);
+  /* `accent-fill` is the Copper panel; `accent-primary` is the deep Copper used for text and rings,
+     and Ink on it would not clear AA. */
+  .file-download:hover,
+  .file-download:focus-visible {
+    background: var(--alloy-color-accent-fill);
+    color: var(--alloy-color-text-on-accent);
   }
 
   .file-download:focus-visible {
     outline: 2px solid var(--alloy-color-accent-primary);
-    outline-offset: 1px;
+    outline-offset: 2px;
   }
 
-  /* A hover lifts the plate above its resting surface; on an own bubble the owner supplies a
-     brighter tint because the resting plate is already 12% of the bubble text. */
-  .file:hover {
-    background: var(--file-surface-hover, color-mix(in srgb, currentColor 6%, var(--alloy-color-surface-elevated)));
+  @media (pointer: coarse), (max-width: 899px) {
+    .file-download {
+      width: 44px;
+      height: 44px;
+    }
   }
 
+  @media (prefers-reduced-motion: reduce) {
+    .file-download {
+      transition: none;
+    }
+  }
+
+  /* The name is a row of two parts: the stem gives up characters, the extension never does. */
   .file-name {
-    display: block;
+    display: flex;
+    align-items: baseline;
     max-width: 100%;
-    overflow: hidden;
+    min-width: 0;
     font-size: var(--alloy-typography-size-sm);
     font-weight: var(--alloy-typography-weight-semibold);
+    line-height: var(--alloy-typography-line-height-normal);
     color: inherit;
+  }
+
+  .file-base {
+    overflow: hidden;
+    min-width: 0;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
+  .file-ext {
+    flex: none;
+    white-space: nowrap;
+  }
+
   .file-meta {
+    display: flex;
+    gap: var(--alloy-spacing-scale-1);
+    align-items: baseline;
     font-size: var(--alloy-typography-size-xs);
-    color: color-mix(in srgb, currentColor 75%, transparent);
+    font-variant-numeric: tabular-nums;
+    color: color-mix(in srgb, currentColor 82%, transparent);
+  }
+
+  .file-kind {
+    font-weight: var(--alloy-typography-weight-semibold);
+    letter-spacing: 0.02em;
   }
 
   /* The thumbnail is still being fetched: a sweeping sheen, never a still grey block. */

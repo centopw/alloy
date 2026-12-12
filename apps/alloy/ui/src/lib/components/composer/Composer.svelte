@@ -126,9 +126,13 @@
   // Desktop with Enter as newline states the send shortcut; phones have a Send button and need no hint.
   const hintSend = $derived(!viewport.isPhone && !prefs.enterToSend);
   const placeholder = $derived.by(() => {
-    const base = roomName
-      ? t('chat-composer-placeholder-room', { room: roomName })
-      : t('chat-composer-placeholder');
+    // Phones keep the short placeholder: the room hint is wider than the one-line field, wrapped
+    // into the rounded rim and its second line was clipped by it. The field's aria-label still
+    // says "Message" either way, so nothing is lost to a screen reader.
+    const base =
+      roomName && !viewport.isPhone
+        ? t('chat-composer-placeholder-room', { room: roomName })
+        : t('chat-composer-placeholder');
     return hintSend ? t('chat-composer-placeholder-shortcut', { base }) : base;
   });
   const fieldLabel = $derived(hintSend ? t('composer-message-press-ctrl-enter-or-cmd-enter-to-send') : t('composer-message'));
@@ -1063,6 +1067,13 @@
     max-height: 160px;
     line-height: var(--alloy-typography-line-height-normal);
   }
+  /* Empty field: keep the placeholder on one line, so a long room hint cannot wrap under the
+     field's rounded rim and clip. Real text still wraps, so growth is unchanged. */
+  textarea:placeholder-shown {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .round {
     border: 0;
     background: transparent;
@@ -1149,6 +1160,13 @@
       min-height: var(--alloy-layout-control-height);
       font-size: var(--alloy-typography-size-lg);
       padding: var(--alloy-spacing-scale-1);
+      /* Centre the single line inside that 44px target: the padding above and below the line box
+         sum to exactly the field height, so an empty field and one line of text are the same
+         height and clearing it does not jump. */
+      padding-block: calc(
+        (var(--alloy-layout-control-height) - var(--alloy-typography-size-lg) * var(--alloy-typography-line-height-normal)) /
+          2
+      );
     }
   }
 </style>

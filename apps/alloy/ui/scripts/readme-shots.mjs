@@ -23,12 +23,22 @@ const url = server.url;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const browser = await puppeteer.launch({ executablePath: CHROME, headless: 'new', args: ['--no-sandbox'] });
 const shot = async (page, name) => {
-  await page.mouse.move(700, 600); // no stray hover tooltips in the picture
+  // Park the pointer in the empty right margin of the conversation: a bubble under it would show
+  // its hover action bar, a control would show its tooltip. Phones have no such margin.
+  const { width } = page.viewport();
+  if (width > 600) await page.mouse.move(Math.round(width * 0.85), Math.round(page.viewport().height * 0.62));
   await sleep(200);
   await page.screenshot({ path: resolve(out, `${name}.png`) });
 };
 const clickText = (page, selector, text) =>
   page.evaluate((s, t) => [...document.querySelectorAll(s)].find((e) => e.textContent.includes(t))?.click(), selector, text);
+/** Settings sits behind the sidebar's More menu; the shell's Control+, shortcut opens it anywhere. */
+const openSettings = async (page) => {
+  await page.keyboard.down('Control');
+  await page.keyboard.press(',');
+  await page.keyboard.up('Control');
+  await page.waitForSelector('[role=dialog]');
+};
 
 try {
   // --- desktop
@@ -37,16 +47,17 @@ try {
   await page.goto(url);
   await waitForShell(page);
   await sleep(800);
-  await clickText(page, 'button.row', 'Alloy Core Dev');
+  await clickText(page, 'button.row', 'Dev Circle');
   await sleep(1200);
   await shot(page, 'chat');
 
+  // Search now renders embedded in the room-info rail, not as its own aside.
   await page.click('button[aria-label="Search in room"]');
-  await page.waitForSelector('aside[aria-label="Search in room"] input', { visible: true });
-  await page.type('aside[aria-label="Search in room"] input', 'release');
+  await page.waitForSelector('input[aria-label="Search messages"]', { visible: true });
+  await page.type('input[aria-label="Search messages"]', 'index');
   await sleep(1200);
   await shot(page, 'search');
-  await page.click('button[aria-label="Close search"]');
+  await page.click('button[aria-label="Close room info"]');
   await sleep(300);
 
   await page.click('button[aria-label="Insert emoji"]');
@@ -57,7 +68,7 @@ try {
   await sleep(300);
 
   await page.evaluate(() => {
-    const row = [...document.querySelectorAll('button.row')].find((e) => e.textContent.includes('General'));
+    const row = [...document.querySelectorAll('button.row')].find((e) => e.textContent.includes('Jonas Weber'));
     const r = row.getBoundingClientRect();
     row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 40, clientY: r.top + 20 }));
   });
@@ -65,11 +76,14 @@ try {
   await clickText(page, '[role=menuitem]', 'Notifications');
   await sleep(500);
   await shot(page, 'room-menu');
-  await page.keyboard.press('Escape');
-  await sleep(300);
+  // One Escape closes only the open submenu, so dismiss until no menu root is left on screen.
+  for (let i = 0; i < 3 && (await page.$('[role=menu]')); i++) {
+    await page.keyboard.press('Escape');
+    await sleep(200);
+  }
+  await page.waitForSelector('[role=menu]', { hidden: true });
 
-  await page.click('button[aria-label="Settings"]');
-  await page.waitForSelector('[role=dialog]');
+  await openSettings(page);
   await clickText(page, '[role=dialog] nav button', 'Appearance');
   await sleep(700);
   await shot(page, 'settings');
@@ -82,7 +96,7 @@ try {
   await waitForShell(phone);
   await sleep(800);
   await shot(phone, 'phone-chats');
-  await clickText(phone, 'button.row', 'Alloy Core Dev');
+  await clickText(phone, 'button.row', 'Dev Circle');
   await sleep(1200);
   await shot(phone, 'phone-chat');
   await phone.close();

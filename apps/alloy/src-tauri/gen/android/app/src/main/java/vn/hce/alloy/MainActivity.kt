@@ -32,12 +32,15 @@ class MainActivity : TauriActivity() {
       view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
       insets
     }
+  }
 
-    // The connectors (Telegram in-process, Messenger in the sidecar) only receive messages while the
-    // process lives, so the foreground service keeps the process - and with it the Rust engine -
-    // alive. The app only stops it when Android's data-sync time limit requires it; the user can
-    // disable it from the system's active-apps screen.
-    ConnectorService.start(this)
+  // The foreground service keeps the process, and with it the Rust engine, alive. Start it on every
+  // resume: this activity is singleTask (a relaunch reuses it without onCreate) and the service stops
+  // at Android's data-sync time limit or when the user stops it. super first: the generated activity
+  // chain forwards onResume to the plugin manager and the Rust runtime.
+  override fun onResume() {
+    super.onResume()
+    ConnectorService.start(applicationContext)
   }
 
   /**

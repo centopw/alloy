@@ -449,6 +449,67 @@ impl Store {
         .await
     }
 
+    /// Take ownership of one send attempt and report whether the message may be sent.
+    ///
+    /// The state is corrected in the same statement: a row that already carries a remote id has
+    /// been accepted by the network (`RetrySend` and the failure path keep that id), so it is set
+    /// to `sent` instead of being sent again, and a genuinely unconfirmed row is moved to
+    /// `sending`. One statement, so an echo that lands after the caller read the record cannot be
+    /// downgraded back to `sending`.
+    pub async fn begin_sending_message(&self, message_id: &str) -> Result<bool, StoreError> {
+        let message_id = message_id.to_owned();
+        self.with_conn(move |conn| {
+            conn.query_row(
+                "UPDATE messages
+                 SET send_state = CASE WHEN remote_msg_id IS NULL THEN 'sending' ELSE 'sent' END
+                 WHERE message_id = ?1
+                   AND (send_state IS NULL OR send_state NOT IN ('sent', 'delivered', 'read'))
+                 RETURNING remote_msg_id",
+                [message_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(|remote| matches!(remote, Some(None)))
+            .map_err(StoreError::from)
+        })
+        .await
+    }
+
+    /// Record a send failure on a message the network has not confirmed.
+    ///
+    /// One statement does the check, the metadata merge and the write, so an echo that confirmed
+    /// the message first can never be overwritten with `failed`: a confirmed row changes nothing.
+    /// The stored `extra` keeps every key it already had; malformed JSON is an error, not a
+    /// rewrite. Returns the chat whose timeline changed, or `None` when nothing was marked.
+    pub async fn fail_unconfirmed_message(
+        &self,
+        message_id: &str,
+        error: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let message_id = message_id.to_owned();
+        let error = error.to_owned();
+        self.with_conn(move |conn| {
+            conn.query_row(
+                "UPDATE messages
+                 SET send_state = 'failed',
+                     extra = json_set(
+                         COALESCE(extra, '{}'),
+                         '$.send_error', ?2,
+                         '$.can_retry', json('true')
+                     )
+                WHERE message_id = ?1
+                   AND remote_msg_id IS NULL
+                   AND (send_state IS NULL OR send_state NOT IN ('sent', 'delivered', 'read'))
+                 RETURNING chat_id",
+                rusqlite::params![message_id, error],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(StoreError::from)
+        })
+        .await
+    }
+
     /// Replace the editable body of a message. `None` clears the text of a message that lost it
     /// (for example an edited media-only message); the FTS index follows through its trigger.
     pub async fn edit_message_body(

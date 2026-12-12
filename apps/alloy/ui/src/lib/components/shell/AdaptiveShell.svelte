@@ -44,9 +44,7 @@
   import { listen } from '@tauri-apps/api/event';
   import { isTauriShell } from '$lib/platform/notify';
   import PermissionsGate from './PermissionsGate.svelte';
-  import Icon from '$lib/icons/Icon.svelte';
-  import { Search } from '$lib/icons';
-  import { shortcutLabel } from '$lib/platform/shortcuts';
+  import InboxStart from './InboxStart.svelte';
   import { focusChatEntry, focusRoomList, focusRoomRow, focusSkipTarget } from '$lib/platform/shellFocus';
   import { applyWindowTitle } from '$lib/platform/windowTitle';
   import { topicsOf } from './forumTopics';
@@ -444,16 +442,9 @@
       </div>
     {:else}
       <div class="drag-strip" data-tauri-drag-region aria-hidden="true"></div>
-      <div class="empty">
-        <h1 class="eyebrow">{t('brand-name')}</h1>
-        <h2>{t('adaptive-shell-no-conversation-open')}</h2>
-        <p>{t('adaptive-shell-search-every-room-and-person-or-pick-one-from-th')}</p>
-        <button type="button" class="jump" onclick={() => (paletteOpen = true)}>
-          <Icon icon={Search} size={16} />
-          <span>{t('adaptive-shell-quick-switcher')}</span>
-          <kbd>{shortcutLabel('K')}</kbd>
-        </button>
-      </div>
+      <!-- No chat is open: the start pane names Alloy, offers the one search the shell owns, and
+           lists a few real places to continue. It owns its own heading (h1). -->
+      <InboxStart onjump={() => (paletteOpen = true)} onpick={pick} />
     {/if}
   </main>
 
@@ -719,45 +710,6 @@
     box-shadow: var(--alloy-glass-shadow);
   }
 
-  /* Empty pane: one centred column capped at 420px, read top to bottom as eyebrow, title, hint,
-     then the quick switcher. Vertical rhythm is 12px inside the text, 16px before the switcher. */
-  .empty {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: var(--alloy-spacing-scale-3);
-    margin: auto;
-    padding: var(--alloy-spacing-scale-6);
-    max-width: 420px;
-    text-align: center;
-    color: var(--alloy-color-text-muted);
-  }
-  .empty .eyebrow {
-    margin: 0;
-    font-size: var(--alloy-typography-size-xs);
-    font-weight: var(--alloy-typography-weight-semibold);
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: var(--alloy-color-accent-primary);
-  }
-  .empty h2 {
-    margin: 0;
-    font-size: 20px; /* No 20px step in the type scale; the empty-state title sits between lg and xxl. */
-    font-weight: var(--alloy-typography-weight-semibold);
-    line-height: var(--alloy-typography-line-height-tight);
-    letter-spacing: -0.02em;
-    color: var(--alloy-color-text-primary);
-  }
-  .empty p {
-    margin: 0;
-    /* Wide enough for the two-line hint to break at a word boundary: at 34ch the sentence broke
-       after "chat", leaving "list." alone on its own line. */
-    max-width: 46ch;
-    font-size: var(--alloy-font-size-row);
-    line-height: var(--alloy-typography-line-height-normal);
-    text-wrap: pretty;
-  }
   /* A forum with no topics yet: the header names it, the pane says why it is empty. */
   .forum-empty {
     display: flex;
@@ -771,62 +723,6 @@
     margin: 0;
     max-width: 34ch;
     font-size: var(--alloy-typography-size-sm);
-    color: var(--alloy-color-text-muted);
-  }
-  .jump {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--alloy-spacing-scale-2);
-    height: 40px;
-    /* 12px flex gap + 4px here keeps the switcher 16px below the hint. */
-    margin-top: var(--alloy-spacing-scale-1);
-    padding: 0 var(--alloy-spacing-scale-2) 0 var(--alloy-spacing-scale-4);
-    border: 1px solid var(--alloy-glass-rim);
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-glass-control);
-    color: var(--alloy-color-text-secondary);
-    font: inherit;
-    font-size: var(--alloy-font-size-row);
-    white-space: nowrap;
-    cursor: pointer;
-    box-shadow: var(--alloy-glass-highlight);
-    transition:
-      background var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
-      border-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
-      color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
-  }
-  .jump span {
-    white-space: nowrap;
-  }
-  @media (hover: hover) {
-    .jump:hover {
-      border-color: var(--alloy-glass-rim-strong);
-      background: var(--alloy-glass-control-hover);
-      color: var(--alloy-color-text-primary);
-    }
-  }
-  .jump:active {
-    border-color: var(--alloy-glass-rim-strong);
-    background: var(--alloy-glass-control-hover);
-    color: var(--alloy-color-text-primary);
-  }
-  @media (max-width: 899px), (pointer: coarse) {
-    .jump {
-      min-height: var(--alloy-touch-target, 44px);
-    }
-  }
-  .jump:focus-visible {
-    outline: 2px solid var(--alloy-color-accent-primary);
-    outline-offset: 2px;
-  }
-  .jump kbd {
-    padding: 3px 6px; /* token-audit: kbd chip inset, set by the 10.5px meta text */
-    border: 1px solid var(--alloy-glass-rim);
-    border-radius: var(--alloy-radii-sm);
-    background: color-mix(in srgb, var(--alloy-color-text-primary) 4%, transparent);
-    font-family: inherit;
-    font-size: var(--alloy-font-size-meta);
-    line-height: 1;
     color: var(--alloy-color-text-muted);
   }
 

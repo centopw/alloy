@@ -194,11 +194,11 @@ describe('file tiles', () => {
     expect(rowSource).toContain('function downloadMediaItem()');
   });
 
-  it('lifts the plate on hover instead of fading it', () => {
-    // On an own bubble the resting plate is already 12% of the bubble text, so a low-opacity
-    // currentColor hover would read as a dim instead of a lift.
-    expect(mediaSource).toContain('background: var(--file-surface-hover');
-    expect(rowSource).toContain('--file-surface-hover: color-mix');
+  it('makes every document its own surface, whatever its name or reply', () => {
+    // A document used to need a name-shaped body and no reply to drop the bubble, so "Quarterly
+    // Report.pdf", "README" and every long title were still drawn inside one.
+    expect(rowSource).toContain("(item.content.data.media_kind === 'file' ||");
+    expect(rowSource).not.toContain('class:file-message');
   });
 });
 

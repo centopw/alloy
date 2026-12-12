@@ -116,16 +116,17 @@
   const jumbo = $derived(
     item.content.kind === 'TextMessage' && prefs.bigEmoji && isEmojiOnly(item.content.data.body)
   );
-  /** A picture, video or sticker sent without a caption sits straight on the timeline, with no bubble behind it. */
+  /**
+   * An attachment that is its own message draws no bubble. Every document qualifies: MediaView shows
+   * the title, so the body is never a caption and the name's shape does not matter. Pictures, video
+   * and stickers qualify only when they have no caption and no reply above them.
+   */
   const bareMedia = $derived(
     item.content.kind === 'Media' &&
-      ['image', 'video', 'sticker'].includes(item.content.data.media_kind) &&
-      !item.reply_to &&
-      !(item.content.data.body && !isFileName(item.content.data.body))
-  );
-  /** A file attachment renders as a titled tile, which needs room for its name on one line. */
-  const fileMessage = $derived(
-    item.content.kind === 'Media' && item.content.data.media_kind === 'file'
+      (item.content.data.media_kind === 'file' ||
+        (['image', 'video', 'sticker'].includes(item.content.data.media_kind) &&
+          !item.reply_to &&
+          !(item.content.data.body && !isFileName(item.content.data.body))))
   );
   const senderName = $derived(item.sender_display_name ?? item.sender);
   const failed = $derived(item.send_state.status === 'Failed');
@@ -847,7 +848,6 @@
     class:replied={stackedReply}
     class:jumbo
     class:bare={bareMedia}
-    class:file-message={fileMessage}
     class:highlighted
     class:swiping
     class:selecting={timelineStore.selecting && canAct}
@@ -1871,8 +1871,9 @@
     align-items: flex-start;
     gap: var(--alloy-spacing-scale-1);
     width: fit-content;
-    /* The anchor holds the 72% cap; the cards fill it only when their content is that wide. */
-    max-width: none;
+    /* The anchor holds the 72% cap, and the stack must take it: with `none`, an unbreakable name
+       (a long file title) sized the stack to its own content past the anchor, over the pane. */
+    max-width: 100%;
     min-width: 0;
   }
   .row.own.replied[data-layout='bubbles'] .message-stack {
@@ -1911,8 +1912,8 @@
     color: var(--alloy-color-bubble-other-text);
   }
   /* Own bubble (ADR 0023): flat light Copper tint with Ink text (warm Copper with Paper text in
-     dark), never a gradient or glass bead. Nested file cards sit on a raised surface like the
-     brand desktop mockup. */
+     dark), never a gradient or glass bead. A document takes MediaView's own raised surface, the
+     same on both sides. */
   .row.own[data-layout='bubbles'] .bubble {
     border-color: transparent;
     background: var(--alloy-color-bubble-own-background);
@@ -1921,9 +1922,6 @@
     --audio-play-bg: var(--alloy-color-bubble-own-text);
     --audio-play-fg: var(--alloy-color-bubble-own-background);
     --audio-wave-played: var(--alloy-color-bubble-own-text);
-    --file-surface: var(--alloy-color-surface-elevated);
-    --file-surface-hover: color-mix(in srgb, var(--alloy-color-surface-elevated) 92%, var(--alloy-color-text-primary));
-    --file-border: var(--alloy-color-border-hairline, var(--alloy-color-border-subtle));
   }
   /* Own bubbles end where the composer ends: the stack aligns the anchor to its right edge, and the
      auto margins keep the replied column on that edge when the quote and bubble share one column. */
@@ -2041,6 +2039,14 @@
   .row.own[data-layout='bubbles'] .bubble-time .tick.read {
     color: var(--alloy-color-bubble-own-text);
   }
+  /* A bare attachment draws no bubble, so its time sits on the wallpaper: the own bubble's derived
+     82% tint was mixed against a fill that is not there, and a read tick must not become Copper
+     text on Paper (1.90:1). Both sides use the canvas meta token. */
+  .row.bare[data-layout='bubbles'] .bubble-time,
+  .row.bare[data-layout='bubbles'] .bubble-time .tick,
+  .row.bare[data-layout='bubbles'] .bubble-time .tick.read {
+    color: var(--alloy-color-text-muted);
+  }
   .row.jumbo[data-layout='bubbles'] .bubble,
   .row.bare[data-layout='bubbles'] .bubble {
     padding: 0;
@@ -2087,15 +2093,6 @@
     box-shadow: 0 0 0 2px var(--alloy-color-accent-primary);
     transition: box-shadow var(--alloy-motion-duration-normal) ease-out;
   }
-  /* A file tile needs room for its name, and neither the anchor nor the bubble grows for a child's
-     minimum width, so the message box carries it: 240px for the tile plus the bubble's own inset. */
-  .row.file-message .message-anchor {
-    min-width: 240px;
-  }
-  .row.file-message[data-layout='bubbles'] .bubble {
-    min-width: calc(240px + 2 * var(--alloy-spacing-bubble-x));
-  }
-
   /* Phone: full-width rows and 44px touch targets. */
   @media (max-width: 899px) {
     .row {

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { ROOM_FILTERS, type RoomFilter } from './rooms.svelte';
+import { currentLocale, setLocale } from '$lib/i18n';
 
 describe('ROOM_FILTERS', () => {
   it('lists every room filter exactly once, in chip order', () => {
@@ -12,5 +13,23 @@ describe('ROOM_FILTERS', () => {
 
   it('labels the Channels chip for the rooms filter', () => {
     expect(ROOM_FILTERS.map((f) => f.label)).toEqual(['All', 'Direct', 'Channels', 'Unread', 'Archive']);
+  });
+
+  it('relabels every chip on a live locale switch', () => {
+    const original = currentLocale();
+    try {
+      setLocale('vi');
+      expect(ROOM_FILTERS.map((f) => f.label)).toEqual([
+        'Tất cả',
+        'Trực tiếp',
+        'Kênh',
+        'Chưa đọc',
+        'Lưu trữ',
+      ]);
+      setLocale('en');
+      expect(ROOM_FILTERS.map((f) => f.label)).toEqual(['All', 'Direct', 'Channels', 'Unread', 'Archive']);
+    } finally {
+      setLocale(original);
+    }
   });
 });

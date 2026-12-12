@@ -1,11 +1,12 @@
-adaptive-shell-no-conversation-open = Không có cuộc trò chuyện nào mở
-adaptive-shell-quick-switcher = Chuyển nhanh
 adaptive-shell-resize-side-panel = Đổi kích thước bảng bên
 adaptive-shell-resize-sidebar = Đổi kích thước thanh bên
-adaptive-shell-search-every-room-and-person-or-pick-one-from-th = Tìm trong các cuộc trò chuyện, hoặc chọn một mục từ danh sách.
 adaptive-shell-skip-links = Liên kết chuyển nhanh
 adaptive-shell-skip-to-conversation = Chuyển đến cuộc trò chuyện
 adaptive-shell-skip-to-room-list = Chuyển đến danh sách phòng
+inbox-start-continue = Tiếp tục
+inbox-start-draft = Bản nháp
+inbox-start-recent = Trò chuyện gần đây
+inbox-start-search = Tìm hoặc chuyển đến cuộc trò chuyện
 appearance-12-hour = 12 giờ
 appearance-24-hour = 24 giờ
 appearance-alex = Alex

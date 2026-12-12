@@ -1,11 +1,12 @@
-adaptive-shell-no-conversation-open = No conversation open
-adaptive-shell-quick-switcher = Quick switcher
 adaptive-shell-resize-side-panel = Resize side panel
 adaptive-shell-resize-sidebar = Resize sidebar
-adaptive-shell-search-every-room-and-person-or-pick-one-from-th = Search your chats, or pick one from the chat list.
 adaptive-shell-skip-links = Skip links
 adaptive-shell-skip-to-conversation = Skip to conversation
 adaptive-shell-skip-to-room-list = Skip to room list
+inbox-start-continue = Continue
+inbox-start-draft = Draft
+inbox-start-recent = Recent chats
+inbox-start-search = Search or jump to a chat
 appearance-12-hour = 12-hour
 appearance-24-hour = 24-hour
 appearance-alex = Alex

@@ -1086,10 +1086,7 @@ async fn refresh_sync(ctx: &EngineContext) -> Result<EngineResponse, EngineError
     // own start-each with this stop-all, leaving one account with two connectors.
     let _restore = ctx.accounts.lock_restore().await;
     ctx.accounts.stop_all().await;
-    // Every worker is stopped, so releasing interrupted rows cannot duplicate a live operation.
-    if let Err(err) = ctx.store.reset_in_flight_outbox().await {
-        tracing::warn!(error = %err, "cannot recover interrupted outbox rows");
-    }
+    // Each restarted worker recovers its own account's interrupted rows as it starts.
     crate::router::restore_accounts(ctx).await?;
     Ok(EngineResponse::SyncRefreshed)
 }

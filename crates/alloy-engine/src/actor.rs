@@ -8,9 +8,7 @@ use alloy_connector::{
     ConnectionState, ConnectorError, ConnectorEvent, MediaRef, RemoteChat, RemoteMessage,
     RemoteUser,
 };
-use alloy_protocol::{
-    AccountId, ConnectionStatus as ConnectionStatusDto, EngineEvent, RoomId, UserId,
-};
+use alloy_protocol::{ConnectionStatus as ConnectionStatusDto, EngineEvent, RoomId, UserId};
 use alloy_store::{
     ChatFlagsUpdate, ChatKind as StoreChatKind, ChatRecord, ChatUpsert, NewMedia, NewMessage,
     SendState,
@@ -222,14 +220,10 @@ async fn apply_connection(
     runtime: &AccountRuntime,
     state: ConnectionState,
 ) -> Result<(), EngineError> {
-    let account_id = AccountId(runtime.account_id.clone());
     if matches!(state, ConnectionState::NeedsRelogin) {
         runtime.mark_connection_live();
-        runtime.set_connection_status(ConnectionStatusDto::Terminated);
-        ctx.sink.emit(EngineEvent::ConnectionStatus {
-            account_id,
-            status: ConnectionStatusDto::Terminated,
-        });
+        // Terminal for this runtime; `report_status` keeps it against any later report.
+        runtime.report_status(ctx, ConnectionStatusDto::Terminated);
         crate::accounts::mark_needs_relogin(ctx, &runtime.account_id).await;
         return Ok(());
     }
@@ -246,10 +240,11 @@ async fn apply_connection(
         }
     };
     let status = convert::connection_status(state);
-    runtime.set_connection_status(status.clone());
-    ctx.sink
-        .emit(EngineEvent::ConnectionStatus { account_id, status });
-    if let (true, Some(message)) = (notify, reason) {
+    // `report_status` drops the report on a failed or terminated runtime, and emits under the
+    // status lock so it cannot overtake a supervisor's failure report.
+    if runtime.report_status(ctx, status)
+        && let (true, Some(message)) = (notify, reason)
+    {
         ctx.sink.emit(EngineEvent::ToastNotice {
             message,
             level: "warning".to_string(),

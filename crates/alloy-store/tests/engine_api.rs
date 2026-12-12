@@ -563,6 +563,257 @@ async fn reset_in_flight_outbox_recovers_claimed_rows() {
 }
 
 #[tokio::test]
+async fn begin_sending_refuses_a_message_the_network_already_has() {
+    let store = open().await;
+    let (_account_id, chat_id) = account_and_chat(&store).await;
+
+    // A row `RetrySend` or the failure path rewrote: the state says queued/failed, but the remote
+    // id proves the network accepted it.
+    for (message_id, state) in [
+        ("msg-queued-remote", SendState::Queued),
+        ("msg-failed-remote", SendState::Failed),
+    ] {
+        let mut message = message(&chat_id, message_id, 10, MessageKind::Text, Some("body"));
+        message.is_own = true;
+        message.send_state = Some(state);
+        store
+            .upsert_message(message)
+            .await
+            .expect("store the acknowledged message");
+        assert!(
+            !store
+                .begin_sending_message(message_id)
+                .await
+                .expect("claim the send"),
+            "a message with a remote id is never sent again"
+        );
+        let healed = store
+            .get_message(message_id)
+            .await
+            .expect("read the message")
+            .expect("the message exists");
+        assert_eq!(
+            healed.send_state,
+            Some(SendState::Sent),
+            "the stale state is corrected instead of failing or resending"
+        );
+        let remote = format!("remote-{message_id}");
+        assert_eq!(healed.remote_msg_id.as_deref(), Some(remote.as_str()));
+    }
+
+    let mut fresh = message(&chat_id, "msg-fresh", 20, MessageKind::Text, Some("body"));
+    fresh.is_own = true;
+    fresh.remote_msg_id = None;
+    fresh.send_state = Some(SendState::Queued);
+    store
+        .upsert_message(fresh)
+        .await
+        .expect("store the unconfirmed message");
+    assert!(
+        store
+            .begin_sending_message("msg-fresh")
+            .await
+            .expect("claim the unconfirmed send"),
+        "an unconfirmed message may be sent"
+    );
+    let sending = store
+        .get_message("msg-fresh")
+        .await
+        .expect("read the message")
+        .expect("the message exists");
+    assert_eq!(sending.send_state, Some(SendState::Sending));
+}
+
+#[tokio::test]
+async fn a_send_failure_keeps_metadata_and_never_overwrites_a_confirmation() {
+    let store = open().await;
+    let (_account_id, chat_id) = account_and_chat(&store).await;
+
+    let mut queued = message(
+        &chat_id,
+        "msg-queued",
+        10,
+        MessageKind::Text,
+        Some("queued"),
+    );
+    // A genuine failure: nothing proves the network received this message.
+    queued.remote_msg_id = None;
+    queued.txn_id = Some("txn-queued".to_owned());
+    queued.is_own = true;
+    queued.send_state = Some(SendState::Queued);
+    queued.extra = Some(json!({ "draft_reply": "kept" }));
+    store
+        .upsert_message(queued)
+        .await
+        .expect("store the queued message");
+
+    let mut sent = message(&chat_id, "msg-sent", 20, MessageKind::Text, Some("sent"));
+    sent.is_own = true;
+    sent.send_state = Some(SendState::Sent);
+    store
+        .upsert_message(sent)
+        .await
+        .expect("store the confirmed message");
+
+    assert_eq!(
+        store
+            .fail_unconfirmed_message("msg-queued", "the network refused the upload")
+            .await
+            .expect("mark the failure")
+            .as_deref(),
+        Some(chat_id.as_str()),
+        "the caller is told which timeline changed"
+    );
+    let failed = store
+        .get_message("msg-queued")
+        .await
+        .expect("read the failed message")
+        .expect("the message exists");
+    assert_eq!(failed.send_state, Some(SendState::Failed));
+    let extra = failed.extra.expect("the failure keeps metadata");
+    assert_eq!(
+        extra.get("draft_reply"),
+        Some(&json!("kept")),
+        "existing metadata survives the failure"
+    );
+    assert_eq!(
+        extra.get("send_error"),
+        Some(&json!("the network refused the upload"))
+    );
+    assert_eq!(extra.get("can_retry"), Some(&json!(true)));
+
+    assert_eq!(
+        store
+            .fail_unconfirmed_message("msg-sent", "too late")
+            .await
+            .expect("a confirmed message is a no-op"),
+        None
+    );
+    let confirmed = store
+        .get_message("msg-sent")
+        .await
+        .expect("read the confirmed message")
+        .expect("the message exists");
+    assert_eq!(confirmed.send_state, Some(SendState::Sent));
+    assert!(
+        confirmed
+            .extra
+            .is_none_or(|extra| extra.get("send_error").is_none()),
+        "a confirmed message keeps its metadata untouched"
+    );
+
+    // A stale state can still carry the remote id (`RetrySend` rewrites the state, the id is kept):
+    // a late failure must not touch it either.
+    let mut stale = message(&chat_id, "msg-stale", 30, MessageKind::Text, Some("stale"));
+    stale.is_own = true;
+    stale.send_state = Some(SendState::Queued);
+    store
+        .upsert_message(stale)
+        .await
+        .expect("store the stale acknowledged message");
+    assert_eq!(
+        store
+            .fail_unconfirmed_message("msg-stale", "too late")
+            .await
+            .expect("a message with a remote id is a no-op"),
+        None
+    );
+    let stale = store
+        .get_message("msg-stale")
+        .await
+        .expect("read the stale message")
+        .expect("the message exists");
+    assert_eq!(stale.send_state, Some(SendState::Queued));
+    assert_eq!(stale.remote_msg_id.as_deref(), Some("remote-msg-stale"));
+}
+
+#[tokio::test]
+async fn recovering_one_account_leaves_a_sibling_row_claimed() {
+    let store = open().await;
+    let (account_a, chat_a) = account_and_chat(&store).await;
+    let account_b = store
+        .insert_account(NewAccount {
+            account_id: None,
+            network: Network::Telegram,
+            remote_user_id: Some("remote-user-2".to_owned()),
+            display_name: Some("Sibling".to_owned()),
+            state: AccountState::Active,
+        })
+        .await
+        .expect("insert sibling account");
+    let chat_b = store
+        .upsert_chat(ChatUpsert {
+            account_id: account_b.account_id.clone(),
+            remote_chat_id: "remote-chat-2".to_owned(),
+            kind: ChatKind::Direct,
+            title: Some("Sibling chat".to_owned()),
+            avatar_media_id: None,
+            last_message_id: None,
+            last_activity_at: Some(1_000),
+            parent_remote_chat_id: None,
+            is_forum: false,
+        })
+        .await
+        .expect("upsert sibling chat");
+
+    for (account, chat, txn_id) in [
+        (&account_a, &chat_a, "txn-a"),
+        (&account_b.account_id, &chat_b, "txn-b"),
+    ] {
+        store
+            .enqueue_outbox(NewOutboxItem {
+                txn_id: Some(txn_id.to_owned()),
+                account_id: account.clone(),
+                chat_id: chat.clone(),
+                op: OutboxOp::Send,
+                payload: json!({ "body": txn_id }),
+                next_attempt_at: 0,
+                created_at: 0,
+            })
+            .await
+            .expect("enqueue");
+        assert_eq!(
+            store
+                .claim_due_outbox(account, 1_000, 1)
+                .await
+                .expect("claim")
+                .len(),
+            1
+        );
+    }
+
+    assert_eq!(
+        store
+            .recover_account_in_flight_outbox(&account_a)
+            .await
+            .expect("account recovery"),
+        1,
+        "only this account's claimed row is recovered"
+    );
+    assert_eq!(
+        store
+            .pending_outbox_for_chat(&chat_a)
+            .await
+            .expect("account a queue")
+            .iter()
+            .map(|item| item.state)
+            .collect::<Vec<_>>(),
+        vec![OutboxState::Pending]
+    );
+    assert_eq!(
+        store
+            .pending_outbox_for_chat(&chat_b)
+            .await
+            .expect("sibling queue")
+            .iter()
+            .map(|item| item.state)
+            .collect::<Vec<_>>(),
+        vec![OutboxState::InFlight],
+        "the sibling's row stays claimed: its worker may still be sending it"
+    );
+}
+
+#[tokio::test]
 async fn set_send_state_reconciles_the_outgoing_message() {
     let store = open().await;
     let (_account_id, chat_id) = account_and_chat(&store).await;

@@ -275,38 +275,17 @@ pub async fn mark_message_failed(
     message_id: &str,
     error: &str,
 ) -> Result<(), EngineError> {
-    let Some(record) = ctx.store.get_message(message_id).await.map_err(map_store)? else {
-        return Ok(());
-    };
-    let mut extra = record
-        .extra
-        .clone()
-        .unwrap_or_else(|| serde_json::json!({}));
-    if let serde_json::Value::Object(map) = &mut extra {
-        map.insert("send_error".to_string(), json!(error));
-        map.insert("can_retry".to_string(), json!(true));
-    }
-    ctx.store
-        .upsert_message(NewMessage {
-            chat_id: record.chat_id.clone(),
-            message_id: Some(record.message_id),
-            remote_msg_id: record.remote_msg_id,
-            txn_id: record.txn_id,
-            sender_remote_id: record.sender_remote_id,
-            is_own: record.is_own,
-            sent_at: record.sent_at,
-            edited_at: record.edited_at,
-            kind: record.kind,
-            body: record.body,
-            formatted: record.formatted,
-            reply_to_message_id: record.reply_to_message_id,
-            media_id: record.media_id,
-            send_state: Some(SendState::Failed),
-            extra: Some(extra),
-        })
+    // The store only writes the failure while the message is still unconfirmed: a message the
+    // network already has (a store error after the ack, a late retry of a row that was never
+    // completed) keeps its acknowledgement instead of showing "Failed" and inviting a duplicate.
+    if let Some(chat_id) = ctx
+        .store
+        .fail_unconfirmed_message(message_id, error)
         .await
-        .map_err(map_store)?;
-    ctx.bus.timeline(&record.chat_id);
+        .map_err(map_store)?
+    {
+        ctx.bus.timeline(&chat_id);
+    }
     Ok(())
 }
 

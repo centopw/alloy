@@ -35,7 +35,7 @@ vi.mock('$lib/stores/timeline.svelte', () => ({
 vi.mock('$lib/stores/rooms.svelte', () => ({
   roomsStore: {
     rooms: [{ id: 'room-1', account_id: 'account-1' }],
-    active: null,
+    active: { id: 'room-1', account_id: 'account-1' },
     capabilitiesFor: () => ({
       voice: false,
       replies: true,
@@ -132,6 +132,35 @@ afterEach(() => {
   mocks.maxUploadBytes = MESSENGER_CAP;
   mocks.pickFiles.mockResolvedValue([]);
   mocks.attachmentSize.mockResolvedValue(null);
+  setViewport(1024);
+});
+
+/** Drives the shared viewport store the way a window resize does. */
+function setViewport(width: number) {
+  window.innerWidth = width;
+  window.dispatchEvent(new Event('resize'));
+  flushSync();
+}
+
+describe('composer placeholder', () => {
+  it('names the room on a desktop field', () => {
+    setViewport(1280);
+    const { target, component } = render();
+
+    expect(target.querySelector<HTMLTextAreaElement>('textarea')!.placeholder).toBe('Message Room');
+    unmount(component);
+  });
+
+  it('uses the short placeholder on a phone field so it cannot wrap and clip', () => {
+    setViewport(390);
+    const { target, component } = render();
+
+    // The room hint is wider than a phone field's one line: it wrapped under the rounded rim and
+    // the second line was cut off. Phones get "Message"; the field keeps its aria-label.
+    expect(target.querySelector<HTMLTextAreaElement>('textarea')!.placeholder).toBe('Message');
+    expect(target.querySelector<HTMLTextAreaElement>('textarea')!.getAttribute('aria-label')).toBe('Message');
+    unmount(component);
+  });
 });
 
 describe('composer upload cap', () => {

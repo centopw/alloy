@@ -13,13 +13,44 @@ import { t } from '$lib/i18n';
 
 export type RoomFilter = 'all' | 'unread' | 'direct' | 'rooms' | 'archive';
 
-/** Filter chips in display order. `label` is the chip text; `rooms` is the Channels chip. */
+/**
+ * Filter chips in display order. `label` is the chip text; `rooms` is the Channels chip.
+ *
+ * `label` is a getter, not a string captured here: `t()` reads the reactive locale, so a chip read
+ * inside a template or `$derived` follows a live language switch. Evaluating it at module load
+ * froze every chip in the language the app started in.
+ */
 export const ROOM_FILTERS: readonly { value: RoomFilter; label: string }[] = [
-  { value: 'all', label: t('room-filter-all') },
-  { value: 'direct', label: t('room-filter-direct') },
-  { value: 'rooms', label: t('room-filter-channels') },
-  { value: 'unread', label: t('room-filter-unread') },
-  { value: 'archive', label: t('room-filter-archive') },
+  {
+    value: 'all',
+    get label() {
+      return t('room-filter-all');
+    },
+  },
+  {
+    value: 'direct',
+    get label() {
+      return t('room-filter-direct');
+    },
+  },
+  {
+    value: 'rooms',
+    get label() {
+      return t('room-filter-channels');
+    },
+  },
+  {
+    value: 'unread',
+    get label() {
+      return t('room-filter-unread');
+    },
+  },
+  {
+    value: 'archive',
+    get label() {
+      return t('room-filter-archive');
+    },
+  },
 ];
 
 /**
