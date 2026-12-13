@@ -66,7 +66,7 @@ impl Store {
     /// than paging every chat. `limit` is the caller's bound; the store never sizes the result
     /// from a remote value.
     pub async fn list_mirror_messages(&self, limit: u32) -> Result<Vec<MessageRecord>, StoreError> {
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let mut stmt = conn.prepare(MIRROR_MESSAGES_SQL)?;
             let rows = stmt.query_map([limit], rows::message)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -112,7 +112,7 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<MessageRecord>, StoreError> {
         let chat_id = chat_id.to_owned();
-        self.with_conn(move |conn| match before {
+        self.with_read_conn(move |conn| match before {
             None => {
                 let mut stmt = conn.prepare(PAGE_MESSAGES_FIRST_SQL)?;
                 let rows = stmt.query_map(rusqlite::params![chat_id, limit], rows::message)?;
@@ -215,7 +215,7 @@ impl Store {
         let Some(match_query) = fts_query(query) else {
             return Ok(Vec::new());
         };
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT m.*
                  FROM messages_fts
@@ -245,7 +245,7 @@ impl Store {
             return Ok(Vec::new());
         };
         let chat_id = chat_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT m.*
                  FROM messages_fts
@@ -265,7 +265,7 @@ impl Store {
 
     pub async fn get_message(&self, message_id: &str) -> Result<Option<MessageRecord>, StoreError> {
         let message_id = message_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             Ok(conn
                 .query_row(
                     "SELECT * FROM messages WHERE message_id = ?1",
@@ -284,7 +284,7 @@ impl Store {
     ) -> Result<Option<MessageRecord>, StoreError> {
         let chat_id = chat_id.to_owned();
         let remote_msg_id = remote_msg_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             Ok(conn
                 .query_row(
                     "SELECT * FROM messages WHERE chat_id = ?1 AND remote_msg_id = ?2",
@@ -311,7 +311,7 @@ impl Store {
         let account_id = account_id.to_owned();
         let forum_remote_chat_id = forum_remote_chat_id.to_owned();
         let remote_msg_id = remote_msg_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let found = conn
                 .query_row(
                     "SELECT m.* FROM messages m
@@ -342,7 +342,7 @@ impl Store {
         txn_id: &str,
     ) -> Result<Option<MessageRecord>, StoreError> {
         let txn_id = txn_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             Ok(conn
                 .query_row(
                     "SELECT * FROM messages WHERE txn_id = ?1",
@@ -562,7 +562,7 @@ impl Store {
     /// The pinned messages of one chat, newest first. Deleted messages are not listed.
     pub async fn pinned_messages(&self, chat_id: &str) -> Result<Vec<MessageRecord>, StoreError> {
         let chat_id = chat_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT * FROM messages
                  WHERE chat_id = ?1 AND is_pinned = 1 AND deleted_at IS NULL
@@ -602,7 +602,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let message_ids = message_ids.to_vec();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let placeholders = vec!["?"; message_ids.len()].join(", ");
             let mut stmt = conn.prepare(&format!(
                 "SELECT message_id, sender_remote_id, emoji, reacted_at
@@ -632,7 +632,7 @@ impl Store {
             RoomMediaQuery::Files => ROOM_MEDIA_FILES_FILTER,
             RoomMediaQuery::Links => ROOM_MEDIA_LINKS_FILTER,
         };
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let rows = match before {
                 None => {
                     let mut stmt = conn.prepare(&room_media_sql(ROOM_MEDIA_FIRST_SQL, filter))?;

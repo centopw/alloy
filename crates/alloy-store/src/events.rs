@@ -32,7 +32,7 @@ impl Store {
         since: i64,
         limit: u32,
     ) -> Result<Vec<EventRecord>, StoreError> {
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let mut stmt =
                 conn.prepare("SELECT * FROM event_log WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2")?;
             let rows = stmt.query_map(rusqlite::params![since, limit], rows::event)?;
@@ -57,7 +57,7 @@ impl Store {
     /// Newest `seq` in the change feed, or 0 before the first event. The engine records it when a
     /// projection is built so it can replay only what happened afterwards.
     pub async fn latest_event_seq(&self) -> Result<i64, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             Ok(
                 conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM event_log", [], |row| {
                     row.get(0)

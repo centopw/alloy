@@ -54,7 +54,7 @@ impl Store {
 
     pub async fn get_media(&self, media_id: &str) -> Result<Option<MediaRecord>, StoreError> {
         let media_id = media_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             Ok(conn
                 .query_row(
                     "SELECT * FROM media WHERE media_id = ?1",
@@ -70,7 +70,7 @@ impl Store {
     /// message that references a file, downloaded or not, so callers that walk the on-disk cache
     /// must bound the scan to rows whose full file or thumbnail path is set.
     pub async fn cached_media(&self) -> Result<Vec<MediaRecord>, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT * FROM media
                  WHERE local_path IS NOT NULL OR thumbnail_path IS NOT NULL
@@ -86,7 +86,7 @@ impl Store {
     /// the archived-but-evicted rows that [`Self::cached_media`] cannot see.
     pub async fn media_ids_for_account(&self, account_id: &str) -> Result<Vec<String>, StoreError> {
         let account_id = account_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT media_id FROM media WHERE account_id = ?1 ORDER BY media_id ASC",
             )?;
@@ -112,7 +112,7 @@ impl Store {
         account_id: &str,
     ) -> Result<Vec<ArchiveMediaRepairChat>, StoreError> {
         let account_id = account_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT c.chat_id, c.remote_chat_id, MIN(m.sent_at)
                  FROM chats c
@@ -145,7 +145,7 @@ impl Store {
     /// means a migration); nothing is archived that a profile picture points at.
     pub async fn is_avatar_media(&self, media_id: &str) -> Result<bool, StoreError> {
         let media_id = media_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             Ok(conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM accounts WHERE avatar_media_id = ?1)
                      OR EXISTS(SELECT 1 FROM chats WHERE avatar_media_id = ?1)

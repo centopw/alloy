@@ -58,7 +58,7 @@ impl Store {
 
     pub async fn get_chat(&self, chat_id: &str) -> Result<Option<ChatRecord>, StoreError> {
         let chat_id = chat_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             Ok(conn
                 .query_row(
                     "SELECT * FROM chats WHERE chat_id = ?1",
@@ -78,7 +78,7 @@ impl Store {
         archived: bool,
         limit: u32,
     ) -> Result<Vec<ChatRecord>, StoreError> {
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT * FROM chats
                  WHERE (?1 IS NULL OR account_id = ?1) AND is_archived = ?2
@@ -101,7 +101,7 @@ impl Store {
     /// own `limit`, as the room-list view always has: a busy live list must not push archived
     /// chats out of the window entirely.
     pub async fn list_room_list_chats(&self, limit: u32) -> Result<Vec<ChatRecord>, StoreError> {
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT * FROM (
                      SELECT * FROM (
@@ -140,7 +140,7 @@ impl Store {
             return Ok(HashMap::new());
         }
         let message_ids = message_ids.to_vec();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let placeholders = (1..=message_ids.len())
                 .map(|index| format!("?{index}"))
                 .collect::<Vec<_>>()
@@ -165,7 +165,7 @@ impl Store {
     /// Every chat that carries at least one tag, across accounts and archived state, oldest tag
     /// stamp first. The configuration bundle export reads them; nothing else needs the whole set.
     pub async fn list_tagged_chats(&self) -> Result<Vec<ChatRecord>, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT * FROM chats
                  WHERE local_tags IS NOT NULL AND local_tags != '[]'
@@ -183,7 +183,7 @@ impl Store {
     /// the payload budget. Archived chats are included because the mirror carries their state
     /// too.
     pub async fn list_mirror_chats(&self) -> Result<Vec<ChatRecord>, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT * FROM chats
                  ORDER BY COALESCE(last_activity_at, 0) DESC, chat_id ASC",
@@ -376,7 +376,7 @@ impl Store {
     /// The pinned chats of one account, top to bottom.
     pub async fn pinned_chats(&self, account_id: &str) -> Result<Vec<ChatRecord>, StoreError> {
         let account_id = account_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT * FROM chats WHERE account_id = ?1 AND is_pinned = 1 AND is_archived = 0 AND parent_remote_chat_id IS NULL
                  ORDER BY pin_order IS NULL, pin_order ASC, COALESCE(last_activity_at, 0) DESC",
@@ -396,7 +396,7 @@ impl Store {
     ) -> Result<Vec<ChatRecord>, StoreError> {
         let account_id = account_id.to_owned();
         let forum_remote_chat_id = forum_remote_chat_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT * FROM chats
                  WHERE account_id = ?1 AND parent_remote_chat_id = ?2
@@ -419,7 +419,7 @@ impl Store {
     ) -> Result<Option<ChatRecord>, StoreError> {
         let account_id = account_id.to_owned();
         let remote_chat_id = remote_chat_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             Ok(conn
                 .query_row(
                     "SELECT * FROM chats WHERE account_id = ?1 AND remote_chat_id = ?2",
