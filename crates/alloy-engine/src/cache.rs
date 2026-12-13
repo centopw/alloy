@@ -8,7 +8,12 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "testing")]
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
+
+use tokio::sync::watch;
 
 use crate::context::EngineContext;
 use crate::error::{EngineError, map_store};
@@ -16,6 +21,142 @@ use crate::handlers::settings::SettingsHandler;
 
 /// Owner-confirmed default, shared by every account: 5 GiB.
 pub const DEFAULT_CAP_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+
+/// Single-flight coordinator for [`enforce_cap`].
+///
+/// Overlapping callers (concurrent downloads, thumbnails, archive restores) coalesce into one
+/// active directory scan with at most one follow-up pass per wave, so a burst of downloads never
+/// launches redundant parallel `read_dir` scans while still guaranteeing `cap_bytes` is enforced
+/// for every file written before a caller entered.
+#[derive(Clone)]
+pub(crate) struct CacheEvictor {
+    state: Arc<Mutex<EvictionState>>,
+    done_tx: Arc<watch::Sender<u64>>,
+    #[cfg(feature = "testing")]
+    passes: Arc<AtomicU64>,
+}
+
+#[derive(Default)]
+struct EvictionState {
+    running: bool,
+    rerun_requested: bool,
+    generation: u64,
+}
+
+struct LeaderGuard {
+    state: Arc<Mutex<EvictionState>>,
+    done_tx: Arc<watch::Sender<u64>>,
+    active: bool,
+}
+
+impl Drop for LeaderGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.running = false;
+            state.rerun_requested = false;
+            let generation = state.generation;
+            let _ = self.done_tx.send(generation);
+        }
+    }
+}
+
+impl Default for CacheEvictor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CacheEvictor {
+    pub(crate) fn new() -> Self {
+        let (done_tx, _rx) = watch::channel(0u64);
+        Self {
+            state: Arc::new(Mutex::new(EvictionState::default())),
+            done_tx: Arc::new(done_tx),
+            #[cfg(feature = "testing")]
+            passes: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn passes(&self) -> u64 {
+        self.passes.load(Ordering::SeqCst)
+    }
+
+    async fn enforce(&self, ctx: &EngineContext) -> Result<u64, EngineError> {
+        let waiter = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if !state.running {
+                state.running = true;
+                state.rerun_requested = false;
+                None
+            } else {
+                state.rerun_requested = true;
+                // The in-flight pass completes `generation + 1`; the follow-up pass that observes
+                // our files completes `generation + 2`.
+                let target = state.generation.saturating_add(2);
+                Some((self.done_tx.subscribe(), target))
+            }
+        };
+
+        if let Some((mut rx, target)) = waiter {
+            while *rx.borrow_and_update() < target {
+                if rx.changed().await.is_err() {
+                    break;
+                }
+                let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                if !state.running && state.generation < target {
+                    break;
+                }
+            }
+            return Ok(0);
+        }
+
+        let mut guard = LeaderGuard {
+            state: self.state.clone(),
+            done_tx: self.done_tx.clone(),
+            active: true,
+        };
+        let mut total_removed = 0u64;
+        loop {
+            #[cfg(feature = "testing")]
+            self.passes.fetch_add(1, Ordering::SeqCst);
+
+            let result = enforce_cap_once(ctx).await;
+            match result {
+                Ok(removed) => {
+                    total_removed = total_removed.saturating_add(removed);
+                    let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    state.generation = state.generation.saturating_add(1);
+                    let generation = state.generation;
+                    if state.rerun_requested {
+                        state.rerun_requested = false;
+                        let _ = self.done_tx.send(generation);
+                        continue;
+                    }
+                    state.running = false;
+                    guard.active = false;
+                    let _ = self.done_tx.send(generation);
+                    return Ok(total_removed);
+                }
+                Err(err) => {
+                    let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    state.running = false;
+                    state.rerun_requested = false;
+                    guard.active = false;
+                    let _ = self.done_tx.send(state.generation);
+                    return Err(err);
+                }
+            }
+        }
+    }
+}
+
+/// Number of `enforce_cap` directory scan passes executed on `ctx` (for coalescing tests).
+#[cfg(feature = "testing")]
+pub fn eviction_passes(ctx: &EngineContext) -> u64 {
+    ctx.cache_eviction.passes()
+}
 
 /// The cap as `settings.json` holds it (`media_cache.cap_bytes`).
 pub fn cap_bytes(settings: &serde_json::Value) -> u64 {
@@ -42,37 +183,77 @@ pub fn touch(path: &Path) {
 /// Deletes the oldest files until the cache fits [`cap_bytes`]. Returns how many files were
 /// removed. A file a row names is deleted together with that row's columns; an unreferenced file
 /// is deleted on its own.
+///
+/// Concurrent callers coalesce on `ctx` into one active scan with at most one follow-up pass.
 pub async fn enforce_cap(ctx: &EngineContext) -> Result<u64, EngineError> {
-    let cap = cap_bytes(&SettingsHandler::get_settings_file(ctx)?);
-    let media_dir = ctx.media_dir();
-    let Ok(entries) = std::fs::read_dir(&media_dir) else {
-        return Ok(0);
-    };
+    ctx.cache_eviction.enforce(ctx).await
+}
 
-    let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
-    let mut total = 0u64;
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
+/// Executes one eviction pass: filesystem scanning, metadata stats, sorting, and file removal run
+/// on a blocking thread, followed by asynchronous database column clears.
+async fn enforce_cap_once(ctx: &EngineContext) -> Result<u64, EngineError> {
+    let blocking_ctx = ctx.clone();
+    let evicted = tokio::task::spawn_blocking(move || -> Result<Vec<PathBuf>, EngineError> {
+        let cap = cap_bytes(&SettingsHandler::get_settings_file(&blocking_ctx)?);
+        let media_dir = blocking_ctx.media_dir();
+        let Ok(entries) = std::fs::read_dir(&media_dir) else {
+            return Ok(Vec::new());
         };
-        if !file_type.is_file() {
-            continue;
+
+        let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+        let mut total = 0u64;
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_file() {
+                continue;
+            }
+            // A `.part` file belongs to a download in flight, not to the cache.
+            if entry.file_name().to_string_lossy().ends_with(".part") {
+                continue;
+            }
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            total += metadata.len();
+            files.push((
+                entry.path(),
+                metadata.len(),
+                metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            ));
         }
-        // A `.part` file belongs to a download in flight, not to the cache.
-        if entry.file_name().to_string_lossy().ends_with(".part") {
-            continue;
+        if total <= cap {
+            return Ok(Vec::new());
         }
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        total += metadata.len();
-        files.push((
-            entry.path(),
-            metadata.len(),
-            metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-        ));
-    }
-    if total <= cap {
+
+        files.sort_by_key(|file| file.2);
+        let mut evicted = Vec::new();
+        for (path, len, _) in files {
+            if total <= cap {
+                break;
+            }
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %err,
+                        "cannot evict a cached media file"
+                    );
+                    continue;
+                }
+            }
+            total = total.saturating_sub(len);
+            evicted.push(path);
+        }
+        Ok(evicted)
+    })
+    .await
+    .map_err(|err| EngineError::internal_error(format!("cache eviction task failed: {err}")))??;
+
+    if evicted.is_empty() {
         return Ok(0);
     }
 
@@ -88,26 +269,8 @@ pub async fn enforce_cap(ctx: &EngineContext) -> Result<u64, EngineError> {
         }
     }
 
-    files.sort_by_key(|file| file.2);
-    let mut removed = 0u64;
-    for (path, len, _) in files {
-        if total <= cap {
-            break;
-        }
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => {
-                tracing::warn!(
-                    path = %path.display(),
-                    error = %err,
-                    "cannot evict a cached media file"
-                );
-                continue;
-            }
-        }
-        total = total.saturating_sub(len);
-        removed += 1;
+    let removed = evicted.len() as u64;
+    for path in evicted {
         if let Some((media_id, thumbnail)) = owners.remove(&path) {
             clear_columns(ctx, media_id, thumbnail).await;
         }

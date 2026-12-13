@@ -65,6 +65,8 @@ pub struct EngineContext {
     /// Serialises read-modify-write cycles on `settings.json`, which the settings and sync
     /// handlers both write. A per-handler lock would not: two handles mean two locks.
     pub settings_lock: Arc<Mutex<()>>,
+    /// Coalesces overlapping `cache::enforce_cap` calls across downloads and restores.
+    pub(crate) cache_eviction: cache::CacheEvictor,
     attachments: Arc<Mutex<AttachmentAllowlist>>,
     unrestricted_attachments: bool,
 }
@@ -148,6 +150,7 @@ impl EngineContext {
             room_list: RoomListRegistry::new(),
             counters: ProjectionCounters::new(),
             settings_lock: Arc::new(Mutex::new(())),
+            cache_eviction: cache::CacheEvictor::new(),
             attachments: Arc::new(Mutex::new(AttachmentAllowlist::default())),
             unrestricted_attachments: false,
         }
@@ -216,30 +219,34 @@ impl EngineContext {
             .into_iter()
             .map(|record| record.account_id)
             .collect();
-        let Ok(entries) = std::fs::read_dir(self.accounts_dir()) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
+        let accounts_dir = self.accounts_dir();
+        let _ = tokio::task::spawn_blocking(move || {
+            let Ok(entries) = std::fs::read_dir(accounts_dir) else {
+                return;
             };
-            if known.contains(name) {
-                continue;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                if known.contains(name) {
+                    continue;
+                }
+                match std::fs::remove_dir_all(&path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => tracing::warn!(
+                        path = %path.display(),
+                        error = %err,
+                        "cannot remove an orphaned account directory"
+                    ),
+                }
             }
-            match std::fs::remove_dir_all(&path) {
-                Ok(()) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => tracing::warn!(
-                    path = %path.display(),
-                    error = %err,
-                    "cannot remove an orphaned account directory"
-                ),
-            }
-        }
+        })
+        .await;
     }
 
     fn allowlist(&self) -> MutexGuard<'_, AttachmentAllowlist> {

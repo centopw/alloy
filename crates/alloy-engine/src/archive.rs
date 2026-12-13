@@ -103,55 +103,70 @@ fn folder_error(err: impl std::fmt::Display) -> ArchiveFolderError {
 impl ArchiveFolder for LocalFolder {
     async fn write(&self, name: &str, bytes: &[u8]) -> Result<(), ArchiveFolderError> {
         let destination = inside(&self.root, name);
-        let parent = destination
-            .parent()
-            .ok_or_else(|| folder_error(format!("{} has no parent", destination.display())))?;
-        std::fs::create_dir_all(parent).map_err(|err| {
-            ArchiveFolderError::Unreachable(format!("{}: {err}", parent.display()))
-        })?;
-        // A reader must never see a partial file under a live name.
-        let mut partial = destination.clone().into_os_string();
-        partial.push(".tmp");
-        let partial = PathBuf::from(partial);
-        std::fs::write(&partial, bytes)
-            .map_err(|err| folder_error(format!("{}: {err}", partial.display())))?;
-        std::fs::rename(&partial, &destination).map_err(|err| {
-            let _ = std::fs::remove_file(&partial);
-            folder_error(format!("{}: {err}", destination.display()))
+        let bytes = bytes.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let parent = destination
+                .parent()
+                .ok_or_else(|| folder_error(format!("{} has no parent", destination.display())))?;
+            std::fs::create_dir_all(parent).map_err(|err| {
+                ArchiveFolderError::Unreachable(format!("{}: {err}", parent.display()))
+            })?;
+            // A reader must never see a partial file under a live name.
+            let mut partial = destination.clone().into_os_string();
+            partial.push(".tmp");
+            let partial = PathBuf::from(partial);
+            std::fs::write(&partial, &bytes)
+                .map_err(|err| folder_error(format!("{}: {err}", partial.display())))?;
+            std::fs::rename(&partial, &destination).map_err(|err| {
+                let _ = std::fs::remove_file(&partial);
+                folder_error(format!("{}: {err}", destination.display()))
+            })
         })
+        .await
+        .map_err(folder_error)?
     }
 
     async fn list(&self, directory: &str) -> Result<Vec<String>, ArchiveFolderError> {
         let path = inside(&self.root, directory);
-        let entries = match std::fs::read_dir(&path) {
-            Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(err) => {
-                return Err(ArchiveFolderError::Unreachable(format!(
-                    "{}: {err}",
-                    path.display()
-                )));
+        tokio::task::spawn_blocking(move || {
+            let entries = match std::fs::read_dir(&path) {
+                Ok(entries) => entries,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+                Err(err) => {
+                    return Err(ArchiveFolderError::Unreachable(format!(
+                        "{}: {err}",
+                        path.display()
+                    )));
+                }
+            };
+            let mut names = Vec::new();
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                    names.push(entry.file_name().to_string_lossy().into_owned());
+                }
             }
-        };
-        let mut names = Vec::new();
-        for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|kind| kind.is_file()) {
-                names.push(entry.file_name().to_string_lossy().into_owned());
-            }
-        }
-        Ok(names)
+            Ok(names)
+        })
+        .await
+        .map_err(folder_error)?
     }
 
     async fn remove(&self, name: &str) -> Result<(), ArchiveFolderError> {
-        match std::fs::remove_file(inside(&self.root, name)) {
+        let path = inside(&self.root, name);
+        tokio::task::spawn_blocking(move || match std::fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(folder_error(err)),
-        }
+        })
+        .await
+        .map_err(folder_error)?
     }
 
     async fn exists(&self) -> bool {
-        self.root.is_dir()
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || root.is_dir())
+            .await
+            .unwrap_or(false)
     }
 }
 
@@ -290,16 +305,25 @@ pub(crate) async fn write_key_blob(
 /// Opens `key.blob` under `master`. `None` when it is absent, unreadable or was wrapped under a
 /// different master: all three mean this device must not trust it.
 pub(crate) async fn open_key_blob(root: &Path, master: &MasterKey) -> Option<MasterKey> {
-    let bytes = std::fs::read(root.join(KEY_BLOB)).ok()?;
+    let path = root.join(KEY_BLOB);
     let ring = archive_ring(master);
-    let plain = alloy_sync::blob::open(&ring, &key_addr(), &bytes).ok()?;
-    let key: [u8; 32] = plain.as_slice().try_into().ok()?;
-    Some(MasterKey::from_bytes(key))
+    tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(path).ok()?;
+        let plain = alloy_sync::blob::open(&ring, &key_addr(), &bytes).ok()?;
+        let key: [u8; 32] = plain.as_slice().try_into().ok()?;
+        Some(MasterKey::from_bytes(key))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Whether the folder already holds a wrapped key.
 pub(crate) async fn has_key_blob(root: &Path) -> bool {
-    root.join(KEY_BLOB).is_file()
+    let path = root.join(KEY_BLOB);
+    tokio::task::spawn_blocking(move || path.is_file())
+        .await
+        .unwrap_or(false)
 }
 
 /// Writes one entry, streaming the file so a multi-gigabyte video is never held twice in memory.
@@ -312,41 +336,85 @@ pub(crate) async fn write_file(
     media_id: &str,
     path: &Path,
 ) -> Result<(), EngineError> {
-    let ring = archive_ring(key);
+    let mut ring = archive_ring(key);
     let addr_key = key.addr_key(ARCHIVE_EPOCH);
     let (shard, hmac_id) = hmac_name(&addr_key, media_id);
-    let blob_key = ring
-        .get(ARCHIVE_EPOCH)
-        .ok_or_else(|| internal("key ring", "epoch 0 missing"))?;
+    if ring.get(ARCHIVE_EPOCH).is_none() {
+        return Err(internal("key ring", "epoch 0 missing"));
+    }
 
-    let mut file = std::fs::File::open(path).map_err(|err| {
-        EngineError::internal_error(format!("cannot read {}: {err}", path.display()))
-    })?;
+    let path_buf = path.to_path_buf();
+    let open_path = path_buf.clone();
+    let mut file = tokio::task::spawn_blocking(move || {
+        std::fs::File::open(&open_path).map_err(|err| {
+            EngineError::internal_error(format!("cannot read {}: {err}", open_path.display()))
+        })
+    })
+    .await
+    .map_err(|err| EngineError::internal_error(format!("archive write task failed: {err}")))??;
+
     let mut buffer = vec![0u8; CHUNK_PAYLOAD_LEN];
     let mut seq = 0u64;
     let mut total = 0u64;
     let mut hasher = Sha256::new();
     loop {
-        let filled = read_full(&mut file, &mut buffer).map_err(|err| {
-            EngineError::internal_error(format!("cannot read {}: {err}", path.display()))
-        })?;
-        if filled == 0 {
-            break;
-        }
-        hasher.update(&buffer[..filled]);
-        total += filled as u64;
-        let sealed =
-            alloy_sync::blob::seal(blob_key, &chunk_addr(&hmac_id, seq), &buffer[..filled])
+        let read_path = path_buf.clone();
+        let chunk_hmac = hmac_id.clone();
+        let (returned_file, returned_buf, returned_hasher, returned_ring, chunk, eof) =
+            tokio::task::spawn_blocking(move || {
+                let filled = read_full(&mut file, &mut buffer).map_err(|err| {
+                    EngineError::internal_error(format!(
+                        "cannot read {}: {err}",
+                        read_path.display()
+                    ))
+                })?;
+                if filled == 0 {
+                    return Ok((file, buffer, hasher, ring, None, true));
+                }
+                hasher.update(&buffer[..filled]);
+                let blob_key = ring
+                    .get(ARCHIVE_EPOCH)
+                    .ok_or_else(|| internal("key ring", "epoch 0 missing"))?;
+                let sealed = alloy_sync::blob::seal(
+                    blob_key,
+                    &chunk_addr(&chunk_hmac, seq),
+                    &buffer[..filled],
+                )
                 .map_err(|err| internal("cannot seal a chunk", err))?;
-        folder
-            .write(&format!("{shard}/{}", chunk_name(&hmac_id, seq)), &sealed)
+                let eof = filled < buffer.len();
+                Ok((
+                    file,
+                    buffer,
+                    hasher,
+                    ring,
+                    Some((filled as u64, sealed)),
+                    eof,
+                ))
+            })
             .await
-            .map_err(|err| EngineError::internal_error(err.to_string()))?;
-        seq += 1;
-        if filled < buffer.len() {
+            .map_err(|err| {
+                EngineError::internal_error(format!("archive write task failed: {err}"))
+            })??;
+
+        file = returned_file;
+        buffer = returned_buf;
+        hasher = returned_hasher;
+        ring = returned_ring;
+
+        if let Some((filled, sealed)) = chunk {
+            total += filled;
+            folder
+                .write(&format!("{shard}/{}", chunk_name(&hmac_id, seq)), &sealed)
+                .await
+                .map_err(|err| EngineError::internal_error(err.to_string()))?;
+            seq += 1;
+        }
+        if eof {
             break;
         }
     }
+    drop(file);
+    drop(buffer);
 
     // A file that changed size leaves chunks above the new count behind; the reader takes the
     // highest sequence it lists as the manifest, so a stale chunk would make the entry unreadable.
@@ -367,6 +435,9 @@ pub(crate) async fn write_file(
         total_plaintext_len: total,
         sha256: hasher.finalize().into(),
     };
+    let blob_key = ring
+        .get(ARCHIVE_EPOCH)
+        .ok_or_else(|| internal("key ring", "epoch 0 missing"))?;
     let sealed = alloy_sync::blob::seal(
         blob_key,
         &chunk_addr(&hmac_id, seq),
@@ -454,29 +525,33 @@ pub(crate) async fn read_entry(
 pub(crate) async fn entry_present(root: &Path, key: &MasterKey, media_id: &str) -> bool {
     let (shard, hmac_id) = hmac_name(&key.addr_key(ARCHIVE_EPOCH), media_id);
     let shard_dir = root.join(&shard);
-    let Ok(entries) = std::fs::read_dir(&shard_dir) else {
-        return false;
-    };
-    let mut seqs: Vec<u64> = entries
-        .flatten()
-        .filter_map(|entry| chunk_seq(&entry.file_name().to_string_lossy(), &hmac_id))
-        .collect();
-    if seqs.is_empty() {
-        return false;
-    }
-    seqs.sort_unstable();
-    let last = *seqs.last().expect("non-empty");
     let ring = archive_ring(key);
-    let Ok(sealed) = std::fs::read(shard_dir.join(chunk_name(&hmac_id, last))) else {
-        return false;
-    };
-    let Ok(plain) = alloy_sync::blob::open(&ring, &chunk_addr(&hmac_id, last), &sealed) else {
-        return false;
-    };
-    let Ok(manifest) = serde_json::from_slice::<ArchiveManifest>(&plain) else {
-        return false;
-    };
-    manifest.chunk_count == last && seqs.len() as u64 == last + 1
+    tokio::task::spawn_blocking(move || {
+        let Ok(entries) = std::fs::read_dir(&shard_dir) else {
+            return false;
+        };
+        let mut seqs: Vec<u64> = entries
+            .flatten()
+            .filter_map(|entry| chunk_seq(&entry.file_name().to_string_lossy(), &hmac_id))
+            .collect();
+        if seqs.is_empty() {
+            return false;
+        }
+        seqs.sort_unstable();
+        let last = *seqs.last().expect("non-empty");
+        let Ok(sealed) = std::fs::read(shard_dir.join(chunk_name(&hmac_id, last))) else {
+            return false;
+        };
+        let Ok(plain) = alloy_sync::blob::open(&ring, &chunk_addr(&hmac_id, last), &sealed) else {
+            return false;
+        };
+        let Ok(manifest) = serde_json::from_slice::<ArchiveManifest>(&plain) else {
+            return false;
+        };
+        manifest.chunk_count == last && seqs.len() as u64 == last + 1
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// Media ids that a chat, participant or account uses as an avatar. Avatars are small, fetched at
@@ -558,7 +633,11 @@ pub(crate) async fn archive_media(
         // Evicted between the queue push and this pass; the next download re-queues it.
         return Ok(());
     };
-    if !Path::new(&path).is_file() {
+    let path_check = PathBuf::from(&path);
+    let exists = tokio::task::spawn_blocking(move || path_check.is_file())
+        .await
+        .unwrap_or(false);
+    if !exists {
         return Ok(());
     }
     // The set is a cache, not the truth: a chat, participant or account can name this id as its
@@ -734,20 +813,30 @@ pub(crate) async fn restore_to_cache(
         }
     };
     let media_dir = ctx.media_dir();
-    if let Err(err) = std::fs::create_dir_all(&media_dir) {
-        tracing::warn!(message = %err, "cannot create the media cache");
-        return None;
-    }
     let destination = media_dir.join(format!("{media_id}.{}", extension(mime)));
     let partial = media_dir.join(format!("{media_id}.{}.part", uuid::Uuid::new_v4()));
-    if let Err(err) = std::fs::write(&partial, &bytes) {
-        tracing::warn!(message = %err, "cannot write an archived file into the cache");
-        let _ = std::fs::remove_file(&partial);
-        return None;
-    }
-    if let Err(err) = std::fs::rename(&partial, &destination) {
-        tracing::warn!(message = %err, "cannot store an archived file in the cache");
-        let _ = std::fs::remove_file(&partial);
+    let dest_write = destination.clone();
+    let written = tokio::task::spawn_blocking(move || {
+        if let Err(err) = std::fs::create_dir_all(&media_dir) {
+            tracing::warn!(message = %err, "cannot create the media cache");
+            return false;
+        }
+        if let Err(err) = std::fs::write(&partial, &bytes) {
+            tracing::warn!(message = %err, "cannot write an archived file into the cache");
+            let _ = std::fs::remove_file(&partial);
+            return false;
+        }
+        if let Err(err) = std::fs::rename(&partial, &dest_write) {
+            tracing::warn!(message = %err, "cannot store an archived file in the cache");
+            let _ = std::fs::remove_file(&partial);
+            return false;
+        }
+        crate::cache::touch(&dest_write);
+        true
+    })
+    .await
+    .unwrap_or(false);
+    if !written {
         return None;
     }
     let path = destination.to_string_lossy().into_owned();
@@ -763,7 +852,6 @@ pub(crate) async fn restore_to_cache(
     {
         tracing::warn!(message = %err, "cannot record an archived cache entry");
     }
-    crate::cache::touch(&destination);
     if let Err(err) = crate::cache::enforce_cap(ctx).await {
         tracing::warn!(message = %err.message, "cannot enforce the media cache cap");
     }
@@ -1773,5 +1861,64 @@ mod tests {
         assert!(ids.contains("chat-avatar"));
         assert!(ids.contains("user-avatar"));
         assert!(!ids.contains("message-attachment"));
+    }
+
+    #[test]
+    fn write_file_keeps_single_worker_runtime_responsive() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("single-worker runtime");
+
+        rt.block_on(async {
+            let dir = TempDir::new().expect("temp dir");
+            let folder = LocalFolder::at(dir.path());
+            let key = master(42);
+            // Multi-chunk file so read_full + SHA-256 + ChaCha20Poly1305 run across multiple chunks.
+            let payload = vec![0x5Au8; CHUNK_PAYLOAD_LEN * 2 + 17];
+            let source = dir.path().join("video.bin");
+            std::fs::write(&source, &payload).expect("write source");
+
+            let done = Arc::new(AtomicBool::new(false));
+            let ticks = Arc::new(AtomicUsize::new(0));
+            let done_probe = done.clone();
+            let ticks_probe = ticks.clone();
+            let probe = tokio::spawn(async move {
+                let mut max_delay = Duration::ZERO;
+                let interval = Duration::from_millis(2);
+                while !done_probe.load(Ordering::Relaxed) {
+                    let start = Instant::now();
+                    tokio::time::sleep(interval).await;
+                    let delay = start.elapsed().saturating_sub(interval);
+                    if delay > max_delay {
+                        max_delay = delay;
+                    }
+                    ticks_probe.fetch_add(1, Ordering::Relaxed);
+                }
+                max_delay
+            });
+
+            tokio::time::sleep(Duration::from_millis(6)).await;
+            let write_task = tokio::spawn(async move {
+                write_file(&folder, &key, "media-responsive", &source)
+                    .await
+                    .expect("write_file");
+                assert!(entry_present(folder.root(), &key, "media-responsive").await);
+            });
+            write_task.await.expect("write task");
+            done.store(true, Ordering::Relaxed);
+            let max_delay = probe.await.expect("probe task");
+            assert!(
+                ticks.load(Ordering::Relaxed) >= 2,
+                "concurrent timer must keep ticking during archive write_file"
+            );
+            assert!(
+                max_delay < Duration::from_millis(200),
+                "single-worker timer stalled for {max_delay:?} during archive write_file"
+            );
+        });
     }
 }

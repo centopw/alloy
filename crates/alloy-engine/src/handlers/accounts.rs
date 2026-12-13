@@ -522,15 +522,26 @@ async fn logout(
         .clear_media_local_paths(Some(account_id.0.as_str()))
         .await
         .map_err(map_store)?;
-    for path in cached {
-        remove_cached_file(&path);
+    if !cached.is_empty() {
+        tokio::task::spawn_blocking(move || {
+            for path in cached {
+                remove_cached_file(&path);
+            }
+        })
+        .await
+        .map_err(|err| EngineError::internal_error(format!("logout cleanup task failed: {err}")))?;
     }
 
     ctx.store
         .delete_account(&account_id.0)
         .await
         .map_err(map_store)?;
-    let _ = std::fs::remove_dir_all(ctx.accounts_dir().join(&account_id.0));
+    let account_dir = ctx.accounts_dir().join(&account_id.0);
+    tokio::task::spawn_blocking(move || {
+        let _ = std::fs::remove_dir_all(account_dir);
+    })
+    .await
+    .map_err(|err| EngineError::internal_error(format!("logout cleanup task failed: {err}")))?;
 
     ctx.bus.chats();
     let accounts = accounts_dto(ctx).await?;
