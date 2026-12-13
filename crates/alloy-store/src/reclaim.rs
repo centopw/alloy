@@ -101,7 +101,7 @@ impl Store {
 
     /// Free pages currently held by the database, in bytes. Zero means every page is live.
     pub async fn freelist_byte_count(&self) -> Result<u64, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let page_size = pragma_i64(conn, "page_size")?;
             let freelist = pragma_i64(conn, "freelist_count")?;
             Ok(freelist.saturating_mul(page_size))

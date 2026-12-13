@@ -46,7 +46,7 @@ impl Store {
 
     pub async fn get_account(&self, account_id: &str) -> Result<Option<AccountRecord>, StoreError> {
         let account_id = account_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             Ok(conn
                 .query_row(
                     "SELECT * FROM accounts WHERE account_id = ?1",
@@ -69,7 +69,7 @@ impl Store {
         remote_user_id: &str,
     ) -> Result<Option<AccountRecord>, StoreError> {
         let remote_user_id = remote_user_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             Ok(conn
                 .query_row(
                     "SELECT * FROM accounts WHERE network = ?1 AND remote_user_id = ?2",
@@ -82,7 +82,7 @@ impl Store {
     }
 
     pub async fn list_accounts(&self) -> Result<Vec<AccountRecord>, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let mut stmt =
                 conn.prepare("SELECT * FROM accounts ORDER BY created_at ASC, account_id ASC")?;
             let rows = stmt.query_map([], rows::account)?;
@@ -178,7 +178,7 @@ impl Store {
     pub async fn get_secret(&self, account_id: &str) -> Result<Option<Vec<u8>>, StoreError> {
         let key = self.secret_key;
         let account = account_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let stored = conn
                 .query_row(
                     "SELECT nonce, ciphertext FROM account_secrets WHERE account_id = ?1",
@@ -228,7 +228,7 @@ impl Store {
         account_id: &str,
     ) -> Result<HistoryCapabilities, StoreError> {
         let account = account_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let stored = conn
                 .query_row(
                     "SELECT pin_backup, enrolled FROM account_history WHERE account_id = ?1",
@@ -276,7 +276,7 @@ impl Store {
     ) -> Result<Option<String>, StoreError> {
         let account_id = account_id.to_owned();
         let scope = scope.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             Ok(conn
                 .query_row(
                     "SELECT cursor FROM sync_state WHERE account_id = ?1 AND scope = ?2",

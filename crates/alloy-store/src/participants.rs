@@ -57,7 +57,7 @@ impl Store {
         chat_id: &str,
     ) -> Result<Vec<ParticipantRecord>, StoreError> {
         let chat_id = chat_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT chat_id, remote_user_id, display_name, avatar_media_id, role
                  FROM participants
@@ -78,7 +78,7 @@ impl Store {
     ) -> Result<Option<ParticipantRecord>, StoreError> {
         let chat_id = chat_id.to_owned();
         let remote_user_id = remote_user_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             Ok(conn
                 .query_row(
                     "SELECT chat_id, remote_user_id, display_name, avatar_media_id, role
