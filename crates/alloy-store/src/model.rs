@@ -399,6 +399,108 @@ pub struct NewEvent {
     pub payload: serde_json::Value,
 }
 
+/// Sender profile attached to a message in [`BatchMessageItem`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchSender {
+    pub remote_user_id: String,
+    pub display_name: String,
+    pub avatar: Option<NewMedia>,
+}
+
+/// One message to ingest as part of a [`BatchMessageIngest`] transaction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchMessageItem {
+    pub remote_chat_id: String,
+    pub remote_msg_id: String,
+    pub txn_id: Option<String>,
+    pub sender_remote_id: String,
+    pub sender: Option<BatchSender>,
+    pub is_own: bool,
+    pub sent_at: i64,
+    pub edited_at: Option<i64>,
+    pub kind: MessageKind,
+    pub body: Option<String>,
+    pub formatted: Option<String>,
+    pub reply_to_remote_msg_id: Option<String>,
+    pub media: Option<NewMedia>,
+    pub pinned: bool,
+}
+
+/// Store-owned batch payload for bulk message ingestion (backfill, initial sync, archive repair).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchMessageIngest {
+    pub account_id: String,
+    /// When true, the network is authoritative for pin state in both directions; when false,
+    /// local pins are preserved and only `pinned == true` updates the row.
+    pub network_pins: bool,
+    /// When true, newly arrived messages from other senders increment the chat's unread counter.
+    pub count_unread: bool,
+    pub items: Vec<BatchMessageItem>,
+}
+
+/// Result of a committed [`Store::ingest_messages_batch`](crate::Store::ingest_messages_batch) call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BatchIngestOutcome {
+    /// Deduplicated local `chat_id`s touched by the batch, in first-seen order.
+    pub affected_chat_ids: Vec<String>,
+    /// Number of messages processed in the batch.
+    pub messages_processed: usize,
+}
+
+/// One read marker carried inside a [`MirrorChatImport`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirrorReadMarkerImport {
+    pub remote_user_id: String,
+    pub up_to_message_id: String,
+    pub read_at: i64,
+}
+
+/// One mirrored chat to import as part of [`MirrorImportBatch`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirrorChatImport {
+    pub account_id: String,
+    pub remote_chat_id: String,
+    pub kind: ChatKind,
+    pub title: Option<String>,
+    pub last_activity_at: Option<i64>,
+    pub unread_count: i64,
+    pub mention_count: i64,
+    pub read_markers: Vec<MirrorReadMarkerImport>,
+}
+
+/// One mirrored message to import as part of [`MirrorImportBatch`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MirrorMessageImport {
+    pub chat_remote_id: String,
+    pub message_id: String,
+    pub remote_msg_id: Option<String>,
+    pub sender_remote_id: String,
+    pub is_own: bool,
+    pub sent_at: i64,
+    pub edited_at: Option<i64>,
+    pub deleted_at: Option<i64>,
+    pub kind: MessageKind,
+    pub body: Option<String>,
+    pub formatted: Option<String>,
+    pub reply_to_message_id: Option<String>,
+}
+
+/// Store-owned payload for [`Store::import_mirror_batch`](crate::Store::import_mirror_batch).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MirrorImportBatch {
+    pub chats: Vec<MirrorChatImport>,
+    pub messages: Vec<MirrorMessageImport>,
+}
+
+/// Result of a committed [`Store::import_mirror_batch`](crate::Store::import_mirror_batch) call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MirrorImportOutcome {
+    /// Deduplicated local `chat_id`s touched by the import, in first-seen order.
+    pub affected_chat_ids: Vec<String>,
+    /// Number of SQLite transactions committed to apply the mirror.
+    pub transactions: usize,
+}
+
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

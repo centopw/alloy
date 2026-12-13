@@ -10,8 +10,8 @@ use alloy_connector::{
 };
 use alloy_protocol::{ConnectionStatus as ConnectionStatusDto, EngineEvent, RoomId, UserId};
 use alloy_store::{
-    ChatFlagsUpdate, ChatKind as StoreChatKind, ChatRecord, ChatUpsert, NewMedia, NewMessage,
-    SendState,
+    BatchMessageIngest, BatchMessageItem, BatchSender, ChatFlagsUpdate, ChatKind as StoreChatKind,
+    ChatRecord, ChatUpsert, NewMedia, NewMessage, SendState,
 };
 use tokio::sync::mpsc;
 
@@ -498,6 +498,77 @@ pub(crate) async fn apply_message(
     Ok(())
 }
 
+/// Stores a bulk batch of messages (backfill page, initial sync, archive repair) in a single
+/// SQLite transaction and emits `chats` and `timeline` bus notifications once per affected chat.
+///
+/// `count_unread` is true for live messages and false for history backfill, which must not make a
+/// chat look unread.
+pub(crate) async fn apply_messages_batch(
+    ctx: &EngineContext,
+    account_id: &str,
+    messages: Vec<RemoteMessage>,
+    count_unread: bool,
+) -> Result<(), EngineError> {
+    if messages.is_empty() {
+        return Ok(());
+    }
+
+    let network_pins = ctx
+        .accounts
+        .get(account_id)
+        .await
+        .is_some_and(|runtime| runtime.capabilities.pin_messages);
+
+    let items = messages
+        .into_iter()
+        .map(|message| BatchMessageItem {
+            remote_chat_id: message.remote_chat_id,
+            remote_msg_id: message.remote_msg_id,
+            txn_id: message.txn_id,
+            sender_remote_id: message.sender_remote_id,
+            sender: message.sender.map(|sender| BatchSender {
+                remote_user_id: sender.remote_user_id,
+                display_name: sender.display_name,
+                avatar: sender
+                    .avatar
+                    .as_ref()
+                    .map(|avatar| media_ref_to_new_media(account_id, avatar)),
+            }),
+            is_own: message.is_own,
+            sent_at: message.sent_at,
+            edited_at: message.edited_at,
+            kind: convert::message_kind_connector_to_store(message.kind),
+            body: message.body,
+            formatted: message.formatted,
+            reply_to_remote_msg_id: message.reply_to_remote_msg_id,
+            media: message
+                .media
+                .as_ref()
+                .map(|media| media_ref_to_new_media(account_id, media)),
+            pinned: message.pinned,
+        })
+        .collect();
+
+    let outcome = ctx
+        .store
+        .ingest_messages_batch(BatchMessageIngest {
+            account_id: account_id.to_owned(),
+            network_pins,
+            count_unread,
+            items,
+        })
+        .await
+        .map_err(map_store)?;
+
+    if !outcome.affected_chat_ids.is_empty() {
+        ctx.bus.chats();
+        for chat_id in &outcome.affected_chat_ids {
+            ctx.bus.timeline(chat_id);
+        }
+    }
+    Ok(())
+}
+
 /// Stores the name and picture a message carried for its sender, so the timeline can name
 /// someone the member list never reported (it is capped, and people leave). The role is left
 /// alone: only the member list knows it.
@@ -783,6 +854,34 @@ pub(crate) async fn ensure_chat(
         .ok_or_else(|| EngineError::internal_error("chat vanished after upsert"))
 }
 
+fn media_ref_to_new_media(account_id: &str, media: &MediaRef) -> NewMedia {
+    NewMedia {
+        account_id: account_id.to_string(),
+        remote_ref: media.remote_ref.clone(),
+        mime: Some(media.mime.clone()),
+        size_bytes: media
+            .size_bytes
+            .map(|value| value.min(i64::MAX as u64) as i64),
+        width: media.width.map(i64::from),
+        height: media.height.map(i64::from),
+        duration_ms: media
+            .duration_ms
+            .map(|value| value.min(i64::MAX as u64) as i64),
+        file_name: media.file_name.clone(),
+        // The network's own preview pointer and its type travel together; the preview can be
+        // a different format from the file (a jpeg preview on a mp4 video), so the mime comes
+        // from the thumbnail ref itself and never from the row's `mime`.
+        thumbnail_ref: media
+            .thumbnail
+            .as_ref()
+            .map(|thumbnail| thumbnail.remote_ref.clone()),
+        thumbnail_mime: media
+            .thumbnail
+            .as_ref()
+            .map(|thumbnail| thumbnail.mime.clone()),
+    }
+}
+
 /// Records a network media reference and returns its local row id.
 pub(crate) async fn store_media_ref(
     ctx: &EngineContext,
@@ -790,31 +889,194 @@ pub(crate) async fn store_media_ref(
     media: &MediaRef,
 ) -> Result<String, EngineError> {
     ctx.store
-        .insert_media(NewMedia {
-            account_id: account_id.to_string(),
-            remote_ref: media.remote_ref.clone(),
-            mime: Some(media.mime.clone()),
-            size_bytes: media
-                .size_bytes
-                .map(|value| value.min(i64::MAX as u64) as i64),
-            width: media.width.map(i64::from),
-            height: media.height.map(i64::from),
-            duration_ms: media
-                .duration_ms
-                .map(|value| value.min(i64::MAX as u64) as i64),
-            file_name: media.file_name.clone(),
-            // The network's own preview pointer and its type travel together; the preview can be
-            // a different format from the file (a jpeg preview on a mp4 video), so the mime comes
-            // from the thumbnail ref itself and never from the row's `mime`.
-            thumbnail_ref: media
-                .thumbnail
-                .as_ref()
-                .map(|thumbnail| thumbnail.remote_ref.clone()),
-            thumbnail_mime: media
-                .thumbnail
-                .as_ref()
-                .map(|thumbnail| thumbnail.mime.clone()),
-        })
+        .insert_media(media_ref_to_new_media(account_id, media))
         .await
         .map_err(map_store)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use alloy_connector::{MessageKind as ConnectorMessageKind, RemoteMessage, RemoteUser};
+    use alloy_storage::InMemorySecretStore;
+    use alloy_store::{AccountState, Network, NewAccount, Store};
+
+    use super::*;
+    use crate::factory::DefaultConnectorFactory;
+    use crate::projection::Change;
+
+    const TEST_KEY: [u8; 32] = [9; 32];
+
+    async fn test_context() -> (EngineContext, String) {
+        let store = Store::open_in_memory(TEST_KEY).expect("open in-memory store");
+        let account_id = "acct-test".to_owned();
+        store
+            .insert_account(NewAccount {
+                account_id: Some(account_id.clone()),
+                network: Network::Telegram,
+                remote_user_id: Some("self-1".to_owned()),
+                display_name: Some("Self".to_owned()),
+                state: AccountState::Active,
+            })
+            .await
+            .expect("insert account");
+        let secrets: Arc<dyn alloy_storage::SecretStore> = Arc::new(InMemorySecretStore::new());
+        let data_dir = PathBuf::from("/tmp");
+        let factory = Arc::new(DefaultConnectorFactory {
+            secrets: Arc::clone(&secrets),
+            messenger_sidecar: None,
+            data_dir: data_dir.clone(),
+            app_version: None,
+        });
+        let ctx = EngineContext::with_store(store, data_dir, secrets, factory);
+        (ctx, account_id)
+    }
+
+    fn make_remote_message(chat: &str, idx: usize) -> RemoteMessage {
+        RemoteMessage {
+            remote_chat_id: chat.to_owned(),
+            remote_msg_id: format!("rm-{chat}-{idx}"),
+            txn_id: None,
+            sender_remote_id: format!("u-{}", idx % 3),
+            sender: Some(RemoteUser {
+                remote_user_id: format!("u-{}", idx % 3),
+                display_name: format!("User {}", idx % 3),
+                avatar: None,
+            }),
+            is_own: idx.is_multiple_of(4),
+            sent_at: 10_000 + (idx as i64) * 100,
+            edited_at: None,
+            kind: ConnectorMessageKind::Text,
+            body: Some(format!("message {idx}")),
+            formatted: None,
+            reply_to_remote_msg_id: if idx > 0 && idx.is_multiple_of(5) {
+                Some(format!("rm-{chat}-{}", idx - 1))
+            } else {
+                None
+            },
+            media: None,
+            pinned: idx == 29,
+        }
+    }
+
+    #[tokio::test]
+    async fn apply_messages_batch_emits_one_timeline_and_one_chats_event_for_30_message_page() {
+        let (ctx, account_id) = test_context().await;
+        let mut rx = ctx.bus.subscribe();
+
+        let page: Vec<RemoteMessage> = (0..30)
+            .map(|idx| make_remote_message("chat-1", idx))
+            .collect();
+        apply_messages_batch(&ctx, &account_id, page, false)
+            .await
+            .expect("apply batch");
+
+        let mut chats_events = 0usize;
+        let mut timeline_events = Vec::new();
+        while let Ok(change) = rx.try_recv() {
+            match change {
+                Change::Chats => chats_events += 1,
+                Change::Timeline(chat_id) => timeline_events.push(chat_id),
+            }
+        }
+
+        let chat = ctx
+            .store
+            .find_chat(&account_id, "chat-1")
+            .await
+            .expect("find chat")
+            .expect("chat created");
+        assert_eq!(
+            chats_events, 1,
+            "expected 1 Change::Chats event for 30-message page"
+        );
+        assert_eq!(
+            timeline_events,
+            vec![chat.chat_id.clone()],
+            "expected 1 Change::Timeline event for 30-message page, not 30"
+        );
+
+        let stored = ctx
+            .store
+            .page_messages(&chat.chat_id, None, 50)
+            .await
+            .expect("page messages");
+        assert_eq!(stored.len(), 30);
+    }
+
+    #[tokio::test]
+    async fn apply_messages_batch_matches_sequential_apply_message() {
+        let (seq_ctx, account_id) = test_context().await;
+        let (batch_ctx, _) = test_context().await;
+
+        let messages: Vec<RemoteMessage> = (0..12)
+            .map(|idx| make_remote_message(if idx < 6 { "chat-a" } else { "chat-b" }, idx))
+            .collect();
+
+        for message in messages.clone() {
+            apply_message(&seq_ctx, &account_id, message, false)
+                .await
+                .expect("sequential apply_message");
+        }
+        apply_messages_batch(&batch_ctx, &account_id, messages, false)
+            .await
+            .expect("apply_messages_batch");
+
+        for remote_chat_id in ["chat-a", "chat-b"] {
+            let seq_chat = seq_ctx
+                .store
+                .find_chat(&account_id, remote_chat_id)
+                .await
+                .expect("seq find_chat")
+                .expect("seq chat");
+            let batch_chat = batch_ctx
+                .store
+                .find_chat(&account_id, remote_chat_id)
+                .await
+                .expect("batch find_chat")
+                .expect("batch chat");
+
+            assert_eq!(batch_chat.last_activity_at, seq_chat.last_activity_at);
+            assert_eq!(batch_chat.unread_count, seq_chat.unread_count);
+
+            let seq_msgs = seq_ctx
+                .store
+                .page_messages(&seq_chat.chat_id, None, 20)
+                .await
+                .expect("seq msgs");
+            let batch_msgs = batch_ctx
+                .store
+                .page_messages(&batch_chat.chat_id, None, 20)
+                .await
+                .expect("batch msgs");
+            assert_eq!(batch_msgs.len(), seq_msgs.len());
+            for (b, s) in batch_msgs.iter().zip(seq_msgs.iter()) {
+                assert_eq!(b.remote_msg_id, s.remote_msg_id);
+                assert_eq!(b.body, s.body);
+                assert_eq!(b.sent_at, s.sent_at);
+                assert_eq!(b.is_pinned, s.is_pinned);
+                assert_eq!(
+                    b.reply_to_message_id.is_some(),
+                    s.reply_to_message_id.is_some()
+                );
+            }
+
+            let seq_parts = seq_ctx
+                .store
+                .list_participants(&seq_chat.chat_id)
+                .await
+                .expect("seq participants");
+            let batch_parts = batch_ctx
+                .store
+                .list_participants(&batch_chat.chat_id)
+                .await
+                .expect("batch participants");
+            assert_eq!(batch_parts.len(), seq_parts.len());
+            for (b, s) in batch_parts.iter().zip(seq_parts.iter()) {
+                assert_eq!(b.remote_user_id, s.remote_user_id);
+                assert_eq!(b.display_name, s.display_name);
+            }
+        }
+    }
 }

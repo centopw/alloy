@@ -12,6 +12,7 @@
 //! independent, and the engine maps between them.
 
 mod accounts;
+mod batch;
 mod chats;
 mod crypto;
 mod error;
@@ -31,11 +32,14 @@ use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
 
+pub use batch::DEFAULT_MIRROR_IMPORT_CHUNK_SIZE;
 pub use error::StoreError;
 pub use migrate::{CURRENT_SCHEMA_VERSION, migrate};
 pub use model::{
-    AccountRecord, AccountState, ArchiveMediaRepairChat, ChatFlagsUpdate, ChatKind, ChatRecord,
-    ChatUpsert, EventRecord, HistoryCapabilities, MediaRecord, MessageKind, MessageRecord, Network,
+    AccountRecord, AccountState, ArchiveMediaRepairChat, BatchIngestOutcome, BatchMessageIngest,
+    BatchMessageItem, BatchSender, ChatFlagsUpdate, ChatKind, ChatRecord, ChatUpsert, EventRecord,
+    HistoryCapabilities, MediaRecord, MessageKind, MessageRecord, MirrorChatImport,
+    MirrorImportBatch, MirrorImportOutcome, MirrorMessageImport, MirrorReadMarkerImport, Network,
     NewAccount, NewEvent, NewMedia, NewMessage, NewOutboxItem, OutboxItem, OutboxOp, OutboxState,
     ParticipantRecord, ReactionRecord, ReadMarkerRecord, RoomMediaQuery, SendState,
 };
