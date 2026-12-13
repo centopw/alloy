@@ -4,25 +4,19 @@
   import ChatHeader from './ChatHeader.svelte';
   import TopicsRail from './TopicsRail.svelte';
   import MobileTabBar from './MobileTabBar.svelte';
-  import RoomInfoPanel from './RoomInfoPanel.svelte';
-  import CommandPalette from './CommandPalette.svelte';
   import Timeline from '../timeline/Timeline.svelte';
   import Composer from '../composer/Composer.svelte';
   import UploadStrip from '../composer/UploadStrip.svelte';
   import SelectionBar from '../timeline/SelectionBar.svelte';
-  import ForwardDialog from '../timeline/ForwardDialog.svelte';
-  import DeleteConfirm from '../timeline/DeleteConfirm.svelte';
   import { timelineStore } from '$lib/stores/timeline.svelte';
+  import { forwardStore } from '$lib/stores/forward.svelte';
   import { startMuteTimer } from '$lib/stores/muteTimer.svelte';
   import ResizeHandle from '../common/ResizeHandle.svelte';
   import Modal from '../common/Modal.svelte';
-  import ChatBackground, {
+  import {
     chatBackgroundPickerRoom,
     closeChatBackgroundPicker,
-  } from '../settings/controls/ChatBackground.svelte';
-  import SettingsDialog from '../settings/SettingsDialog.svelte';
-  import Onboarding from '$lib/components/onboarding/Onboarding.svelte';
-  import Hud from '../dev/Hud.svelte';
+  } from '$lib/stores/chatBackground.svelte';
   import ConnectionBanner from './ConnectionBanner.svelte';
   import { connectivity } from '$lib/stores/connectivity.svelte';
   import { session } from '$lib/stores/session.svelte';
@@ -40,7 +34,7 @@
   import { updatesStore } from '$lib/stores/updates.svelte';
   import { focusComposer, shouldFocusComposer } from '$lib/platform/typeToFocus';
   import { refreshStore } from '$lib/stores/refresh.svelte';
-  import ChangelogDialog from '$lib/components/updates/ChangelogDialog.svelte';
+  import { cachedImport } from '$lib/platform/lazyComponent';
   import { listen } from '@tauri-apps/api/event';
   import { isTauriShell } from '$lib/platform/notify';
   import PermissionsGate from './PermissionsGate.svelte';
@@ -50,6 +44,21 @@
   import { topicsOf } from './forumTopics';
 
   import { t } from '$lib/i18n';
+
+  const loadRoomInfoPanel = cachedImport(() => import('./RoomInfoPanel.svelte'));
+  const loadCommandPalette = cachedImport(() => import('./CommandPalette.svelte'));
+  const loadForwardDialog = cachedImport(() => import('../timeline/ForwardDialog.svelte'));
+  const loadDeleteConfirm = cachedImport(() => import('../timeline/DeleteConfirm.svelte'));
+  const loadChatBackground = cachedImport(
+    () => import('../settings/controls/ChatBackground.svelte'),
+  );
+  const loadSettingsDialog = cachedImport(() => import('../settings/SettingsDialog.svelte'));
+  const loadOnboarding = cachedImport(() => import('$lib/components/onboarding/Onboarding.svelte'));
+  const loadChangelogDialog = cachedImport(
+    () => import('$lib/components/updates/ChangelogDialog.svelte'),
+  );
+  const loadHud = cachedImport(() => import('../dev/Hud.svelte'));
+
   let paletteOpen = $state(false);
   let settingsOpen = $state(false);
   let settingsSection = $state<SettingsSectionId | undefined>();
@@ -292,6 +301,11 @@
   }
 
   function onKeydown(e: KeyboardEvent) {
+    if (import.meta.env.DEV && (e.key === 'F2' || (e.ctrlKey && e.key === 'h'))) {
+      e.preventDefault();
+      hudVisible = !hudVisible;
+      return;
+    }
     // Typing anywhere in a conversation starts a message; the keystroke follows focus into the field.
     // A forum itself has no composer and no messages to search, so it keeps the keyboard; a topic
     // inside one is a conversation and accepts both.
@@ -343,9 +357,21 @@
   </nav>
 {/if}
 <ConnectionBanner />
-<ChangelogDialog />
-<ForwardDialog />
-<DeleteConfirm />
+{#if updatesStore.changelogOpen}
+  {#await loadChangelogDialog() then ChangelogDialog}
+    <ChangelogDialog />
+  {/await}
+{/if}
+{#if forwardStore.open}
+  {#await loadForwardDialog() then ForwardDialog}
+    <ForwardDialog />
+  {/await}
+{/if}
+{#if (timelineStore.pendingDelete?.length ?? 0) > 0}
+  {#await loadDeleteConfirm() then DeleteConfirm}
+    <DeleteConfirm />
+  {/await}
+{/if}
 <Modal
   open={backgroundPickerId !== null}
   title={backgroundPickerTitle}
@@ -354,7 +380,9 @@
   {#if backgroundPickerId !== null}
     <!-- Stays open after a choice so the preview, the "use for new chats" row and any inline
          failure stay on screen; the picker is closed from its header, Escape or Back. -->
-    <ChatBackground roomId={backgroundPickerId} />
+    {#await loadChatBackground() then ChatBackground}
+      <ChatBackground roomId={backgroundPickerId} />
+    {/await}
   {/if}
 </Modal>
 <div
@@ -464,24 +492,40 @@
 
   {#if infoMode !== 'none' && active && activeId}
     <div class="side">
-      <RoomInfoPanel
-        roomId={activeId}
-        initialTab={infoPanel === 'room-search' ? 'search' : ui.roomInfoTab}
-        ontabchange={(tab) => ui.openRoomInfo(tab)}
-        onclose={() => ui.closeRoomInfo()}
-      />
+      {#await loadRoomInfoPanel() then RoomInfoPanel}
+        <RoomInfoPanel
+          roomId={activeId}
+          initialTab={infoPanel === 'room-search' ? 'search' : ui.roomInfoTab}
+          ontabchange={(tab) => ui.openRoomInfo(tab)}
+          onclose={() => ui.closeRoomInfo()}
+        />
+      {/await}
     </div>
   {/if}
 </div>
 </div>
 
-<CommandPalette open={paletteOpen} onclose={() => (paletteOpen = false)} onpick={pick} />
-<SettingsDialog open={settingsOpen} initialSection={settingsSection} onclose={() => (settingsOpen = false)} />
+{#if paletteOpen}
+  {#await loadCommandPalette() then CommandPalette}
+    <CommandPalette open={paletteOpen} onclose={() => (paletteOpen = false)} onpick={pick} />
+  {/await}
+{/if}
+{#if settingsOpen}
+  {#await loadSettingsDialog() then SettingsDialog}
+    <SettingsDialog open={settingsOpen} initialSection={settingsSection} onclose={() => (settingsOpen = false)} />
+  {/await}
+{/if}
 {#if session.addingAccount}
-  <Onboarding />
+  {#await loadOnboarding() then Onboarding}
+    <Onboarding />
+  {/await}
 {/if}
 <PermissionsGate onopensettings={() => openSettings('permissions')} />
-{#if import.meta.env.DEV}<Hud bind:visible={hudVisible} />{/if}
+{#if import.meta.env.DEV && hudVisible}
+  {#await loadHud() then Hud}
+    <Hud bind:visible={hudVisible} />
+  {/await}
+{/if}
 
 <style>
   /* The canvas is the material source: floating glass panes refract this wash (ADR 0014). */

@@ -4,7 +4,9 @@
  */
 export {
   currentLocale,
+  ensureLocaleLoaded,
   formatFor,
+  isLocaleLoaded,
   localeDirection,
   setLocale,
   t,
@@ -14,10 +16,13 @@ export {
   LOCALE_STORAGE_KEY,
   RTL_PSEUDO_LOCALE,
   SHIPPED_LOCALES,
+  createLazyCatalog,
   direction,
   isLocale,
   resolveLocale,
+  type LazyCatalog,
   type Locale,
+  type LocaleLoader,
   type MessageArgs,
   type ShippedLocale,
 } from './core.js';

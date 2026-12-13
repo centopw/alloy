@@ -80,6 +80,63 @@ export function parseBundle(locale: Locale, source: string): FluentBundle {
   return bundle;
 }
 
+export type LocaleLoader = () => Promise<string>;
+
+export interface LazyCatalog {
+  /** Returns the loaded bundles for `locale`, or English fallback bundles if not loaded yet. */
+  get(locale: Locale): Bundles;
+  /** True when `locale`'s own bundle is already parsed and cached. */
+  has(locale: Locale): boolean;
+  /** Loads and caches `locale` on demand, deduplicating concurrent requests. */
+  load(locale: Locale): Promise<Bundles>;
+}
+
+/**
+ * Builds a catalog that keeps English parsed synchronously and loads non-default locales on demand.
+ * Any lookup before a locale finishes loading (or after a load failure) falls back to English so
+ * the UI never renders raw message ids.
+ */
+export function createLazyCatalog(
+  enSource: string,
+  loaders: Readonly<Record<Exclude<ShippedLocale, 'en'>, LocaleLoader>>
+): LazyCatalog {
+  const english = parseBundle('en', enSource);
+  const englishBundles: Bundles = { bundle: english, fallback: english };
+  const cache = new Map<Locale, Bundles>([
+    ['en', englishBundles],
+    [RTL_PSEUDO_LOCALE, englishBundles],
+  ]);
+  const inflight = new Map<Locale, Promise<Bundles>>();
+
+  return {
+    get(locale: Locale): Bundles {
+      return cache.get(locale) ?? englishBundles;
+    },
+    has(locale: Locale): boolean {
+      return cache.has(locale);
+    },
+    load(locale: Locale): Promise<Bundles> {
+      const cached = cache.get(locale);
+      if (cached) return Promise.resolve(cached);
+      const pending = inflight.get(locale);
+      if (pending) return pending;
+      const loader = loaders[locale as Exclude<ShippedLocale, 'en'>];
+      const promise = loader()
+        .then((source) => {
+          const bundle = parseBundle(locale, source);
+          const bundles: Bundles = { bundle, fallback: english };
+          cache.set(locale, bundles);
+          return bundles;
+        })
+        .finally(() => {
+          inflight.delete(locale);
+        });
+      inflight.set(locale, promise);
+      return promise;
+    },
+  };
+}
+
 /**
  * Builds the formatter for one locale. The fallback bundle is English so a missing translation
  * degrades to real copy instead of a raw id.
@@ -115,14 +172,16 @@ export function formatMessage(
   id: string,
   args?: MessageArgs
 ): string {
-  const message = bundles.bundle.getMessage(id) ?? bundles.fallback.getMessage(id);
+  const primary = bundles.bundle.getMessage(id);
+  const sourceBundle = primary?.value ? bundles.bundle : bundles.fallback;
+  const message = primary?.value ? primary : bundles.fallback.getMessage(id);
   if (!message?.value) return id;
   const values: Record<string, string | number> = {};
   for (const [key, value] of Object.entries(args ?? {})) {
     if (value !== null && value !== undefined) values[key] = value;
   }
   const errors: Error[] = [];
-  const text = bundles.bundle.formatPattern(message.value, values, errors);
+  const text = sourceBundle.formatPattern(message.value, values, errors);
   if (text === '') return id;
   return locale === RTL_PSEUDO_LOCALE ? `${PSEUDO_OPEN}${text}${PSEUDO_CLOSE}` : text;
 }

@@ -1,52 +1,11 @@
-<script module lang="ts">
-  import { invoke } from '@tauri-apps/api/core';
-  import { isTauriRuntime } from '$lib/platform/files';
-  import { prefs } from '$lib/stores/prefs.svelte';
-
-  /**
-   * The chat whose background picker is open, or `null`. It lives in the component's module scope so
-   * the room menu (`shell/roomMenus.ts`) and the shell that renders the dialog share one source
-   * without a second store.
-   */
-  let pickerRoomId = $state<string | null>(null);
-
-  /** Opens the per-chat picker for `roomId`; the shell renders it. */
-  export function openChatBackgroundPicker(roomId: string): void {
-    pickerRoomId = roomId;
-  }
-
-  /** The chat whose picker is open, or `null` when it is closed. */
-  export function chatBackgroundPickerRoom(): string | null {
-    return pickerRoomId;
-  }
-
-  export function closeChatBackgroundPicker(): void {
-    pickerRoomId = null;
-  }
-
-  /**
-   * Drops the chat's own picture so it falls back to the default one, and deletes the file when
-   * nothing else points at it. The room menu offers this without opening the picker.
-   */
-  export function removeChatBackground(roomId: string): void {
-    const previous = prefs.chatBackgrounds[roomId];
-    if (!previous) return;
-    prefs.setBackground(roomId, null);
-    if (!isTauriRuntime() || prefs.backgroundInUse(previous)) return;
-    void invoke('delete_background', { fileName: previous }).catch((err) => {
-      console.warn('[backgrounds] could not delete the removed picture', err);
-    });
-  }
-</script>
-
 <script lang="ts">
-  // `invoke`, `isTauriRuntime` and `prefs` come from the module script above: one module scope, one
-  // import each.
+  import { invoke } from '@tauri-apps/api/core';
   import Button from '$lib/components/common/Button.svelte';
   import { t } from '$lib/i18n';
-  import { blobToBase64 } from '$lib/platform/files';
+  import { blobToBase64, isTauriRuntime } from '$lib/platform/files';
+  import { removeChatBackground } from '$lib/stores/chatBackground.svelte';
   import { errorMessage } from '$lib/stores/errors';
-  import { BACKGROUND_DEFAULT_KEY, backgroundUrl } from '$lib/stores/prefs.svelte';
+  import { BACKGROUND_DEFAULT_KEY, backgroundUrl, prefs } from '$lib/stores/prefs.svelte';
 
   interface Props {
     /** The chat whose picture is edited, or `null` for the default every other chat inherits. */

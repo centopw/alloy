@@ -9,7 +9,7 @@ import { prefs } from '$lib/stores/prefs.svelte';
 import {
   openChatBackgroundPicker,
   removeChatBackground,
-} from '../settings/controls/ChatBackground.svelte';
+} from '$lib/stores/chatBackground.svelte';
 
 import { t } from '$lib/i18n';
 

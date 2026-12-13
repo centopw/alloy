@@ -143,9 +143,9 @@ describe('sidebar top rows', () => {
     dispose(component, target);
   });
 
-  it('relabels the switcher and the sort menu on a live locale switch', () => {
+  it('relabels the switcher and the sort menu on a live locale switch', async () => {
     const { target, component } = render();
-    setLocale('vi');
+    await setLocale('vi');
     flushSync();
     expect(target.querySelector('.search input')?.getAttribute('placeholder')).toBe('Tìm kiếm');
     expect([...target.querySelectorAll('.head .network')].map((b) => b.getAttribute('aria-label'))).toEqual([
@@ -157,7 +157,7 @@ describe('sidebar top rows', () => {
     const submenu = menuRows(contextMenu.items).find((item) => item.id === 'sort')?.submenu;
     const sortItems = (typeof submenu?.items === 'function' ? submenu.items() : submenu?.items) ?? [];
     expect(menuRows(sortItems).map((item) => item.label)).toContain('Theo nhãn');
-    setLocale('en');
+    await setLocale('en');
     flushSync();
     dispose(component, target);
   });

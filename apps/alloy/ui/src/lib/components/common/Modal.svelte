@@ -33,7 +33,6 @@
   }: Props = $props();
 
   let dialog: HTMLDivElement | undefined = $state();
-  let opener: HTMLElement | null = null;
 
   // Android Back closes the dialog.
   $effect(() => {
@@ -42,17 +41,16 @@
   });
 
   $effect(() => {
-    if (open) {
-      opener = document.activeElement as HTMLElement | null;
-      // A dialog that already put the keyboard somewhere inside itself keeps that focus; the generic
-      // landing spot is only for dialogs that do not choose one.
-      void tick().then(() => {
-        if (dialog && !dialog.contains(document.activeElement)) dialog.focus();
-      });
-    } else {
+    if (!open) return;
+    const opener = document.activeElement as HTMLElement | null;
+    // A dialog that already put the keyboard somewhere inside itself keeps that focus; the generic
+    // landing spot is only for dialogs that do not choose one.
+    void tick().then(() => {
+      if (dialog && !dialog.contains(document.activeElement)) dialog.focus();
+    });
+    return () => {
       opener?.focus?.();
-      opener = null;
-    }
+    };
   });
 
   // Phone bottom sheet: dragging the grab bar down past DISMISS_PX closes the sheet.
