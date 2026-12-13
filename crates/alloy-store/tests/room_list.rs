@@ -3,7 +3,7 @@
 
 use alloy_store::{
     AccountState, ChatFlagsUpdate, ChatKind, ChatUpsert, MessageKind, Network, NewAccount,
-    NewMessage, Store,
+    NewMedia, NewMessage, Store,
 };
 
 const KEY: [u8; 32] = [11; 32];
@@ -213,4 +213,99 @@ async fn messages_by_ids_ignores_unknown_ids_and_an_empty_request() {
 
     let empty = store.messages_by_ids(&[]).await.expect("empty read");
     assert!(empty.is_empty());
+}
+
+#[tokio::test]
+async fn messages_by_ids_skips_connection_on_empty_and_handles_duplicates_and_chunks_over_500() {
+    let store = store().await;
+    let account_id = account(&store).await;
+    let chat_id = chat(&store, &account_id, "bulk", Some(1_000), false).await;
+
+    let before = store.query_count();
+    let empty = store.messages_by_ids(&[]).await.expect("empty read");
+    assert!(empty.is_empty());
+    assert_eq!(
+        store.query_count(),
+        before,
+        "empty slice must not acquire the store connection"
+    );
+
+    // Insert 1,050 messages (> 2 chunks of 500) to exercise multi-chunk IN (...) queries.
+    let mut ids = Vec::with_capacity(1_050);
+    for i in 0..1_050_i64 {
+        let msg = message(&store, &chat_id, &format!("msg-{i}"), 1_000 + i).await;
+        ids.push(msg.message_id);
+    }
+
+    // Include duplicate IDs and a missing ID alongside all 1,050 real IDs.
+    let mut requested = ids.clone();
+    requested.push(ids[0].clone());
+    requested.push(ids[500].clone());
+    requested.push("missing-message-id".to_owned());
+
+    let read = store
+        .messages_by_ids(&requested)
+        .await
+        .expect("chunked messages_by_ids");
+    assert_eq!(read.len(), 1_050);
+    for (i, id) in ids.iter().enumerate() {
+        assert_eq!(
+            read.get(id).and_then(|row| row.body.as_deref()),
+            Some(format!("msg-{i}").as_str())
+        );
+    }
+}
+
+#[tokio::test]
+async fn media_by_ids_skips_connection_on_empty_and_handles_missing_duplicates_and_chunks_over_500()
+{
+    let store = store().await;
+    let account_id = account(&store).await;
+
+    let before = store.query_count();
+    let empty = store.media_by_ids(&[]).await.expect("empty read");
+    assert!(empty.is_empty());
+    assert_eq!(
+        store.query_count(),
+        before,
+        "empty slice must not acquire the store connection"
+    );
+
+    // Insert 1,050 media rows (> 2 chunks of 500).
+    let mut ids = Vec::with_capacity(1_050);
+    for i in 0..1_050_i64 {
+        let id = store
+            .insert_media(NewMedia {
+                account_id: account_id.clone(),
+                remote_ref: format!("ref-{i}"),
+                mime: Some("image/png".to_owned()),
+                size_bytes: Some(100 + i),
+                width: Some(640),
+                height: Some(480),
+                duration_ms: None,
+                file_name: Some(format!("file-{i}.png")),
+                thumbnail_ref: None,
+                thumbnail_mime: None,
+            })
+            .await
+            .expect("insert media");
+        ids.push(id);
+    }
+
+    // Include duplicate IDs and a missing ID alongside all 1,050 real IDs.
+    let mut requested = ids.clone();
+    requested.push(ids[0].clone());
+    requested.push(ids[500].clone());
+    requested.push("missing-media-id".to_owned());
+
+    let read = store
+        .media_by_ids(&requested)
+        .await
+        .expect("chunked media_by_ids");
+    assert_eq!(read.len(), 1_050);
+    for (i, id) in ids.iter().enumerate() {
+        let row = read.get(id).expect("media row present");
+        assert_eq!(row.remote_ref, format!("ref-{i}"));
+        assert_eq!(row.size_bytes, Some(100 + i as i64));
+    }
 }
