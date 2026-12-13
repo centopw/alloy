@@ -56,7 +56,7 @@ const STATE_TEXT: Record<PairingState, string> = {
 const STATES = Object.keys(STATE_TEXT) as PairingState[];
 
 describe('settings navigation', () => {
-  it('reaches Devices & Sync from the settings dialog', () => {
+  it('reaches Devices & Sync from the settings dialog', async () => {
     const target = render(SettingsDialog, { open: true, onclose: () => {} });
 
     const entry = [...target.querySelectorAll('button')].find(
@@ -67,7 +67,9 @@ describe('settings navigation', () => {
     entry!.click();
     flushSync();
 
-    expect(target.textContent).toContain(t('sync-this-device'));
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain(t('sync-this-device'));
+    });
     expect(target.textContent).toContain(t('sync-pair-a-device'));
     expect(target.textContent).toContain(t('sync-server'));
     expect(target.textContent).toContain(t('sync-devices'));

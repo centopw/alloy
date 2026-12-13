@@ -45,18 +45,9 @@
     animId = requestAnimationFrame(loop);
   }
 
-  function handleKeydown(e: KeyboardEvent) {
-    if (e.key === "F2" || (e.ctrlKey && e.key === "h")) {
-      e.preventDefault();
-      visible = !visible;
-    }
-  }
-
   onMount(() => {
-    window.addEventListener("keydown", handleKeydown);
     animId = requestAnimationFrame(loop);
     return () => {
-      window.removeEventListener("keydown", handleKeydown);
       cancelAnimationFrame(animId);
     };
   });

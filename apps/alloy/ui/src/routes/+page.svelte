@@ -1,16 +1,25 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import AdaptiveShell from '$lib/components/shell/AdaptiveShell.svelte';
-  import Onboarding from '$lib/components/onboarding/Onboarding.svelte';
+  import { cachedImport } from '$lib/platform/lazyComponent';
   import { session } from '$lib/stores/session.svelte';
 
-  import { t } from '$lib/i18n';
+  import { ensureLocaleLoaded, isLocaleLoaded, t } from '$lib/i18n';
+
+  const loadOnboarding = cachedImport(() => import('$lib/components/onboarding/Onboarding.svelte'));
+  let localeReady = $state(isLocaleLoaded());
+
   onMount(() => {
+    if (!localeReady) {
+      void ensureLocaleLoaded().finally(() => {
+        localeReady = true;
+      });
+    }
     void session.boot();
   });
 </script>
 
-{#if session.phase === 'booting'}
+{#if session.phase === 'booting' || !localeReady}
   <main class="splash" aria-busy="true"><span>{t('brand-name')}</span></main>
 {:else if session.phase === 'no-engine'}
   <main class="splash no-engine">
@@ -23,7 +32,9 @@
     </section>
   </main>
 {:else if session.phase === 'onboarding'}
-  <Onboarding />
+  {#await loadOnboarding() then Onboarding}
+    <Onboarding />
+  {/await}
 {:else}
   <AdaptiveShell />
 {/if}

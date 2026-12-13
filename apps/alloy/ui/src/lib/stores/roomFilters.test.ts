@@ -15,10 +15,10 @@ describe('ROOM_FILTERS', () => {
     expect(ROOM_FILTERS.map((f) => f.label)).toEqual(['All', 'Direct', 'Channels', 'Unread', 'Archive']);
   });
 
-  it('relabels every chip on a live locale switch', () => {
+  it('relabels every chip on a live locale switch', async () => {
     const original = currentLocale();
     try {
-      setLocale('vi');
+      await setLocale('vi');
       expect(ROOM_FILTERS.map((f) => f.label)).toEqual([
         'Tất cả',
         'Trực tiếp',
@@ -26,10 +26,10 @@ describe('ROOM_FILTERS', () => {
         'Chưa đọc',
         'Lưu trữ',
       ]);
-      setLocale('en');
+      await setLocale('en');
       expect(ROOM_FILTERS.map((f) => f.label)).toEqual(['All', 'Direct', 'Channels', 'Unread', 'Archive']);
     } finally {
-      setLocale(original);
+      await setLocale(original);
     }
   });
 });

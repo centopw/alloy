@@ -24,21 +24,23 @@
     type RawSettingsGroup,
     type SettingsSectionId,
   } from '$lib/platform/capabilities';
-  import { SettingGroup } from './controls';
-import Account from './sections/Account.svelte';
-import Networks from './sections/Networks.svelte';
-import Appearance from './sections/Appearance.svelte';
-import Notifications from './sections/Notifications.svelte';
-import Preferences from './sections/Preferences.svelte';
-import Keyboard from './sections/Keyboard.svelte';
-import SidebarPrefs from './sections/SidebarPrefs.svelte';
-import SecurityPrivacy from './sections/SecurityPrivacy.svelte';
-import StorageArchive from './sections/StorageArchive.svelte';
-import HelpAbout from './sections/HelpAbout.svelte';
-import Tags from './sections/Tags.svelte';
-import Permissions from './sections/Permissions.svelte';
-import Debug from './sections/Debug.svelte';
-import DevicesSyncLive from './sync/DevicesSyncLive.svelte';
+  import { cachedImport } from '$lib/platform/lazyComponent';
+  import SettingGroup from './controls/SettingGroup.svelte';
+
+  const loadAccount = cachedImport(() => import('./sections/Account.svelte'));
+  const loadNetworks = cachedImport(() => import('./sections/Networks.svelte'));
+  const loadAppearance = cachedImport(() => import('./sections/Appearance.svelte'));
+  const loadNotifications = cachedImport(() => import('./sections/Notifications.svelte'));
+  const loadPreferences = cachedImport(() => import('./sections/Preferences.svelte'));
+  const loadKeyboard = cachedImport(() => import('./sections/Keyboard.svelte'));
+  const loadSidebarPrefs = cachedImport(() => import('./sections/SidebarPrefs.svelte'));
+  const loadSecurityPrivacy = cachedImport(() => import('./sections/SecurityPrivacy.svelte'));
+  const loadStorageArchive = cachedImport(() => import('./sections/StorageArchive.svelte'));
+  const loadHelpAbout = cachedImport(() => import('./sections/HelpAbout.svelte'));
+  const loadTags = cachedImport(() => import('./sections/Tags.svelte'));
+  const loadPermissions = cachedImport(() => import('./sections/Permissions.svelte'));
+  const loadDebug = cachedImport(() => import('./sections/Debug.svelte'));
+  const loadDevicesSyncLive = cachedImport(() => import('./sync/DevicesSyncLive.svelte'));
 
   import { t } from '$lib/i18n';
   interface Props {
@@ -265,30 +267,58 @@ import DevicesSyncLive from './sync/DevicesSyncLive.svelte';
         <div class="scroll">
           <div class="column">
             {#if section === 'account'}
-              <Account {onclose} />
-              <Networks />
+              {#await loadAccount() then Account}
+                <Account {onclose} />
+              {/await}
+              {#await loadNetworks() then Networks}
+                <Networks />
+              {/await}
             {:else if section === 'security-privacy'}
-              <SecurityPrivacy />
-              <StorageArchive />
+              {#await loadSecurityPrivacy() then SecurityPrivacy}
+                <SecurityPrivacy />
+              {/await}
+              {#await loadStorageArchive() then StorageArchive}
+                <StorageArchive />
+              {/await}
             {:else if section === 'devices-sync'}
-              <DevicesSyncLive />
+              {#await loadDevicesSyncLive() then DevicesSyncLive}
+                <DevicesSyncLive />
+              {/await}
             {:else if section === 'appearance'}
-              <Appearance />
-              <SidebarPrefs />
+              {#await loadAppearance() then Appearance}
+                <Appearance />
+              {/await}
+              {#await loadSidebarPrefs() then SidebarPrefs}
+                <SidebarPrefs />
+              {/await}
             {:else if section === 'notifications'}
-              <Notifications onOpenPermissions={() => openSection('notifications')} />
-              <Permissions />
+              {#await loadNotifications() then Notifications}
+                <Notifications onOpenPermissions={() => openSection('notifications')} />
+              {/await}
+              {#await loadPermissions() then Permissions}
+                <Permissions />
+              {/await}
             {:else if section === 'preferences'}
-              <Preferences />
+              {#await loadPreferences() then Preferences}
+                <Preferences />
+              {/await}
               <SettingGroup title={t('sidebar-tags')}>
-                <Tags />
+                {#await loadTags() then Tags}
+                  <Tags />
+                {/await}
               </SettingGroup>
             {:else}
               {#if caps.keyboardShortcuts}
-                <Keyboard />
+                {#await loadKeyboard() then Keyboard}
+                  <Keyboard />
+                {/await}
               {/if}
-              <HelpAbout />
-              <Debug />
+              {#await loadHelpAbout() then HelpAbout}
+                <HelpAbout />
+              {/await}
+              {#await loadDebug() then Debug}
+                <Debug />
+              {/await}
             {/if}
           </div>
         </div>

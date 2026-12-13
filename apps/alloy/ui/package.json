@@ -13,6 +13,7 @@
     "gen:themes": "cargo run -p alloy-theme --bin gen-css",
     "test": "vitest run",
     "check:i18n": "node scripts/check-i18n.mjs",
+    "check:bundle": "node scripts/check-bundle-split.mjs",
     "check:frozen": "vite build && node scripts/check-frozen-prototype.mjs"
   },
   "dependencies": {
