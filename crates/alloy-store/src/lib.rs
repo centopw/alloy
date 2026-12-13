@@ -26,10 +26,28 @@ mod read_markers;
 mod reclaim;
 mod rows;
 
+use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
+
+/// Maximum number of bound parameters per `IN (...)` batch query, staying safely below SQLite's
+/// default parameter limit.
+pub(crate) const BATCH_CHUNK_SIZE: usize = 500;
+
+/// Deduplicate an ID slice while preserving first-seen order.
+pub(crate) fn dedupe_ids(ids: &[String]) -> Vec<String> {
+    let mut seen = HashSet::with_capacity(ids.len());
+    let mut unique = Vec::with_capacity(ids.len());
+    for id in ids {
+        if seen.insert(id.as_str()) {
+            unique.push(id.clone());
+        }
+    }
+    unique
+}
 
 pub use error::StoreError;
 pub use migrate::{CURRENT_SCHEMA_VERSION, migrate};
@@ -46,6 +64,7 @@ pub use reclaim::{RECLAIM_MIN_FREELIST_BYTES, ReclaimAction, ReclaimOutcome};
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
     secret_key: [u8; 32],
+    query_count: Arc<AtomicU64>,
 }
 
 impl Store {
@@ -69,7 +88,13 @@ impl Store {
         Self {
             conn: Arc::new(Mutex::new(conn)),
             secret_key,
+            query_count: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Number of store operations dispatched through the SQLite connection.
+    pub fn query_count(&self) -> u64 {
+        self.query_count.load(Ordering::Relaxed)
     }
 
     /// Newest applied schema version.
@@ -82,6 +107,7 @@ impl Store {
         F: FnOnce(&mut Connection) -> Result<T, StoreError> + Send + 'static,
         T: Send + 'static,
     {
+        self.query_count.fetch_add(1, Ordering::Relaxed);
         let conn = Arc::clone(&self.conn);
         tokio::task::spawn_blocking(move || {
             let mut guard = conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
