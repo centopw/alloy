@@ -111,6 +111,7 @@ pub struct TimelineWindow {
     pub subscription_id: SubscriptionId,
     pub chat_id: String,
     pub items: Mutex<Vec<TimelineItemDto>>,
+    pagination: Mutex<()>,
 }
 
 /// The room list's last sent state, kept beside its subscription.
@@ -705,6 +706,7 @@ pub async fn subscribe_timeline_with(
         subscription_id: subscription_id.clone(),
         chat_id: chat.chat_id.clone(),
         items: Mutex::new(items.clone()),
+        pagination: Mutex::new(()),
     });
     // Registered before the initial `Reset` so a webview lag right after the subscribe can be
     // answered with exactly the state it was given.
@@ -1203,7 +1205,11 @@ pub async fn paginate_backwards(
         .ok_or_else(|| EngineError::unavailable("the timeline is not open"))?;
     let count = u32::try_from(count).unwrap_or(u32::MAX).clamp(1, 200);
 
-    let mut items = window.items.lock().await;
+    let _pagination = window.pagination.lock().await;
+    let oldest = {
+        let items = window.items.lock().await;
+        items.iter().find_map(|item| item.event_id.clone())
+    };
     let chat = ctx
         .store
         .get_chat(&window.chat_id)
@@ -1211,7 +1217,6 @@ pub async fn paginate_backwards(
         .map_err(map_store)?
         .ok_or_else(|| EngineError::not_found("chat"))?;
 
-    let oldest = items.iter().find_map(|item| item.event_id.clone());
     let cursor = match &oldest {
         Some(event_id) => ctx
             .store
@@ -1261,9 +1266,14 @@ pub async fn paginate_backwards(
         {
             Ok(page) => {
                 if !page.items.is_empty()
-                    && let Err(err) =
-                        crate::actor::apply_messages_batch(ctx, &chat.account_id, page.items, false)
-                            .await
+                    && let Err(err) = crate::actor::apply_messages_batch(
+                        ctx,
+                        &chat.account_id,
+                        page.items,
+                        false,
+                        false,
+                    )
+                    .await
                 {
                     tracing::warn!(chat = %chat.chat_id, error = %err.message, "failed to store older history");
                 }
@@ -1318,21 +1328,11 @@ pub async fn paginate_backwards(
         .await
         .map_err(map_store)?;
     let prepended = map_messages(ctx, &window.chat_id, older, account.as_ref()).await?;
-    let mut combined: Vec<TimelineItemDto> = Vec::with_capacity(prepended.len() + items.len());
-    combined.extend(prepended);
-    combined.extend(items.iter().cloned());
-    // The page boundary can leave two dividers for the same day; keep one.
-    combined.dedup_by(|left, right| match (&left.content, &right.content) {
-        (
-            TimelineItemContent::DayDivider {
-                timestamp_millis: left,
-            },
-            TimelineItemContent::DayDivider {
-                timestamp_millis: right,
-            },
-        ) => left == right,
-        _ => false,
-    });
+
+    let mut items = window.items.lock().await;
+    let Some(combined) = merge_prepended_timeline(prepended, &items) else {
+        return Ok(Some(limit.unwrap_or(HistoryLimit::Start)));
+    };
 
     for diff in diff_values(&items, combined.clone(), |item: &TimelineItemDto| {
         item.internal_id.clone()
@@ -1345,4 +1345,66 @@ pub async fn paginate_backwards(
     }
     *items = combined;
     Ok(None)
+}
+
+/// Merges newly mapped older items ahead of `current`, dropping any item whose `event_id` is
+/// already present in `current` (e.g. a live message that arrived during an unanchored backfill)
+/// and keeping exactly one day divider per day boundary.
+///
+/// Returns `None` when every prepended message was already in `current`.
+fn merge_prepended_timeline(
+    prepended: Vec<TimelineItemDto>,
+    current: &[TimelineItemDto],
+) -> Option<Vec<TimelineItemDto>> {
+    let existing_ids: HashSet<&str> = current
+        .iter()
+        .filter_map(|item| item.event_id.as_ref().map(|id| id.0.as_str()))
+        .collect();
+
+    let mut filtered = Vec::with_capacity(prepended.len());
+    let mut pending_divider: Option<TimelineItemDto> = None;
+    let mut last_prepended_day: Option<u64> = None;
+
+    for item in prepended {
+        if matches!(item.content, TimelineItemContent::DayDivider { .. }) {
+            pending_divider = Some(item);
+            continue;
+        }
+        let already_present = item
+            .event_id
+            .as_ref()
+            .is_some_and(|id| existing_ids.contains(id.0.as_str()));
+        if already_present {
+            continue;
+        }
+        if let Some(divider) = pending_divider.take() {
+            if let TimelineItemContent::DayDivider { timestamp_millis } = divider.content {
+                last_prepended_day = Some(timestamp_millis);
+            }
+            filtered.push(divider);
+        }
+        filtered.push(item);
+    }
+
+    if filtered.is_empty() {
+        return None;
+    }
+
+    // If `filtered` ends on the same day that `current` starts on, drop `current`'s leading
+    // divider so the merged timeline has a single divider for that day.
+    let skip_first_current = matches!(
+        current.first().map(|item| &item.content),
+        Some(TimelineItemContent::DayDivider { timestamp_millis })
+            if Some(*timestamp_millis) == last_prepended_day
+    );
+    let current_slice = if skip_first_current {
+        &current[1..]
+    } else {
+        current
+    };
+
+    let mut combined = Vec::with_capacity(filtered.len() + current_slice.len());
+    combined.extend(filtered);
+    combined.extend(current_slice.iter().cloned());
+    Some(combined)
 }

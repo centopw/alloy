@@ -499,15 +499,18 @@ pub(crate) async fn apply_message(
 }
 
 /// Stores a bulk batch of messages (backfill page, initial sync, archive repair) in a single
-/// SQLite transaction and emits `chats` and `timeline` bus notifications once per affected chat.
+/// SQLite transaction and emits `chats` (and optionally `timeline`) bus notifications once per
+/// affected chat.
 ///
 /// `count_unread` is true for live messages and false for history backfill, which must not make a
-/// chat look unread.
+/// chat look unread. `notify_timeline` is false when `paginate_backwards` is already updating the
+/// open timeline window directly, avoiding a redundant full-window re-query.
 pub(crate) async fn apply_messages_batch(
     ctx: &EngineContext,
     account_id: &str,
     messages: Vec<RemoteMessage>,
     count_unread: bool,
+    notify_timeline: bool,
 ) -> Result<(), EngineError> {
     if messages.is_empty() {
         return Ok(());
@@ -562,8 +565,10 @@ pub(crate) async fn apply_messages_batch(
 
     if !outcome.affected_chat_ids.is_empty() {
         ctx.bus.chats();
-        for chat_id in &outcome.affected_chat_ids {
-            ctx.bus.timeline(chat_id);
+        if notify_timeline {
+            for chat_id in &outcome.affected_chat_ids {
+                ctx.bus.timeline(chat_id);
+            }
         }
     }
     Ok(())
@@ -968,7 +973,7 @@ mod tests {
         let page: Vec<RemoteMessage> = (0..30)
             .map(|idx| make_remote_message("chat-1", idx))
             .collect();
-        apply_messages_batch(&ctx, &account_id, page, false)
+        apply_messages_batch(&ctx, &account_id, page, false, true)
             .await
             .expect("apply batch");
 
@@ -1019,7 +1024,7 @@ mod tests {
                 .await
                 .expect("sequential apply_message");
         }
-        apply_messages_batch(&batch_ctx, &account_id, messages, false)
+        apply_messages_batch(&batch_ctx, &account_id, messages, false, true)
             .await
             .expect("apply_messages_batch");
 
@@ -1078,5 +1083,33 @@ mod tests {
                 assert_eq!(b.display_name, s.display_name);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn apply_messages_batch_without_timeline_notify_emits_only_chats_event() {
+        let (ctx, account_id) = test_context().await;
+        let mut rx = ctx.bus.subscribe();
+
+        let page: Vec<RemoteMessage> = (0..5)
+            .map(|idx| make_remote_message("chat-backfill", idx))
+            .collect();
+        apply_messages_batch(&ctx, &account_id, page, false, false)
+            .await
+            .expect("apply batch");
+
+        let mut chats_events = 0usize;
+        let mut timeline_events = Vec::new();
+        while let Ok(change) = rx.try_recv() {
+            match change {
+                Change::Chats => chats_events += 1,
+                Change::Timeline(chat_id) => timeline_events.push(chat_id),
+            }
+        }
+
+        assert_eq!(chats_events, 1, "expected 1 Change::Chats event");
+        assert!(
+            timeline_events.is_empty(),
+            "expected no Change::Timeline events when notify_timeline is false"
+        );
     }
 }
