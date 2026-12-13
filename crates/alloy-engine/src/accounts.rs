@@ -1196,10 +1196,11 @@ pub async fn initial_sync(ctx: &EngineContext, runtime: &AccountRuntime) {
                 continue;
             }
         };
-        for message in page.items {
-            if let Err(err) = crate::actor::apply_message(ctx, account_id, message, false).await {
-                tracing::warn!(chat = %chat.chat_id, error = %err.message, "failed to store history");
-            }
+        if !page.items.is_empty()
+            && let Err(err) =
+                crate::actor::apply_messages_batch(ctx, account_id, page.items, false).await
+        {
+            tracing::warn!(chat = %chat.chat_id, error = %err.message, "failed to store history");
         }
     }
 
@@ -1298,18 +1299,17 @@ pub(crate) async fn repair_archive_media(ctx: &EngineContext, runtime: &AccountR
                 .min()
                 .unwrap_or(chat.oldest_sent_at);
             let next_cursor = page.next_cursor;
-            for message in page.items {
-                // `apply_message` emits the room list and timeline change itself, so a repaired
-                // message becomes visible as soon as it lands.
-                if let Err(err) = crate::actor::apply_message(ctx, account_id, message, false).await
-                {
-                    all_completed = false;
-                    tracing::warn!(
-                        chat = %chat.chat_id,
-                        error = %err.message,
-                        "failed to apply a repaired archive message"
-                    );
-                }
+            // `apply_messages_batch` emits the room list and timeline change once for the page,
+            // so repaired messages become visible as soon as the page lands.
+            if let Err(err) =
+                crate::actor::apply_messages_batch(ctx, account_id, page.items, false).await
+            {
+                all_completed = false;
+                tracing::warn!(
+                    chat = %chat.chat_id,
+                    error = %err.message,
+                    "failed to apply repaired archive messages"
+                );
             }
             pages += 1;
             if oldest_sent_at <= chat.oldest_sent_at || next_cursor.is_none() {
