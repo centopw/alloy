@@ -1,12 +1,14 @@
 //! Attachment metadata and the on-disk cache columns.
 
+use std::collections::HashMap;
+
 use rusqlite::OptionalExtension;
 use uuid::Uuid;
 
-use crate::Store;
 use crate::error::StoreError;
 use crate::model::{ArchiveMediaRepairChat, MediaRecord, NewMedia};
 use crate::rows;
+use crate::{BATCH_CHUNK_SIZE, Store, dedupe_ids};
 
 impl Store {
     /// Insert a network media reference, or refresh the metadata of the row that already carries
@@ -62,6 +64,40 @@ impl Store {
                     rows::media,
                 )
                 .optional()?)
+        })
+        .await
+    }
+
+    /// The media rows carrying `media_ids`, keyed by `media_id`, in chunked `IN (...)` queries.
+    ///
+    /// Returns an empty map without acquiring the store connection when `media_ids` is empty.
+    /// Duplicate IDs are deduplicated and queries are chunked at 500 IDs to stay below SQLite's
+    /// parameter limit. Unknown IDs are simply absent from the map.
+    pub async fn media_by_ids(
+        &self,
+        media_ids: &[String],
+    ) -> Result<HashMap<String, MediaRecord>, StoreError> {
+        if media_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let media_ids = dedupe_ids(media_ids);
+        self.with_read_conn(move |conn| {
+            let mut media = HashMap::with_capacity(media_ids.len());
+            for chunk in media_ids.chunks(BATCH_CHUNK_SIZE) {
+                let placeholders = (1..=chunk.len())
+                    .map(|index| format!("?{index}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT * FROM media WHERE media_id IN ({placeholders})"
+                ))?;
+                let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), rows::media)?;
+                for row in rows {
+                    let record = row?;
+                    media.insert(record.media_id.clone(), record);
+                }
+            }
+            Ok(media)
         })
         .await
     }

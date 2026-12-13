@@ -5,10 +5,10 @@ use std::collections::HashMap;
 use rusqlite::OptionalExtension;
 use uuid::Uuid;
 
-use crate::Store;
 use crate::error::StoreError;
 use crate::model::{ChatFlagsUpdate, ChatRecord, ChatUpsert, MessageRecord, now_ms};
 use crate::rows;
+use crate::{BATCH_CHUNK_SIZE, Store, dedupe_ids};
 
 impl Store {
     /// Insert a chat discovered by sync, or refresh the remote-derived columns of an existing one.
@@ -127,11 +127,13 @@ impl Store {
         .await
     }
 
-    /// The messages carrying `message_ids`, keyed by id, in one query.
+    /// The messages carrying `message_ids`, keyed by id, in chunked `IN (...)` queries.
     ///
-    /// The room list needs the preview of every chat's last message. One `WHERE message_id IN
-    /// (...)` read replaces a `get_message` per chat, so a refresh costs one round trip no matter
-    /// how many chats it shows. Unknown ids are simply absent from the map.
+    /// The room list needs the preview of every chat's last message, and timelines need missing
+    /// reply parents. Deduplicating and chunking at 500 IDs replaces per-message `get_message`
+    /// lookups while staying below SQLite's parameter limit. Returns an empty map without
+    /// acquiring the store connection when `message_ids` is empty. Unknown ids are simply absent
+    /// from the map.
     pub async fn messages_by_ids(
         &self,
         message_ids: &[String],
@@ -139,23 +141,23 @@ impl Store {
         if message_ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let message_ids = message_ids.to_vec();
+        let message_ids = dedupe_ids(message_ids);
         self.with_read_conn(move |conn| {
-            let placeholders = (1..=message_ids.len())
-                .map(|index| format!("?{index}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let mut stmt = conn.prepare(&format!(
-                "SELECT * FROM messages WHERE message_id IN ({placeholders})"
-            ))?;
-            let rows = stmt.query_map(
-                rusqlite::params_from_iter(message_ids.iter()),
-                rows::message,
-            )?;
             let mut messages = HashMap::with_capacity(message_ids.len());
-            for row in rows {
-                let message = row?;
-                messages.insert(message.message_id.clone(), message);
+            for chunk in message_ids.chunks(BATCH_CHUNK_SIZE) {
+                let placeholders = (1..=chunk.len())
+                    .map(|index| format!("?{index}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT * FROM messages WHERE message_id IN ({placeholders})"
+                ))?;
+                let rows =
+                    stmt.query_map(rusqlite::params_from_iter(chunk.iter()), rows::message)?;
+                for row in rows {
+                    let message = row?;
+                    messages.insert(message.message_id.clone(), message);
+                }
             }
             Ok(messages)
         })

@@ -1,7 +1,7 @@
 //! Chat commands: the room list, chat details, local flags, tags, notes, drafts, search and the
 //! shared-media browser.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
@@ -11,8 +11,8 @@ use alloy_protocol::{
     RoomTagDef, TagColour, UserId, UserProfileDto,
 };
 use alloy_store::{
-    ChatFlagsUpdate, ChatKind as StoreChatKind, ChatRecord, MessageKind as StoreMessageKind,
-    MessageRecord, OutboxOp, RoomMediaQuery, Store,
+    ChatFlagsUpdate, ChatKind as StoreChatKind, ChatRecord, MediaRecord,
+    MessageKind as StoreMessageKind, MessageRecord, OutboxOp, RoomMediaQuery, Store,
 };
 use uuid::Uuid;
 
@@ -884,10 +884,28 @@ async fn room_media(
         .map(|record| format!("{}:{}", record.sent_at, record.message_id));
     let names = participant_names(ctx, &chat.chat_id).await?;
 
-    let mut items = Vec::with_capacity(records.len());
-    for record in records {
-        items.push(room_media_item(ctx, &record, &names).await?);
+    let mut media_seen: HashSet<&str> = HashSet::new();
+    let mut media_ids: Vec<String> = Vec::new();
+    for record in &records {
+        if let Some(media_id) = record.media_id.as_deref()
+            && media_seen.insert(media_id)
+        {
+            media_ids.push(media_id.to_owned());
+        }
     }
+    let media_by_id = if media_ids.is_empty() {
+        HashMap::new()
+    } else {
+        ctx.store
+            .media_by_ids(&media_ids)
+            .await
+            .map_err(map_store)?
+    };
+
+    let items = records
+        .iter()
+        .map(|record| room_media_item(record, &names, &media_by_id))
+        .collect();
     Ok(EngineResponse::RoomMedia { items, next })
 }
 
@@ -906,15 +924,15 @@ fn parse_cursor(raw: &str) -> Result<(i64, String), EngineError> {
     Ok((sent_at, message_id.to_string()))
 }
 
-async fn room_media_item(
-    ctx: &EngineContext,
+fn room_media_item(
     record: &MessageRecord,
     names: &HashMap<String, String>,
-) -> Result<RoomMediaItem, EngineError> {
-    let media = match &record.media_id {
-        Some(media_id) => ctx.store.get_media(media_id).await.map_err(map_store)?,
-        None => None,
-    };
+    media_by_id: &HashMap<String, MediaRecord>,
+) -> RoomMediaItem {
+    let media = record
+        .media_id
+        .as_deref()
+        .and_then(|media_id| media_by_id.get(media_id));
     let kind = match record.kind {
         StoreMessageKind::Image => "image",
         StoreMessageKind::Video => "video",
@@ -928,7 +946,7 @@ async fn room_media_item(
     } else {
         Vec::new()
     };
-    Ok(RoomMediaItem {
+    RoomMediaItem {
         event_id: EventId(record.message_id.clone()),
         sender: UserId(record.sender_remote_id.clone()),
         sender_display_name: names.get(&record.sender_remote_id).cloned(),
@@ -937,26 +955,23 @@ async fn room_media_item(
         body: record
             .body
             .clone()
-            .or_else(|| media.as_ref().and_then(|media| media.file_name.clone()))
+            .or_else(|| media.and_then(|media| media.file_name.clone()))
             .unwrap_or_default(),
-        source: media.as_ref().map(|media| MediaSource {
+        source: media.map(|media| MediaSource {
             media_id: media.media_id.clone(),
         }),
-        mime_type: media.as_ref().and_then(|media| media.mime.clone()),
+        mime_type: media.and_then(|media| media.mime.clone()),
         size_bytes: media
-            .as_ref()
             .and_then(|media| media.size_bytes)
             .and_then(|value| u64::try_from(value).ok()),
         width: media
-            .as_ref()
             .and_then(|media| media.width)
             .and_then(|value| u32::try_from(value).ok()),
         height: media
-            .as_ref()
             .and_then(|media| media.height)
             .and_then(|value| u32::try_from(value).ok()),
         urls,
-    })
+    }
 }
 
 fn links_in(body: &str) -> Vec<String> {

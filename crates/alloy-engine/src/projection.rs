@@ -894,9 +894,63 @@ pub async fn map_messages(
         .map_err(map_store)?;
     let own = account.and_then(|record| record.remote_user_id.clone());
 
+    let page_ids: HashSet<&str> = records
+        .iter()
+        .map(|record| record.message_id.as_str())
+        .collect();
+    let mut missing_parent_seen: HashSet<&str> = HashSet::new();
+    let mut missing_parent_ids: Vec<String> = Vec::new();
+    for record in &records {
+        if let Some(parent_id) = record.reply_to_message_id.as_deref()
+            && !page_ids.contains(parent_id)
+            && missing_parent_seen.insert(parent_id)
+        {
+            missing_parent_ids.push(parent_id.to_owned());
+        }
+    }
+    let fetched_parents = if missing_parent_ids.is_empty() {
+        HashMap::new()
+    } else {
+        ctx.store
+            .messages_by_ids(&missing_parent_ids)
+            .await
+            .map_err(map_store)?
+    };
+    let mut parents: HashMap<&str, &MessageRecord> =
+        HashMap::with_capacity(records.len() + fetched_parents.len());
+    for record in &records {
+        parents.insert(record.message_id.as_str(), record);
+    }
+    for (id, parent) in &fetched_parents {
+        parents.insert(id.as_str(), parent);
+    }
+
+    let mut media_seen: HashSet<&str> = HashSet::new();
+    let mut media_ids: Vec<String> = Vec::new();
+    for record in records.iter().chain(fetched_parents.values()) {
+        if record.deleted_at.is_none()
+            && !matches!(
+                record.kind,
+                StoreMessageKind::Text | StoreMessageKind::System | StoreMessageKind::Location
+            )
+            && let Some(media_id) = record.media_id.as_deref()
+            && media_seen.insert(media_id)
+        {
+            media_ids.push(media_id.to_owned());
+        }
+    }
+    let media = if media_ids.is_empty() {
+        HashMap::new()
+    } else {
+        ctx.store
+            .media_by_ids(&media_ids)
+            .await
+            .map_err(map_store)?
+    };
+
     let mut items = Vec::with_capacity(records.len() + 1);
     let mut last_day: Option<i64> = None;
-    for record in records.into_iter().rev() {
+    for record in records.iter().rev() {
         let day = record.sent_at.div_euclid(DAY_MILLIS);
         if last_day != Some(day) {
             items.push(day_divider(day.saturating_mul(DAY_MILLIS)));
@@ -906,38 +960,35 @@ pub async fn map_messages(
             .get(&record.message_id)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        items.push(
-            map_item(
-                ctx,
-                &record,
-                &participants,
-                reactions,
-                &markers,
-                own.as_deref(),
-            )
-            .await?,
-        );
+        items.push(map_item(
+            record,
+            &participants,
+            &parents,
+            &media,
+            reactions,
+            &markers,
+            own.as_deref(),
+        ));
     }
     Ok(items)
 }
 
-async fn map_item(
-    ctx: &EngineContext,
+fn map_item(
     record: &MessageRecord,
     participants: &HashMap<String, ParticipantRecord>,
+    parents: &HashMap<&str, &MessageRecord>,
+    media: &HashMap<String, MediaRecord>,
     reactions: &[ReactionRecord],
     markers: &[ReadMarkerRecord],
     own: Option<&str>,
-) -> Result<TimelineItemDto, EngineError> {
+) -> TimelineItemDto {
     let participant = participants.get(&record.sender_remote_id);
-    let content = map_content(ctx, record).await?;
-    let reply_to = match &record.reply_to_message_id {
-        Some(parent_id) => match ctx.store.get_message(parent_id).await.map_err(map_store)? {
-            Some(parent) => Some(Box::new(reply_preview(ctx, &parent, participants).await?)),
-            None => None,
-        },
-        None => None,
-    };
+    let content = map_content(record, media);
+    let reply_to = record
+        .reply_to_message_id
+        .as_deref()
+        .and_then(|parent_id| parents.get(parent_id).copied())
+        .map(|parent| Box::new(reply_preview(parent, participants, media)));
 
     let mut summaries: Vec<ReactionSummary> = Vec::new();
     for reaction in reactions {
@@ -968,7 +1019,7 @@ async fn map_item(
         .map(|marker| UserId(marker.remote_user_id.clone()))
         .collect();
 
-    Ok(TimelineItemDto {
+    TimelineItemDto {
         internal_id: record.message_id.clone(),
         event_id: Some(EventId(record.message_id.clone())),
         sender: UserId(record.sender_remote_id.clone()),
@@ -986,17 +1037,17 @@ async fn map_item(
         reactions: summaries,
         transaction_id: record.txn_id.clone(),
         pinned: record.is_pinned,
-    })
+    }
 }
 
 /// The quoted parent of a reply: same shape, without its own quote, reactions or receipts.
-async fn reply_preview(
-    ctx: &EngineContext,
+fn reply_preview(
     record: &MessageRecord,
     participants: &HashMap<String, ParticipantRecord>,
-) -> Result<TimelineItemDto, EngineError> {
+    media: &HashMap<String, MediaRecord>,
+) -> TimelineItemDto {
     let participant = participants.get(&record.sender_remote_id);
-    Ok(TimelineItemDto {
+    TimelineItemDto {
         internal_id: record.message_id.clone(),
         event_id: Some(EventId(record.message_id.clone())),
         sender: UserId(record.sender_remote_id.clone()),
@@ -1005,7 +1056,7 @@ async fn reply_preview(
             .and_then(|participant| participant.avatar_media_id.clone())
             .map(|media_id| MediaSource { media_id }),
         timestamp_millis: u64::try_from(record.sent_at).unwrap_or(0),
-        content: map_content(ctx, record).await?,
+        content: map_content(record, media),
         send_state: send_state(record),
         is_own: record.is_own,
         reply_to: None,
@@ -1014,18 +1065,18 @@ async fn reply_preview(
         reactions: Vec::new(),
         transaction_id: record.txn_id.clone(),
         pinned: record.is_pinned,
-    })
+    }
 }
 
-async fn map_content(
-    ctx: &EngineContext,
+fn map_content(
     record: &MessageRecord,
-) -> Result<TimelineItemContent, EngineError> {
+    media: &HashMap<String, MediaRecord>,
+) -> TimelineItemContent {
     if record.deleted_at.is_some() {
-        return Ok(TimelineItemContent::Deleted);
+        return TimelineItemContent::Deleted;
     }
     let body = record.body.clone();
-    Ok(match record.kind {
+    match record.kind {
         StoreMessageKind::Text => TimelineItemContent::TextMessage {
             body: body.unwrap_or_default(),
             formatted_body: record.formatted.clone(),
@@ -1039,12 +1090,12 @@ async fn map_content(
             description: None,
         },
         _ => {
-            let media = match &record.media_id {
-                Some(media_id) => ctx.store.get_media(media_id).await.map_err(map_store)?,
-                None => None,
-            };
+            let media = record
+                .media_id
+                .as_deref()
+                .and_then(|media_id| media.get(media_id));
             match media {
-                Some(media) => media_content(record, &media, body),
+                Some(media) => media_content(record, media, body),
                 // A media row that is missing (cache cleared, row pruned) still has text or a
                 // caption to show; an empty bubble would be worse than the fallback.
                 None => TimelineItemContent::TextMessage {
@@ -1054,7 +1105,7 @@ async fn map_content(
                 },
             }
         }
-    })
+    }
 }
 
 fn media_content(

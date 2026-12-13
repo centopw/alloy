@@ -1255,3 +1255,589 @@ async fn unanchored_backfill_deduplicates_live_messages_arriving_in_flight() {
 
     runtime.abort_tasks();
 }
+
+#[tokio::test]
+async fn map_messages_preserves_text_media_replies_and_missing_media_fallback() {
+    use alloy_engine::projection::query_timeline;
+    use alloy_store::NewMedia;
+
+    let harness = Harness::new().await;
+    let room = harness.add_chat("Projection Shapes").await;
+
+    // Older out-of-page media parent.
+    let old_media_id = harness
+        .store
+        .insert_media(NewMedia {
+            account_id: harness.account_id.0.clone(),
+            remote_ref: "old-photo".to_string(),
+            mime: Some("image/jpeg".to_string()),
+            size_bytes: Some(4_096),
+            width: Some(640),
+            height: Some(480),
+            duration_ms: None,
+            file_name: Some("old.jpg".to_string()),
+            thumbnail_ref: None,
+            thumbnail_mime: None,
+        })
+        .await
+        .expect("insert old media");
+    let old_media_parent = harness
+        .store
+        .upsert_message(NewMessage {
+            chat_id: room.0.clone(),
+            message_id: None,
+            remote_msg_id: Some("old-media-parent".to_string()),
+            txn_id: None,
+            sender_remote_id: "me".to_string(),
+            is_own: true,
+            sent_at: 1_700_000_001_000,
+            edited_at: None,
+            kind: MessageKind::Image,
+            body: Some("old caption".to_string()),
+            formatted: None,
+            reply_to_message_id: None,
+            media_id: Some(old_media_id.clone()),
+            send_state: None,
+            extra: None,
+        })
+        .await
+        .expect("insert old media parent");
+
+    // In-page text message.
+    let text_msg = harness
+        .store
+        .upsert_message(NewMessage {
+            chat_id: room.0.clone(),
+            message_id: None,
+            remote_msg_id: Some("text-1".to_string()),
+            txn_id: None,
+            sender_remote_id: "me".to_string(),
+            is_own: true,
+            sent_at: 1_700_000_002_000,
+            edited_at: None,
+            kind: MessageKind::Text,
+            body: Some("plain hello".to_string()),
+            formatted: Some("<b>plain hello</b>".to_string()),
+            reply_to_message_id: None,
+            media_id: None,
+            send_state: None,
+            extra: None,
+        })
+        .await
+        .expect("insert text msg");
+
+    // In-page media message.
+    let page_media_id = harness
+        .store
+        .insert_media(NewMedia {
+            account_id: harness.account_id.0.clone(),
+            remote_ref: "page-photo".to_string(),
+            mime: Some("image/png".to_string()),
+            size_bytes: Some(8_192),
+            width: Some(1280),
+            height: Some(720),
+            duration_ms: None,
+            file_name: Some("page.png".to_string()),
+            thumbnail_ref: None,
+            thumbnail_mime: None,
+        })
+        .await
+        .expect("insert page media");
+    let media_msg = harness
+        .store
+        .upsert_message(NewMessage {
+            chat_id: room.0.clone(),
+            message_id: None,
+            remote_msg_id: Some("media-1".to_string()),
+            txn_id: None,
+            sender_remote_id: "me".to_string(),
+            is_own: true,
+            sent_at: 1_700_000_003_000,
+            edited_at: None,
+            kind: MessageKind::Image,
+            body: None,
+            formatted: None,
+            reply_to_message_id: Some(text_msg.message_id.clone()),
+            media_id: Some(page_media_id.clone()),
+            send_state: None,
+            extra: None,
+        })
+        .await
+        .expect("insert media msg");
+
+    // Reply to out-of-page media parent.
+    let reply_to_old_media = harness
+        .store
+        .upsert_message(NewMessage {
+            chat_id: room.0.clone(),
+            message_id: None,
+            remote_msg_id: Some("reply-old".to_string()),
+            txn_id: None,
+            sender_remote_id: "me".to_string(),
+            is_own: true,
+            sent_at: 1_700_000_004_000,
+            edited_at: None,
+            kind: MessageKind::Text,
+            body: Some("replying to old photo".to_string()),
+            formatted: None,
+            reply_to_message_id: Some(old_media_parent.message_id.clone()),
+            media_id: None,
+            send_state: None,
+            extra: None,
+        })
+        .await
+        .expect("insert reply to old media");
+
+    // Media message whose media row is missing -> must fall back to TextMessage.
+    let missing_media_msg = harness
+        .store
+        .upsert_message(NewMessage {
+            chat_id: room.0.clone(),
+            message_id: None,
+            remote_msg_id: Some("missing-media".to_string()),
+            txn_id: None,
+            sender_remote_id: "me".to_string(),
+            is_own: true,
+            sent_at: 1_700_000_005_000,
+            edited_at: None,
+            kind: MessageKind::Image,
+            body: Some("caption when media row missing".to_string()),
+            formatted: None,
+            reply_to_message_id: Some("nonexistent-parent".to_string()),
+            media_id: Some("missing-media-id".to_string()),
+            send_state: None,
+            extra: None,
+        })
+        .await
+        .expect("insert missing media msg");
+
+    // Query only the newest 4 messages so `old_media_parent` is out-of-page.
+    let items = query_timeline(&harness.ctx, &room.0, 4)
+        .await
+        .expect("query timeline");
+    let messages: Vec<&TimelineItemDto> = items
+        .iter()
+        .filter(|item| !matches!(&item.content, TimelineItemContent::DayDivider { .. }))
+        .collect();
+    assert_eq!(messages.len(), 4);
+
+    // 1. Text message.
+    assert_eq!(messages[0].internal_id, text_msg.message_id);
+    assert!(matches!(
+        &messages[0].content,
+        TimelineItemContent::TextMessage {
+            body,
+            formatted_body: Some(formatted),
+            html_sanitized: false,
+        } if body == "plain hello" && formatted == "<b>plain hello</b>"
+    ));
+
+    // 2. Media message replying to in-page text message.
+    assert_eq!(messages[1].internal_id, media_msg.message_id);
+    assert!(matches!(
+        &messages[1].content,
+        TimelineItemContent::Media {
+            source,
+            mime_type,
+            size_bytes: 8_192,
+            body,
+            media_kind,
+            width: Some(1280),
+            height: Some(720),
+            ..
+        } if source.media_id == page_media_id
+            && mime_type == "image/png"
+            && body == "page.png"
+            && media_kind == "image"
+    ));
+    let in_page_reply = messages[1]
+        .reply_to
+        .as_ref()
+        .expect("in-page reply parent present");
+    assert_eq!(in_page_reply.internal_id, text_msg.message_id);
+    assert!(matches!(
+        &in_page_reply.content,
+        TimelineItemContent::TextMessage { body, .. } if body == "plain hello"
+    ));
+
+    // 3. Text reply to out-of-page media parent.
+    assert_eq!(messages[2].internal_id, reply_to_old_media.message_id);
+    let out_of_page_reply = messages[2]
+        .reply_to
+        .as_ref()
+        .expect("out-of-page media reply parent present");
+    assert_eq!(out_of_page_reply.internal_id, old_media_parent.message_id);
+    assert!(matches!(
+        &out_of_page_reply.content,
+        TimelineItemContent::Media {
+            source,
+            mime_type,
+            size_bytes: 4_096,
+            body,
+            width: Some(640),
+            height: Some(480),
+            ..
+        } if source.media_id == old_media_id
+            && mime_type == "image/jpeg"
+            && body == "old caption"
+    ));
+
+    // 4. Media message with missing media row falls back to TextMessage, and missing parent -> None.
+    assert_eq!(messages[3].internal_id, missing_media_msg.message_id);
+    assert!(messages[3].reply_to.is_none());
+    assert!(matches!(
+        &messages[3].content,
+        TimelineItemContent::TextMessage {
+            body,
+            formatted_body: None,
+            html_sanitized: false,
+        } if body == "caption when media row missing"
+    ));
+}
+
+#[tokio::test]
+async fn map_messages_and_room_media_use_constant_store_queries() {
+    use alloy_engine::GroupHandler;
+    use alloy_engine::handlers::rooms::RoomsHandler;
+    use alloy_engine::projection::query_timeline;
+    use alloy_protocol::{EngineCommand, EngineResponse, RoomMediaKind};
+    use alloy_store::NewMedia;
+
+    async fn populate_room(harness: &Harness, title: &str, count: usize) -> RoomId {
+        let room = harness.add_chat(title).await;
+        // One out-of-page media parent.
+        let old_mid = harness
+            .store
+            .insert_media(NewMedia {
+                account_id: harness.account_id.0.clone(),
+                remote_ref: format!("{title}-old-media"),
+                mime: Some("image/jpeg".to_string()),
+                size_bytes: Some(1_024),
+                width: Some(320),
+                height: Some(240),
+                duration_ms: None,
+                file_name: Some("old.jpg".to_string()),
+                thumbnail_ref: None,
+                thumbnail_mime: None,
+            })
+            .await
+            .expect("insert old media");
+        let old_parent = harness
+            .store
+            .upsert_message(NewMessage {
+                chat_id: room.0.clone(),
+                message_id: None,
+                remote_msg_id: Some(format!("{title}-old")),
+                txn_id: None,
+                sender_remote_id: "me".to_string(),
+                is_own: true,
+                sent_at: 1_700_000_000_000,
+                edited_at: None,
+                kind: MessageKind::Image,
+                body: Some("old".to_string()),
+                formatted: None,
+                reply_to_message_id: None,
+                media_id: Some(old_mid),
+                send_state: None,
+                extra: None,
+            })
+            .await
+            .expect("insert old parent");
+
+        let mut page_ids: Vec<String> = Vec::with_capacity(count);
+        for i in 0..count {
+            let mid = harness
+                .store
+                .insert_media(NewMedia {
+                    account_id: harness.account_id.0.clone(),
+                    remote_ref: format!("{title}-media-{i}"),
+                    mime: Some("image/png".to_string()),
+                    size_bytes: Some(2_048 + i as i64),
+                    width: Some(800),
+                    height: Some(600),
+                    duration_ms: None,
+                    file_name: Some(format!("img-{i}.png")),
+                    thumbnail_ref: None,
+                    thumbnail_mime: None,
+                })
+                .await
+                .expect("insert page media");
+            let reply_to = if i % 2 == 0 || page_ids.is_empty() {
+                Some(old_parent.message_id.clone())
+            } else {
+                Some(page_ids[i - 1].clone())
+            };
+            let msg = harness
+                .store
+                .upsert_message(NewMessage {
+                    chat_id: room.0.clone(),
+                    message_id: None,
+                    remote_msg_id: Some(format!("{title}-msg-{i}")),
+                    txn_id: None,
+                    sender_remote_id: "me".to_string(),
+                    is_own: true,
+                    sent_at: 1_700_001_000_000 + (i as i64) * 1_000,
+                    edited_at: None,
+                    kind: MessageKind::Image,
+                    body: Some(format!("msg {i}")),
+                    formatted: None,
+                    reply_to_message_id: reply_to,
+                    media_id: Some(mid),
+                    send_state: None,
+                    extra: None,
+                })
+                .await
+                .expect("insert page msg");
+            page_ids.push(msg.message_id);
+        }
+        room
+    }
+
+    let harness = Harness::new().await;
+    let small_room = populate_room(&harness, "small", 10).await;
+    let large_room = populate_room(&harness, "large", 200).await;
+
+    let before = harness.store.query_count();
+    let small_items = query_timeline(&harness.ctx, &small_room.0, 10)
+        .await
+        .expect("query small timeline");
+    let small_tl_queries = harness.store.query_count() - before;
+    assert!(small_items.len() >= 10);
+
+    let before = harness.store.query_count();
+    let large_items = query_timeline(&harness.ctx, &large_room.0, 200)
+        .await
+        .expect("query large timeline");
+    let large_tl_queries = harness.store.query_count() - before;
+    assert!(large_items.len() >= 200);
+
+    assert_eq!(
+        small_tl_queries, large_tl_queries,
+        "query_timeline query count must be constant regardless of page size (small={small_tl_queries}, large={large_tl_queries})"
+    );
+    assert!(
+        large_tl_queries <= 10,
+        "query_timeline(200) should execute a small constant number of queries, got {large_tl_queries}"
+    );
+
+    let rooms = RoomsHandler::new();
+    let before = harness.store.query_count();
+    let small_resp = rooms
+        .handle(
+            &harness.ctx,
+            EngineCommand::GetRoomMedia {
+                room_id: small_room,
+                kind: RoomMediaKind::Media,
+                before: None,
+                limit: 10,
+            },
+        )
+        .await
+        .expect("small room_media");
+    let small_rm_queries = harness.store.query_count() - before;
+    assert!(matches!(
+        small_resp,
+        EngineResponse::RoomMedia { items, .. } if items.len() == 10
+    ));
+
+    let before = harness.store.query_count();
+    let large_resp = rooms
+        .handle(
+            &harness.ctx,
+            EngineCommand::GetRoomMedia {
+                room_id: large_room,
+                kind: RoomMediaKind::Media,
+                before: None,
+                limit: 200,
+            },
+        )
+        .await
+        .expect("large room_media");
+    let large_rm_queries = harness.store.query_count() - before;
+    assert!(matches!(
+        large_resp,
+        EngineResponse::RoomMedia { items, .. } if items.len() == 200
+    ));
+
+    assert_eq!(
+        small_rm_queries, large_rm_queries,
+        "room_media query count must be constant regardless of page size (small={small_rm_queries}, large={large_rm_queries})"
+    );
+    assert!(
+        large_rm_queries <= 5,
+        "room_media(200) should execute a small constant number of queries, got {large_rm_queries}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "benchmark: run with -- --ignored --nocapture"]
+async fn bench_200_message_room_with_replies_and_media() {
+    use alloy_engine::GroupHandler;
+    use alloy_engine::handlers::rooms::RoomsHandler;
+    use alloy_engine::projection::query_timeline;
+    use alloy_protocol::{EngineCommand, EngineResponse, RoomMediaKind};
+    use alloy_store::NewMedia;
+    use std::time::Instant;
+
+    let harness = Harness::new().await;
+    let room = harness.add_chat("Media & Replies Room").await;
+
+    // 20 out-of-page parent messages (10 text + 10 image with media).
+    let mut old_parents: Vec<String> = Vec::with_capacity(20);
+    for i in 0..20_i64 {
+        let (kind, media_id) = if i % 2 == 0 {
+            let mid = harness
+                .store
+                .insert_media(NewMedia {
+                    account_id: harness.account_id.0.clone(),
+                    remote_ref: format!("old-media-{i}"),
+                    mime: Some("image/jpeg".to_string()),
+                    size_bytes: Some(12_345 + i),
+                    width: Some(800),
+                    height: Some(600),
+                    duration_ms: None,
+                    file_name: Some(format!("old-{i}.jpg")),
+                    thumbnail_ref: None,
+                    thumbnail_mime: None,
+                })
+                .await
+                .expect("insert old media");
+            (MessageKind::Image, Some(mid))
+        } else {
+            (MessageKind::Text, None)
+        };
+        let msg = harness
+            .store
+            .upsert_message(NewMessage {
+                chat_id: room.0.clone(),
+                message_id: None,
+                remote_msg_id: Some(format!("old-{i}")),
+                txn_id: None,
+                sender_remote_id: "me".to_string(),
+                is_own: true,
+                sent_at: 1_700_000_000_000 + i * 1_000,
+                edited_at: None,
+                kind,
+                body: Some(format!("old parent {i}")),
+                formatted: None,
+                reply_to_message_id: None,
+                media_id,
+                send_state: None,
+                extra: None,
+            })
+            .await
+            .expect("insert old parent");
+        old_parents.push(msg.message_id);
+    }
+
+    // 200 page messages, all with media and replies (half to out-of-page parents, half to in-page).
+    let mut page_ids: Vec<String> = Vec::with_capacity(200);
+    for i in 0..200_i64 {
+        let mid = harness
+            .store
+            .insert_media(NewMedia {
+                account_id: harness.account_id.0.clone(),
+                remote_ref: format!("page-media-{i}"),
+                mime: Some("image/png".to_string()),
+                size_bytes: Some(50_000 + i),
+                width: Some(1024),
+                height: Some(768),
+                duration_ms: None,
+                file_name: Some(format!("page-{i}.png")),
+                thumbnail_ref: None,
+                thumbnail_mime: None,
+            })
+            .await
+            .expect("insert page media");
+        let reply_to = if i % 2 == 0 || page_ids.is_empty() {
+            Some(old_parents[(i as usize) % old_parents.len()].clone())
+        } else {
+            Some(page_ids[(i as usize) - 1].clone())
+        };
+        let msg = harness
+            .store
+            .upsert_message(NewMessage {
+                chat_id: room.0.clone(),
+                message_id: None,
+                remote_msg_id: Some(format!("page-{i}")),
+                txn_id: None,
+                sender_remote_id: "me".to_string(),
+                is_own: true,
+                sent_at: 1_700_001_000_000 + i * 1_000,
+                edited_at: None,
+                kind: MessageKind::Image,
+                body: Some(format!("page msg {i}")),
+                formatted: None,
+                reply_to_message_id: reply_to,
+                media_id: Some(mid),
+                send_state: None,
+                extra: None,
+            })
+            .await
+            .expect("insert page msg");
+        page_ids.push(msg.message_id);
+    }
+
+    // Warmup
+    let _ = query_timeline(&harness.ctx, &room.0, 200)
+        .await
+        .expect("warmup timeline");
+    let rooms = RoomsHandler::new();
+    let _ = rooms
+        .handle(
+            &harness.ctx,
+            EngineCommand::GetRoomMedia {
+                room_id: room.clone(),
+                kind: RoomMediaKind::Media,
+                before: None,
+                limit: 200,
+            },
+        )
+        .await
+        .expect("warmup room_media");
+
+    const ITERS: usize = 10;
+
+    let q_before = harness.store.query_count();
+    let t0 = Instant::now();
+    for _ in 0..ITERS {
+        let items = query_timeline(&harness.ctx, &room.0, 200)
+            .await
+            .expect("query_timeline");
+        assert!(items.len() >= 200);
+    }
+    let tl_elapsed = t0.elapsed();
+    let tl_queries = (harness.store.query_count() - q_before) / (ITERS as u64);
+
+    let q_before = harness.store.query_count();
+    let t0 = Instant::now();
+    for _ in 0..ITERS {
+        let resp = rooms
+            .handle(
+                &harness.ctx,
+                EngineCommand::GetRoomMedia {
+                    room_id: room.clone(),
+                    kind: RoomMediaKind::Media,
+                    before: None,
+                    limit: 200,
+                },
+            )
+            .await
+            .expect("room_media");
+        match resp {
+            EngineResponse::RoomMedia { items, .. } => assert_eq!(items.len(), 200),
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
+    let rm_elapsed = t0.elapsed();
+    let rm_queries = (harness.store.query_count() - q_before) / (ITERS as u64);
+
+    println!(
+        "BENCH query_timeline(200): queries={tl_queries}, avg={:?}",
+        tl_elapsed / (ITERS as u32)
+    );
+    println!(
+        "BENCH room_media(200): queries={rm_queries}, avg={:?}",
+        rm_elapsed / (ITERS as u32)
+    );
+}
