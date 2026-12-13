@@ -125,7 +125,7 @@ impl Store {
         chat_id: &str,
     ) -> Result<Vec<OutboxItem>, StoreError> {
         let chat_id = chat_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT * FROM outbox
                  WHERE chat_id = ?1 AND state <> 'done'
@@ -143,7 +143,7 @@ impl Store {
     /// it will upload, so pruning it early breaks the send. A payload without an attachment, or
     /// one whose attachment has no `path`, contributes nothing.
     pub async fn pending_attachment_paths(&self) -> Result<Vec<String>, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let mut stmt = conn.prepare("SELECT payload FROM outbox WHERE state <> 'done'")?;
             let payloads = stmt
                 .query_map([], |row| row.get::<_, String>(0))?

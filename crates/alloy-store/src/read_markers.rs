@@ -58,7 +58,7 @@ impl Store {
         chat_id: &str,
     ) -> Result<Vec<ReadMarkerRecord>, StoreError> {
         let chat_id = chat_id.to_owned();
-        self.with_conn(move |conn| {
+        self.with_read_conn(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT chat_id, remote_user_id, up_to_message_id, read_at
                  FROM read_markers
@@ -73,7 +73,7 @@ impl Store {
 
     /// Every participant's read position, for the opt-in message mirror.
     pub async fn list_all_read_markers(&self) -> Result<Vec<ReadMarkerRecord>, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT chat_id, remote_user_id, up_to_message_id, read_at
                  FROM read_markers

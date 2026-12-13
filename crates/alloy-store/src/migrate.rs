@@ -82,6 +82,13 @@ pub(crate) fn configure(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Apply the PRAGMAs every read-only pooled connection needs.
+pub(crate) fn configure_reader(conn: &Connection) -> Result<(), StoreError> {
+    conn.pragma_update(None, "query_only", "ON")?;
+    conn.pragma_update(None, "busy_timeout", 5000)?;
+    Ok(())
+}
+
 /// Bring `conn` to the newest schema version and return it.
 ///
 /// Each pending migration runs in its own transaction, so a failure leaves earlier versions
@@ -161,7 +168,7 @@ pub fn migrate(conn: &mut Connection) -> Result<u32, StoreError> {
 }
 
 /// Newest applied version, 0 for a database without a history table.
-pub(crate) fn current_version(conn: &mut Connection) -> Result<u32, StoreError> {
+pub(crate) fn current_version(conn: &Connection) -> Result<u32, StoreError> {
     let exists: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations')",
         [],

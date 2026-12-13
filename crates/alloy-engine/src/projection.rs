@@ -1260,12 +1260,12 @@ pub async fn paginate_backwards(
             .await
         {
             Ok(page) => {
-                for message in page.items {
-                    if let Err(err) =
-                        crate::actor::apply_message(ctx, &chat.account_id, message, false).await
-                    {
-                        tracing::warn!(chat = %chat.chat_id, error = %err.message, "failed to store older history");
-                    }
+                if !page.items.is_empty()
+                    && let Err(err) =
+                        crate::actor::apply_messages_batch(ctx, &chat.account_id, page.items, false)
+                            .await
+                {
+                    tracing::warn!(chat = %chat.chat_id, error = %err.message, "failed to store older history");
                 }
                 older = ctx
                     .store

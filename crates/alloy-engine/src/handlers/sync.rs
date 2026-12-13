@@ -34,7 +34,10 @@ use alloy_storage::pairing::{
     self, CODE_TTL, DeviceProver, MasterEnvelope, MasterEnvelopeProvider, PairedBundle, PairedPeer,
     PairingError, PairingOffer, PairingTicket,
 };
-use alloy_store::{ChatFlagsUpdate, ChatKind, ChatUpsert, MessageKind, NewMessage};
+use alloy_store::{
+    ChatFlagsUpdate, ChatKind, MessageKind, MirrorChatImport, MirrorImportBatch,
+    MirrorMessageImport, MirrorReadMarkerImport,
+};
 use alloy_sync::device::{DeviceSecretKey, open_master, wrap_master};
 use alloy_sync::keys::MasterKey;
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -1462,106 +1465,63 @@ pub(crate) async fn import_message_mirror(
         }
     }
 
-    let mut local_chats: BTreeMap<String, String> = BTreeMap::new();
-    for chat in &mirror.chats {
-        let Some(account_id) =
-            accounts.get(&(chat.network.clone(), chat.account_remote_id.clone()))
-        else {
-            continue;
-        };
-        let chat_id = match ctx
-            .store
-            .find_chat(account_id, &chat.remote_chat_id)
-            .await
-            .map_err(map_store)?
-        {
-            Some(existing) => existing.chat_id,
-            None => ctx
-                .store
-                .upsert_chat(ChatUpsert {
-                    account_id: account_id.clone(),
-                    remote_chat_id: chat.remote_chat_id.clone(),
-                    kind: chat.kind,
-                    title: chat.title.clone(),
-                    avatar_media_id: None,
-                    last_message_id: None,
-                    last_activity_at: chat.last_activity_at,
-                    parent_remote_chat_id: None,
-                    is_forum: false,
-                })
-                .await
-                .map_err(map_store)?,
-        };
-        let stored = ctx
-            .store
-            .get_chat(&chat_id)
-            .await
-            .map_err(map_store)?
-            .ok_or_else(|| {
-                EngineError::internal_error("the mirrored chat vanished after upsert")
-            })?;
-        if stored.unread_count != chat.unread_count || stored.mention_count != chat.mention_count {
-            ctx.store
-                .set_unread(&chat_id, chat.unread_count, chat.mention_count)
-                .await
-                .map_err(map_store)?;
-        }
-        local_chats.insert(chat.remote_chat_id.clone(), chat_id);
-    }
-
-    for message in &mirror.messages {
-        let Some(chat_id) = local_chats.get(&message.chat_remote_id) else {
-            continue;
-        };
-        let record = ctx
-            .store
-            .upsert_message(NewMessage {
-                chat_id: chat_id.clone(),
-                message_id: Some(message.message_id.clone()),
-                remote_msg_id: message.remote_msg_id.clone(),
-                txn_id: None,
-                sender_remote_id: message.sender_remote_id.clone(),
-                is_own: message.is_own,
-                sent_at: message.sent_at,
-                edited_at: message.edited_at,
-                kind: message.kind,
-                body: message.body.clone(),
-                formatted: message.formatted.clone(),
-                reply_to_message_id: message.reply_to_message_id.clone(),
-                media_id: None,
-                send_state: None,
-                extra: None,
+    let chats: Vec<MirrorChatImport> = mirror
+        .chats
+        .iter()
+        .filter_map(|chat| {
+            let account_id =
+                accounts.get(&(chat.network.clone(), chat.account_remote_id.clone()))?;
+            Some(MirrorChatImport {
+                account_id: account_id.clone(),
+                remote_chat_id: chat.remote_chat_id.clone(),
+                kind: chat.kind,
+                title: chat.title.clone(),
+                last_activity_at: chat.last_activity_at,
+                unread_count: chat.unread_count,
+                mention_count: chat.mention_count,
+                read_markers: chat
+                    .read_markers
+                    .iter()
+                    .map(|marker| MirrorReadMarkerImport {
+                        remote_user_id: marker.remote_user_id.clone(),
+                        up_to_message_id: marker.up_to_message_id.clone(),
+                        read_at: marker.read_at,
+                    })
+                    .collect(),
             })
-            .await
-            .map_err(map_store)?;
-        if let Some(deleted_at) = message.deleted_at
-            && record.deleted_at.is_none()
-        {
-            ctx.store
-                .mark_deleted(&record.message_id, deleted_at)
-                .await
-                .map_err(map_store)?;
-        }
-    }
+        })
+        .collect();
 
-    for chat in &mirror.chats {
-        let Some(chat_id) = local_chats.get(&chat.remote_chat_id) else {
-            continue;
-        };
-        for marker in &chat.read_markers {
-            ctx.store
-                .set_read_marker(
-                    chat_id,
-                    &marker.remote_user_id,
-                    &marker.up_to_message_id,
-                    marker.read_at,
-                )
-                .await
-                .map_err(map_store)?;
-        }
-    }
+    let messages: Vec<MirrorMessageImport> = mirror
+        .messages
+        .iter()
+        .map(|message| MirrorMessageImport {
+            chat_remote_id: message.chat_remote_id.clone(),
+            message_id: message.message_id.clone(),
+            remote_msg_id: message.remote_msg_id.clone(),
+            sender_remote_id: message.sender_remote_id.clone(),
+            is_own: message.is_own,
+            sent_at: message.sent_at,
+            edited_at: message.edited_at,
+            deleted_at: message.deleted_at,
+            kind: message.kind,
+            body: message.body.clone(),
+            formatted: message.formatted.clone(),
+            reply_to_message_id: message.reply_to_message_id.clone(),
+        })
+        .collect();
+
+    let outcome = ctx
+        .store
+        .import_mirror_batch(MirrorImportBatch { chats, messages })
+        .await
+        .map_err(map_store)?;
+
     if !mirror.chats.is_empty() || !mirror.messages.is_empty() {
         ctx.bus.chats();
+        for chat_id in &outcome.affected_chat_ids {
+            ctx.bus.timeline(chat_id);
+        }
     }
     Ok(())
 }
