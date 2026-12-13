@@ -4,14 +4,22 @@
 //! Every test drives the real [`subscribe_room_list`] / [`subscribe_timeline`] against an in-memory
 //! store, so the assertions are about the engine's own registries and event stream, not a mock.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use alloy_connector::fake::{FAKE_CODE, FakeConnector};
+use alloy_connector::{
+    Capabilities, Connector, ConnectorError, ConnectorEvent, HistoryCapabilities, LoginInput,
+    LoginStep, MediaRef, MessageKind as ConnectorMessageKind, Network as ConnectorNetwork,
+    OutgoingMessage, Page, RemoteChat, RemoteMessage, RemoteUser, SendAck, SessionBlob,
+};
 use alloy_engine::EngineContext;
+use alloy_engine::accounts::start_with_connector;
 use alloy_engine::factory::FakeConnectorFactory;
 use alloy_engine::projection::{
-    diff_values, subscribe_room_list, subscribe_room_list_with, subscribe_timeline,
-    subscribe_timeline_with,
+    diff_values, paginate_backwards, subscribe_room_list, subscribe_room_list_with,
+    subscribe_timeline, subscribe_timeline_with,
 };
 use alloy_protocol::{
     AccountId, EngineEvent, RoomId, RoomSummary, SubscriptionId, TimelineItemContent,
@@ -22,7 +30,8 @@ use alloy_store::{
     AccountState, ChatKind, ChatUpsert, MessageKind, Network, NewAccount, NewMessage, Store,
 };
 use tempfile::TempDir;
-use tokio::sync::broadcast;
+use tokio::sync::mpsc::Sender;
+use tokio::sync::{Notify, broadcast};
 
 const KEY: [u8; 32] = [7; 32];
 const WAIT: Duration = Duration::from_secs(10);
@@ -704,4 +713,545 @@ async fn a_room_list_refresh_reads_last_messages_once_for_every_chat() {
         1,
         "three chats with a last message must cost one batched read, not three"
     );
+}
+
+// === Pagination lock release & redundant requery suppression ===
+
+struct DelayedBackfillConnector {
+    inner: Arc<FakeConnector>,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+    pages: std::sync::Mutex<Vec<Page<RemoteMessage>>>,
+}
+
+#[async_trait::async_trait]
+impl Connector for DelayedBackfillConnector {
+    fn network(&self) -> ConnectorNetwork {
+        Connector::network(self.inner.as_ref())
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Connector::capabilities(self.inner.as_ref())
+    }
+
+    async fn begin_login(&self) -> LoginStep {
+        self.inner.begin_login().await
+    }
+
+    async fn submit_login(&self, input: LoginInput) -> LoginStep {
+        self.inner.submit_login(input).await
+    }
+
+    async fn restore(&self, session: SessionBlob) -> Result<RemoteUser, ConnectorError> {
+        self.inner.restore(session).await
+    }
+
+    async fn start(&self, events: Sender<ConnectorEvent>) -> Result<(), ConnectorError> {
+        self.inner.start(events).await
+    }
+
+    async fn stop(&self) -> Result<(), ConnectorError> {
+        self.inner.stop().await
+    }
+
+    async fn list_chats(
+        &self,
+        _cursor: Option<String>,
+        _limit: usize,
+    ) -> Result<Page<RemoteChat>, ConnectorError> {
+        // Keep startup sync empty so tests control the exact chats and backfill timing.
+        Ok(Page {
+            items: Vec::new(),
+            next_cursor: None,
+        })
+    }
+
+    async fn backfill(
+        &self,
+        _remote_chat_id: &str,
+        _before: Option<String>,
+        _limit: usize,
+    ) -> Result<Page<RemoteMessage>, ConnectorError> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        let page = self
+            .pages
+            .lock()
+            .expect("pages lock")
+            .pop()
+            .unwrap_or(Page {
+                items: Vec::new(),
+                next_cursor: None,
+            });
+        Ok(page)
+    }
+
+    async fn send(&self, message: OutgoingMessage) -> Result<SendAck, ConnectorError> {
+        self.inner.send(message).await
+    }
+
+    async fn edit(
+        &self,
+        remote_chat_id: &str,
+        remote_msg_id: &str,
+        body: String,
+        formatted: Option<String>,
+    ) -> Result<(), ConnectorError> {
+        self.inner
+            .edit(remote_chat_id, remote_msg_id, body, formatted)
+            .await
+    }
+
+    async fn delete(
+        &self,
+        remote_chat_id: &str,
+        remote_msg_id: &str,
+        for_everyone: bool,
+    ) -> Result<(), ConnectorError> {
+        self.inner
+            .delete(remote_chat_id, remote_msg_id, for_everyone)
+            .await
+    }
+
+    async fn react(
+        &self,
+        remote_chat_id: &str,
+        remote_msg_id: &str,
+        emoji: &str,
+    ) -> Result<(), ConnectorError> {
+        self.inner.react(remote_chat_id, remote_msg_id, emoji).await
+    }
+
+    async fn unreact(
+        &self,
+        remote_chat_id: &str,
+        remote_msg_id: &str,
+        emoji: &str,
+    ) -> Result<(), ConnectorError> {
+        self.inner
+            .unreact(remote_chat_id, remote_msg_id, emoji)
+            .await
+    }
+
+    async fn mark_read(
+        &self,
+        remote_chat_id: &str,
+        up_to_remote_msg_id: &str,
+    ) -> Result<(), ConnectorError> {
+        self.inner
+            .mark_read(remote_chat_id, up_to_remote_msg_id)
+            .await
+    }
+
+    async fn set_typing(&self, remote_chat_id: &str, typing: bool) -> Result<(), ConnectorError> {
+        self.inner.set_typing(remote_chat_id, typing).await
+    }
+
+    async fn fetch_media(&self, media: &MediaRef, dest_path: &Path) -> Result<u64, ConnectorError> {
+        self.inner.fetch_media(media, dest_path).await
+    }
+
+    async fn logout(&self) -> Result<(), ConnectorError> {
+        self.inner.logout().await
+    }
+}
+
+async fn logged_in_fake() -> Arc<FakeConnector> {
+    let fake = Arc::new(FakeConnector::new());
+    assert!(matches!(fake.begin_login().await, LoginStep::PhoneNumber));
+    let step = fake
+        .submit_login(LoginInput::PhoneNumber {
+            phone: "+15550100".to_string(),
+        })
+        .await;
+    assert!(matches!(step, LoginStep::Code { .. }));
+    let step = fake
+        .submit_login(LoginInput::Code {
+            code: FAKE_CODE.to_string(),
+        })
+        .await;
+    assert!(matches!(step, LoginStep::Done { .. }), "{step:?}");
+    fake
+}
+
+fn remote_text_message(
+    remote_chat_id: &str,
+    remote_msg_id: &str,
+    body: &str,
+    sent_at: i64,
+) -> RemoteMessage {
+    RemoteMessage {
+        remote_chat_id: remote_chat_id.to_string(),
+        remote_msg_id: remote_msg_id.to_string(),
+        txn_id: None,
+        sender_remote_id: "me".to_string(),
+        sender: None,
+        is_own: true,
+        sent_at,
+        edited_at: None,
+        kind: ConnectorMessageKind::Text,
+        body: Some(body.to_string()),
+        formatted: None,
+        reply_to_remote_msg_id: None,
+        media: None,
+        pinned: false,
+    }
+}
+
+fn item_summary(item: &TimelineItemDto) -> String {
+    match &item.content {
+        TimelineItemContent::DayDivider { timestamp_millis } => format!("day:{timestamp_millis}"),
+        TimelineItemContent::TextMessage { body, .. } => format!("msg:{body}"),
+        other => format!("other:{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn paginate_backwards_does_not_block_live_updates_or_resend_and_avoids_requery() {
+    const DAY_MS: i64 = 86_400_000;
+    const DAY1: i64 = 19_600 * DAY_MS;
+    const DAY2: i64 = 19_601 * DAY_MS;
+
+    let harness = Harness::new().await;
+    let account = harness
+        .store
+        .get_account(&harness.account_id.0)
+        .await
+        .expect("get account")
+        .expect("account exists");
+
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let connector: Arc<dyn Connector> = Arc::new(DelayedBackfillConnector {
+        inner: logged_in_fake().await,
+        entered: entered.clone(),
+        release: release.clone(),
+        pages: std::sync::Mutex::new(vec![Page {
+            items: vec![
+                remote_text_message("backfill-room", "rm-old-day2", "old-day2", DAY2 + 1_000),
+                remote_text_message("backfill-room", "rm-old-day1", "old-day1", DAY1 + 5_000),
+            ],
+            next_cursor: None,
+        }]),
+    });
+
+    let runtime = start_with_connector(
+        &harness.ctx,
+        account,
+        connector,
+        None,
+        HistoryCapabilities::default(),
+    )
+    .await
+    .expect("start account");
+
+    let chat_id = harness
+        .store
+        .upsert_chat(ChatUpsert {
+            account_id: harness.account_id.0.clone(),
+            remote_chat_id: "backfill-room".to_string(),
+            kind: ChatKind::Direct,
+            title: Some("Backfill Room".to_string()),
+            avatar_media_id: None,
+            last_message_id: None,
+            last_activity_at: Some(DAY2 + 2_000),
+            parent_remote_chat_id: None,
+            is_forum: false,
+        })
+        .await
+        .expect("insert chat");
+    let room = RoomId(chat_id);
+
+    harness
+        .store
+        .upsert_message(NewMessage {
+            chat_id: room.0.clone(),
+            message_id: None,
+            remote_msg_id: Some("rm-existing-day2".to_string()),
+            txn_id: None,
+            sender_remote_id: "me".to_string(),
+            is_own: true,
+            sent_at: DAY2 + 2_000,
+            edited_at: None,
+            kind: MessageKind::Text,
+            body: Some("existing-day2".to_string()),
+            formatted: None,
+            reply_to_message_id: None,
+            media_id: None,
+            send_state: None,
+            extra: None,
+        })
+        .await
+        .expect("insert existing message");
+
+    let mut events = harness.events();
+    let subscription = subscribe_timeline(&harness.ctx, &room)
+        .await
+        .expect("subscribe timeline");
+    wait_for(&mut events, |event| {
+        matches!(event, EngineEvent::TimelineDiff { subscription_id, diff, .. }
+            if subscription_id == &subscription && matches!(diff.as_ref(), VectorDiffDto::Reset { .. }))
+    })
+    .await;
+
+    let paginate_ctx = harness.ctx.clone();
+    let paginate_room = room.clone();
+    let paginate_task =
+        tokio::spawn(async move { paginate_backwards(&paginate_ctx, &paginate_room, 20).await });
+
+    // Wait until `paginate_backwards` is blocked inside `connector.backfill()`.
+    tokio::time::timeout(WAIT, entered.notified())
+        .await
+        .expect("backfill entered");
+
+    // 1. `resend_projections` must complete immediately while backfill is waiting.
+    tokio::time::timeout(Duration::from_secs(2), harness.ctx.resend_projections())
+        .await
+        .expect("resend_projections must not block on backfill");
+    let reset_event = wait_for(&mut events, |event| {
+        matches!(event, EngineEvent::TimelineDiff { subscription_id, diff, .. }
+            if subscription_id == &subscription && matches!(diff.as_ref(), VectorDiffDto::Reset { .. }))
+    })
+    .await;
+    let EngineEvent::TimelineDiff { diff, .. } = reset_event else {
+        panic!("unexpected event");
+    };
+    assert!(
+        timeline_values(&diff)
+            .iter()
+            .any(|item| matches!(&item.content, TimelineItemContent::TextMessage { body, .. } if body == "existing-day2")),
+        "resend_projections reset must contain the current timeline state"
+    );
+
+    // 2. Live updates must emit immediately while backfill is waiting.
+    harness
+        .store
+        .upsert_message(NewMessage {
+            chat_id: room.0.clone(),
+            message_id: None,
+            remote_msg_id: Some("rm-live-day2".to_string()),
+            txn_id: None,
+            sender_remote_id: "me".to_string(),
+            is_own: true,
+            sent_at: DAY2 + 3_000,
+            edited_at: None,
+            kind: MessageKind::Text,
+            body: Some("live-day2".to_string()),
+            formatted: None,
+            reply_to_message_id: None,
+            media_id: None,
+            send_state: None,
+            extra: None,
+        })
+        .await
+        .expect("insert live message");
+    harness.ctx.bus.timeline(&room.0);
+
+    wait_for(&mut events, |event| match event {
+        EngineEvent::TimelineDiff {
+            subscription_id,
+            diff,
+            ..
+        } => {
+            subscription_id == &subscription
+                && timeline_values(diff).iter().any(|item| {
+                    matches!(&item.content, TimelineItemContent::TextMessage { body, .. } if body == "live-day2")
+                })
+        }
+        _ => false,
+    })
+    .await;
+
+    let requeries_before_finish = harness.ctx.counters.timeline_requeries();
+
+    // Release backfill and let `paginate_backwards` finish.
+    release.notify_one();
+    let result = paginate_task
+        .await
+        .expect("paginate task joined")
+        .expect("paginate succeeded");
+    assert_eq!(result, None, "older rows were prepended");
+
+    // Yield to confirm `run_timeline` was not woken for a redundant full-window query.
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        harness.ctx.counters.timeline_requeries(),
+        requeries_before_finish,
+        "paginate_backwards must not trigger a redundant timeline re-query"
+    );
+
+    // Verify exact merged order and day dividers (cross-day + same-day boundary dedup).
+    let window = harness
+        .ctx
+        .timelines
+        .get(&room.0)
+        .await
+        .expect("window still open");
+    let summaries: Vec<String> = window.items.lock().await.iter().map(item_summary).collect();
+    assert_eq!(
+        summaries,
+        vec![
+            format!("day:{DAY1}"),
+            "msg:old-day1".to_string(),
+            format!("day:{DAY2}"),
+            "msg:old-day2".to_string(),
+            "msg:existing-day2".to_string(),
+            "msg:live-day2".to_string(),
+        ]
+    );
+
+    runtime.abort_tasks();
+}
+
+#[tokio::test]
+async fn unanchored_backfill_deduplicates_live_messages_arriving_in_flight() {
+    const DAY_MS: i64 = 86_400_000;
+    const DAY1: i64 = 19_600 * DAY_MS;
+    const DAY2: i64 = 19_601 * DAY_MS;
+
+    let harness = Harness::new().await;
+    let account = harness
+        .store
+        .get_account(&harness.account_id.0)
+        .await
+        .expect("get account")
+        .expect("account exists");
+
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let connector: Arc<dyn Connector> = Arc::new(DelayedBackfillConnector {
+        inner: logged_in_fake().await,
+        entered: entered.clone(),
+        release: release.clone(),
+        pages: std::sync::Mutex::new(vec![Page {
+            items: vec![
+                remote_text_message("empty-room", "rm-live-day2", "live-day2", DAY2 + 2_000),
+                remote_text_message("empty-room", "rm-old-day1", "old-day1", DAY1 + 1_000),
+            ],
+            next_cursor: None,
+        }]),
+    });
+
+    let runtime = start_with_connector(
+        &harness.ctx,
+        account,
+        connector,
+        None,
+        HistoryCapabilities::default(),
+    )
+    .await
+    .expect("start account");
+
+    let chat_id = harness
+        .store
+        .upsert_chat(ChatUpsert {
+            account_id: harness.account_id.0.clone(),
+            remote_chat_id: "empty-room".to_string(),
+            kind: ChatKind::Direct,
+            title: Some("Empty Room".to_string()),
+            avatar_media_id: None,
+            last_message_id: None,
+            last_activity_at: Some(DAY2 + 2_000),
+            parent_remote_chat_id: None,
+            is_forum: false,
+        })
+        .await
+        .expect("insert chat");
+    let room = RoomId(chat_id);
+
+    let mut events = harness.events();
+    let subscription = subscribe_timeline(&harness.ctx, &room)
+        .await
+        .expect("subscribe timeline");
+    wait_for(&mut events, |event| {
+        matches!(event, EngineEvent::TimelineDiff { subscription_id, diff, .. }
+            if subscription_id == &subscription && matches!(diff.as_ref(), VectorDiffDto::Reset { .. }))
+    })
+    .await;
+
+    let paginate_ctx = harness.ctx.clone();
+    let paginate_room = room.clone();
+    let paginate_task =
+        tokio::spawn(async move { paginate_backwards(&paginate_ctx, &paginate_room, 20).await });
+
+    tokio::time::timeout(WAIT, entered.notified())
+        .await
+        .expect("backfill entered");
+
+    // Live message arrives on the initially empty chat before unanchored backfill finishes.
+    harness
+        .store
+        .upsert_message(NewMessage {
+            chat_id: room.0.clone(),
+            message_id: None,
+            remote_msg_id: Some("rm-live-day2".to_string()),
+            txn_id: None,
+            sender_remote_id: "me".to_string(),
+            is_own: true,
+            sent_at: DAY2 + 2_000,
+            edited_at: None,
+            kind: MessageKind::Text,
+            body: Some("live-day2".to_string()),
+            formatted: None,
+            reply_to_message_id: None,
+            media_id: None,
+            send_state: None,
+            extra: None,
+        })
+        .await
+        .expect("insert live message");
+    harness.ctx.bus.timeline(&room.0);
+
+    wait_for(&mut events, |event| match event {
+        EngineEvent::TimelineDiff {
+            subscription_id,
+            diff,
+            ..
+        } => {
+            subscription_id == &subscription
+                && timeline_values(diff).iter().any(|item| {
+                    matches!(&item.content, TimelineItemContent::TextMessage { body, .. } if body == "live-day2")
+                })
+        }
+        _ => false,
+    })
+    .await;
+
+    let requeries_before_finish = harness.ctx.counters.timeline_requeries();
+
+    release.notify_one();
+    let result = paginate_task
+        .await
+        .expect("paginate task joined")
+        .expect("paginate succeeded");
+    assert_eq!(result, None, "older message was prepended");
+
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        harness.ctx.counters.timeline_requeries(),
+        requeries_before_finish
+    );
+
+    let window = harness
+        .ctx
+        .timelines
+        .get(&room.0)
+        .await
+        .expect("window still open");
+    let summaries: Vec<String> = window.items.lock().await.iter().map(item_summary).collect();
+    assert_eq!(
+        summaries,
+        vec![
+            format!("day:{DAY1}"),
+            "msg:old-day1".to_string(),
+            format!("day:{DAY2}"),
+            "msg:live-day2".to_string(),
+        ]
+    );
+
+    runtime.abort_tasks();
 }

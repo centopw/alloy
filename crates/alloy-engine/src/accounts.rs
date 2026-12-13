@@ -1198,7 +1198,7 @@ pub async fn initial_sync(ctx: &EngineContext, runtime: &AccountRuntime) {
         };
         if !page.items.is_empty()
             && let Err(err) =
-                crate::actor::apply_messages_batch(ctx, account_id, page.items, false).await
+                crate::actor::apply_messages_batch(ctx, account_id, page.items, false, true).await
         {
             tracing::warn!(chat = %chat.chat_id, error = %err.message, "failed to store history");
         }
@@ -1302,7 +1302,7 @@ pub(crate) async fn repair_archive_media(ctx: &EngineContext, runtime: &AccountR
             // `apply_messages_batch` emits the room list and timeline change once for the page,
             // so repaired messages become visible as soon as the page lands.
             if let Err(err) =
-                crate::actor::apply_messages_batch(ctx, account_id, page.items, false).await
+                crate::actor::apply_messages_batch(ctx, account_id, page.items, false, true).await
             {
                 all_completed = false;
                 tracing::warn!(
