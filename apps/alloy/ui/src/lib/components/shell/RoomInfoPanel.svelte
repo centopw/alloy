@@ -18,7 +18,7 @@
   import type { RoomMemberDto } from '$lib/generated';
   import type { MenuItem } from '$lib/stores/contextmenu.svelte';
   import { contextmenu } from '$lib/platform/contextmenu';
-  import { Avatar, Button, SegmentedControl, TextArea } from '../common';
+  import { Avatar, Button, IconButton, SegmentedControl, TextArea } from '../common';
   import RoomSearchPanel from './RoomSearchPanel.svelte';
 
   import { t } from '$lib/i18n';
@@ -481,15 +481,12 @@
   }}
 >
   <header class="bar">
-    <button
-      type="button"
-      class="icon-btn"
-      aria-label={viewport.isPhone ? t('common-back') : t('room-info-panel-close-room-info')}
+    <IconButton
+      icon={viewport.isPhone ? ChevronLeft : X}
+      ariaLabel={viewport.isPhone ? t('common-back') : t('room-info-panel-close-room-info')}
       title={viewport.isPhone ? t('common-back') : t('room-info-panel-close-room-info')}
       onclick={onclose}
-    >
-      <Icon icon={viewport.isPhone ? ChevronLeft : X} size={20} />
-    </button>
+    />
     <h2 class="title">{title}</h2>
     {#if onsearch && view === 'overview'}
       <Button variant="ghost" size="sm" onclick={onsearch}>{t('chat-header-search-in-room')}</Button>
@@ -732,29 +729,6 @@
     white-space: nowrap;
     font-size: var(--alloy-typography-size-lg);
     font-weight: var(--alloy-typography-weight-semibold);
-  }
-  .icon-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--alloy-radii-sm);
-    background: transparent;
-    color: var(--alloy-color-text-secondary);
-    cursor: pointer;
-  }
-  @media (hover: hover) {
-    .icon-btn:hover {
-      background: var(--alloy-glass-control);
-      color: var(--alloy-color-text-primary);
-    }
-  }
-  .icon-btn:active {
-    background: var(--alloy-glass-control-hover);
-    color: var(--alloy-color-text-primary);
   }
   .inspector-tabs {
     display: flex;
@@ -1074,7 +1048,6 @@
       opacity: 1;
     }
   }
-  .icon-btn:focus-visible,
   .tile:focus-visible,
   .member:focus-visible,
   .note-read:focus-visible {
@@ -1087,10 +1060,6 @@
     .note-read,
     .tile {
       min-height: var(--alloy-touch-target, 44px);
-    }
-    .icon-btn {
-      width: var(--alloy-touch-target, 44px);
-      height: var(--alloy-touch-target, 44px);
     }
   }
 </style>

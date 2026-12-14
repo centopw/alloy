@@ -24,8 +24,14 @@ pub struct SidecarConfig {
     pub request_timeout: Duration,
     /// How long the sidecar may take to send `hello` after the process starts.
     pub hello_timeout: Duration,
-    /// How many automatic restarts are allowed inside a rolling ten-minute window.
+    /// How many automatic restarts are allowed inside [`Self::restart_window`].
+    ///
+    /// Once this budget is full, the supervisor waits for the oldest restart to leave the rolling
+    /// window before launching again rather than giving up permanently. Setting `0` disables
+    /// automatic restarts altogether.
     pub max_restarts: u32,
+    /// Rolling window for [`Self::max_restarts`]. Defaults to ten minutes.
+    pub restart_window: Duration,
 }
 
 impl SidecarConfig {
@@ -40,6 +46,7 @@ impl SidecarConfig {
             request_timeout: Duration::from_secs(60),
             hello_timeout: Duration::from_secs(10),
             max_restarts: 5,
+            restart_window: Duration::from_secs(10 * 60),
         }
     }
 }

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use alloy_protocol::{EngineCommand, EngineResponse};
 use alloy_store::{AccountRecord, AccountState as StoreAccountState};
 
-use crate::accounts::start_stored_account;
+use crate::accounts::{start_stored_account, start_wake_watcher};
 use crate::context::EngineContext;
 use crate::error::{EngineError, map_store};
 use crate::sink::EventSink;
@@ -241,6 +241,9 @@ impl AppEngine {
 /// not connected" until account 1 finished. `start_stored_account` serialises per account, so two
 /// passes over the same account still cannot double-start it.
 pub(crate) async fn restore_accounts(ctx: &EngineContext) -> Result<(), EngineError> {
+    if ctx.background {
+        start_wake_watcher(ctx).await;
+    }
     let records = ctx.store.list_accounts().await.map_err(map_store)?;
     let accounts: Vec<AccountRecord> = records
         .into_iter()

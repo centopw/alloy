@@ -135,6 +135,9 @@ struct PoolRuntime {
     pump: Option<JoinHandle<()>>,
     /// Control channel to the running update pump (checkpoint flush and liveness re-verify).
     commands: Option<Sender<PumpCommand>>,
+    /// Generation whose stalled request the pump has already been told about, so duplicate
+    /// timeouts on the same pool signal once instead of queueing a rebuild each.
+    rebuild_signalled_for: Option<u64>,
 }
 
 impl Drop for PoolRuntime {
@@ -208,8 +211,20 @@ impl TelegramConnector {
 
     /// Locks `inner` only long enough to ensure a live pool exists and clone its `Client`,
     /// releasing the mutex before any network I/O.
+    ///
+    /// A dead runner is not replaced while its pump is still alive: the pump owns recovery for its
+    /// pool (it sees `Dropped` and rebuilds), and replacing the pool here would tear its stream down
+    /// under it. The request itself fails as a retryable network error instead.
     async fn client(&self) -> Result<ClientHandle, ConnectorError> {
         let mut inner = self.inner.lock().await;
+        if let Some(pool) = inner.pool.as_ref()
+            && pool.runner.is_finished()
+            && pool.pump.as_ref().is_some_and(|pump| !pump.is_finished())
+        {
+            return Err(ConnectorError::Network {
+                message: "the telegram connection is restarting".to_string(),
+            });
+        }
         Ok(self.ensure_pool(&mut inner))
     }
 
@@ -257,6 +272,7 @@ impl TelegramConnector {
             updates: Some(updates),
             pump: None,
             commands: None,
+            rebuild_signalled_for: None,
         });
         ClientHandle { client, generation }
     }
@@ -433,9 +449,49 @@ impl TelegramConnector {
             .map_err(map_rpc_timeout)
     }
 
-    /// Drops the pool if it still matches `generation`, and restarts the update pump when a sink is
-    /// still attached so recovery begins on a clean socket.
+    /// Reacts to a request that timed out on `generation`.
+    ///
+    /// A live pump owns the stream and the retry schedule, so it is told to rebuild the pool itself
+    /// instead of having its stream torn down under it (the reason the pump never exits on its own
+    /// here). Without a live pump the pool is dropped and the pump restarted once; when that restart
+    /// fails nothing else retries, so the sink is told `Disconnected` rather than being left on
+    /// `Connecting` forever.
     async fn reset_pool_if_generation(&self, generation: u64, reason: &str) {
+        self.reset_pool_if_generation_with(generation, reason, || self.ensure_pump())
+            .await;
+    }
+
+    async fn reset_pool_if_generation_with<F, Fut>(&self, generation: u64, reason: &str, restart: F)
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<bool, ConnectorError>>,
+    {
+        let live = {
+            let mut inner = self.inner.lock().await;
+            let Some(runtime) = inner.pool.as_mut() else {
+                return;
+            };
+            if runtime.generation != generation {
+                return;
+            }
+            let live_pump = runtime
+                .pump
+                .as_ref()
+                .is_some_and(|pump| !pump.is_finished());
+            if live_pump && runtime.rebuild_signalled_for != Some(generation) {
+                runtime.rebuild_signalled_for = Some(generation);
+                if let Some(commands) = runtime.commands.as_ref() {
+                    // A full queue needs no retry: the pump is busy, and its own watchdog still
+                    // covers a stalled socket.
+                    let _ = commands.try_send(PumpCommand::Rebuild(reason.to_string()));
+                }
+            }
+            live_pump
+        };
+        if live {
+            return;
+        }
+
         let had_pump = {
             let mut inner = self.inner.lock().await;
             let Some(runtime) = inner.pool.as_ref() else {
@@ -448,21 +504,30 @@ impl TelegramConnector {
             drop_pool(&mut inner);
             had_pump
         };
-        if had_pump && self.shared.has_sink() {
+        if !had_pump || !self.shared.has_sink() {
+            return;
+        }
+        self.shared
+            .emit(ConnectorEvent::Connection {
+                state: ConnectionState::Offline {
+                    reason: reason.to_string(),
+                    attempt: Some(1),
+                    next_retry_millis: None,
+                },
+            })
+            .await;
+        if !self.shared.has_sink() {
+            return;
+        }
+        if let Err(error) = restart().await {
+            warn!(error = %error, "cannot restart telegram update pump after pool reset");
             self.shared
                 .emit(ConnectorEvent::Connection {
-                    state: ConnectionState::Offline {
-                        reason: reason.to_string(),
-                        attempt: Some(1),
-                        next_retry_millis: None,
+                    state: ConnectionState::Disconnected {
+                        reason: format!("cannot restart the telegram connection: {error}"),
                     },
                 })
                 .await;
-            if self.shared.has_sink()
-                && let Err(error) = self.ensure_pump().await
-            {
-                warn!(error = %error, "cannot restart telegram update pump after pool reset");
-            }
         }
     }
 
@@ -1551,7 +1616,8 @@ impl Connector for TelegramConnector {
             None
         };
         // When reusing an already-running pump for a fresh sink, ask it to re-verify liveness so
-        // `Online` is only reported once the connection and pump are proven live.
+        // `Online` is only reported once the connection and pump are proven live. A full queue is
+        // harmless: the queued verifies run in order and re-probe.
         if let Some(commands) = verify_existing {
             let _ = commands.try_send(PumpCommand::VerifyLiveness);
         }
@@ -2701,15 +2767,11 @@ where
     let new_stream = match stream_result {
         Ok(stream) => stream,
         Err(error) => {
+            // Only the replacement pool goes away. The pool this pump already owns stays, both
+            // when the failure is the current generation's (offline catch-up) and when a newer
+            // generation replaced it: the next retry needs a pool to replace, and dropping the
+            // only one would leave the pump unable to rebuild until the app restarts.
             drop(pending);
-            let mut inner = inner_arc.lock().await;
-            if inner
-                .pool
-                .as_ref()
-                .is_some_and(|runtime| runtime.generation == expected_generation)
-            {
-                drop_pool(&mut inner);
-            }
             return Err(error);
         }
     };
@@ -2737,6 +2799,8 @@ where
         runtime.handle = handle;
         runtime.runner = new_runner;
         runtime.updates = None;
+        // A rebuilt pool may be reported as stalled again by a fresh timeout.
+        runtime.rebuild_signalled_for = None;
     }
     Ok((new_client, new_stream, new_generation))
 }
@@ -3350,6 +3414,349 @@ mod tests {
         assert!(!connector.shared.has_sink(), "stop() must clear sink");
     }
 
+    /// Kills the pool runner the way a lost network stack does, and waits for it to be gone.
+    async fn kill_pool_runner(connector: &TelegramConnector) -> u64 {
+        let (runner, generation) = {
+            let mut inner = connector.inner.lock().await;
+            let runtime = inner.pool.as_mut().expect("pool");
+            runtime.runner.abort();
+            (
+                std::mem::replace(&mut runtime.runner, tokio::spawn(async {})),
+                runtime.generation,
+            )
+        };
+        let _ = runner.await;
+        generation
+    }
+
+    /// Waits (bounded) until `check` holds on the connector state.
+    async fn wait_for<F>(connector: &TelegramConnector, limit: Duration, what: &str, check: F)
+    where
+        F: Fn(&Inner) -> bool,
+    {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            if check(&*connector.inner.lock().await) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Drains events until one matches, or the timeout expires.
+    async fn next_matching(
+        events: &mut mpsc::Receiver<ConnectorEvent>,
+        limit: Duration,
+        what: &str,
+        matches: impl Fn(&ConnectorEvent) -> bool,
+    ) -> ConnectorEvent {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match tokio::time::timeout(left, events.recv()).await {
+                Ok(Some(event)) if matches(&event) => return event,
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("event channel closed while waiting for {what}"),
+                Err(_) => panic!("timed out waiting for {what}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn dead_runner_request_fails_fast_and_the_pump_rebuilds_without_start() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        let (tx, _rx) = mpsc::channel(32);
+        connector.start(tx).await.expect("start");
+        let gen1 = kill_pool_runner(&connector).await;
+
+        // The engine calls `start()` once per session. A request that finds the runner gone must not
+        // replace the pool under the live pump: it fails as a retryable network error, and the pump
+        // rebuilds on its own (see the next test).
+        let error = connector
+            .client()
+            .await
+            .err()
+            .expect("a request on a dead runner must fail instead of replacing the pool");
+        assert!(
+            matches!(&error, ConnectorError::Network { message } if message.contains("restarting")),
+            "expected a retryable Network error, got {error:?}"
+        );
+        {
+            let inner = connector.inner.lock().await;
+            let pool = inner.pool.as_ref().expect("pool");
+            assert_eq!(
+                pool.generation, gen1,
+                "the request must leave the pump's pool alone"
+            );
+        }
+        wait_for(
+            &connector,
+            Duration::from_secs(5),
+            "the pump to replace the dead pool",
+            |inner| {
+                inner.pool.as_ref().is_some_and(|pool| {
+                    pool.generation > gen1
+                        && pool.pump.as_ref().is_some_and(|pump| !pump.is_finished())
+                })
+            },
+        )
+        .await;
+        connector.stop().await.expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn duplicate_stalled_pool_reports_rebuild_once() {
+        let connector = Arc::new(logged_in_local_connector().await.0);
+        let (tx, mut rx) = mpsc::channel(32);
+        connector.start(tx).await.expect("start");
+        let gen1 = {
+            let mut inner = connector.inner.lock().await;
+            let pool = inner.pool.as_mut().expect("pool");
+            pool.generation
+        };
+
+        // Nine concurrent request timeouts on the same generation must produce one report and one
+        // rebuild, not nine: each extra Rebuild would cut the served countdown short and replace
+        // the generation the previous one just built.
+        let mut callers = Vec::new();
+        for _ in 0..9 {
+            let connector = Arc::clone(&connector);
+            callers.push(tokio::spawn(async move {
+                connector
+                    .reset_pool_if_generation(gen1, "telegram request timed out")
+                    .await;
+            }));
+        }
+        for caller in callers {
+            caller.await.expect("reset task");
+        }
+
+        let offline = next_matching(
+            &mut rx,
+            Duration::from_secs(3),
+            "one Offline for the stalled pool",
+            |event| {
+                matches!(
+                    event,
+                    ConnectorEvent::Connection {
+                        state: ConnectionState::Offline { .. }
+                    }
+                )
+            },
+        )
+        .await;
+        assert!(
+            matches!(
+                offline,
+                ConnectorEvent::Connection {
+                    state: ConnectionState::Offline {
+                        attempt: Some(1),
+                        next_retry_millis: Some(_),
+                        ..
+                    }
+                }
+            ),
+            "expected a single served countdown, got {offline:?}"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), rx.recv())
+                .await
+                .is_err(),
+            "no second Offline may follow a coalesced report"
+        );
+
+        wait_for(
+            &connector,
+            Duration::from_secs(5),
+            "the pump to rebuild once",
+            |inner| {
+                inner.pool.as_ref().is_some_and(|pool| {
+                    pool.generation > gen1
+                        && pool.pump.as_ref().is_some_and(|pump| !pump.is_finished())
+                })
+            },
+        )
+        .await;
+        let gen2 = {
+            let inner = connector.inner.lock().await;
+            inner.pool.as_ref().expect("pool").generation
+        };
+        assert_eq!(
+            gen2,
+            gen1 + 1,
+            "nine reports on one generation must rebuild it exactly once"
+        );
+        connector.stop().await.expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn dead_pool_runner_lets_the_pump_rebuild_on_its_own() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        let (tx, mut rx) = mpsc::channel(32);
+        connector.start(tx).await.expect("start");
+        let gen1 = kill_pool_runner(&connector).await;
+
+        // No request is made: grammers answers `Dropped` on the dead pool, and the pump must rebuild
+        // instead of retrying the same dead client forever.
+        wait_for(
+            &connector,
+            Duration::from_secs(5),
+            "the pump to rebuild the dead pool",
+            |inner| {
+                inner.pool.as_ref().is_some_and(|pool| {
+                    pool.generation > gen1
+                        && pool.pump.as_ref().is_some_and(|pump| !pump.is_finished())
+                })
+            },
+        )
+        .await;
+
+        next_matching(
+            &mut rx,
+            Duration::from_secs(2),
+            "Offline before the rebuild",
+            |event| {
+                matches!(
+                    event,
+                    ConnectorEvent::Connection {
+                        state: ConnectionState::Offline {
+                            attempt: Some(1),
+                            next_retry_millis: Some(_),
+                            ..
+                        }
+                    }
+                )
+            },
+        )
+        .await;
+        connector.stop().await.expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn stalled_request_lets_the_live_pump_rebuild_and_keep_its_stream() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        let (tx, mut rx) = mpsc::channel(32);
+        connector.start(tx).await.expect("start");
+        let gen1 = {
+            let inner = connector.inner.lock().await;
+            inner.pool.as_ref().expect("pool").generation
+        };
+
+        connector
+            .reset_pool_if_generation(gen1, "telegram request timed out")
+            .await;
+
+        // The pump owns the stream and the schedule: it reports the stall with a countdown it
+        // serves, then rebuilds the pool itself.
+        let offline = next_matching(
+            &mut rx,
+            Duration::from_secs(3),
+            "the pump to report the stall",
+            |event| {
+                matches!(
+                    event,
+                    ConnectorEvent::Connection {
+                        state: ConnectionState::Offline {
+                            next_retry_millis: Some(_),
+                            ..
+                        }
+                    }
+                )
+            },
+        )
+        .await;
+        assert!(
+            matches!(
+                &offline,
+                ConnectorEvent::Connection {
+                    state: ConnectionState::Offline { reason, .. }
+                } if reason.contains("timed out")
+            ),
+            "expected the request-timeout reason, got {offline:?}"
+        );
+        wait_for(
+            &connector,
+            Duration::from_secs(5),
+            "the pump to rebuild the stalled pool",
+            |inner| {
+                inner.pool.as_ref().is_some_and(|pool| {
+                    pool.generation > gen1
+                        && pool.pump.as_ref().is_some_and(|pump| !pump.is_finished())
+                })
+            },
+        )
+        .await;
+        connector.stop().await.expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn failed_pump_restart_after_a_pool_reset_reports_disconnected() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        let (tx, mut rx) = mpsc::channel(32);
+        connector.start(tx).await.expect("start");
+        let gen1 = {
+            let mut inner = connector.inner.lock().await;
+            let pool = inner.pool.as_mut().expect("pool");
+            // A finished handle keeps "a pump existed" true while nothing is running.
+            let done = tokio::spawn(async {});
+            while !done.is_finished() {
+                tokio::task::yield_now().await;
+            }
+            pool.pump = Some(done);
+            pool.generation
+        };
+
+        connector
+            .reset_pool_if_generation_with(gen1, "telegram request timed out", || async {
+                Err(ConnectorError::Network {
+                    message: "catch-up failed".to_string(),
+                })
+            })
+            .await;
+
+        next_matching(&mut rx, Duration::from_secs(1), "Offline", |event| {
+            matches!(
+                event,
+                ConnectorEvent::Connection {
+                    state: ConnectionState::Offline {
+                        attempt: Some(1),
+                        next_retry_millis: None,
+                        ..
+                    }
+                }
+            )
+        })
+        .await;
+        let disconnected = next_matching(
+            &mut rx,
+            Duration::from_secs(1),
+            "Disconnected once nothing retries",
+            |event| {
+                matches!(
+                    event,
+                    ConnectorEvent::Connection {
+                        state: ConnectionState::Disconnected { .. }
+                    }
+                )
+            },
+        )
+        .await;
+        assert!(
+            matches!(
+                &disconnected,
+                ConnectorEvent::Connection {
+                    state: ConnectionState::Disconnected { reason }
+                } if reason.contains("catch-up failed")
+            ),
+            "expected the restart failure to be named, got {disconnected:?}"
+        );
+        connector.stop().await.expect("cleanup");
+    }
+
     #[tokio::test]
     async fn start_after_stop_spawns_new_pool_and_pump_without_faking_online() {
         let (connector, _listener) = logged_in_local_connector().await;
@@ -3569,19 +3976,20 @@ mod tests {
             "stalled RPC must time out as Network error, got {result:?}"
         );
 
-        let gen_after = {
-            let inner = connector.inner.lock().await;
-            inner.pool.as_ref().expect("rebuilt pool").generation
-        };
-        assert!(
-            gen_after > gen_before,
-            "stalled RPC timeout must reset and rebuild the pool"
-        );
-
-        let offline = tokio::time::timeout(Duration::from_secs(1), rx.recv())
-            .await
-            .expect("offline event")
-            .expect("channel open");
+        // The live pump owns the stream and the schedule, so the timeout is reported to it instead
+        // of tearing its pool down under it; the pump rebuilds on its own backoff.
+        let offline = next_matching(&mut rx, Duration::from_secs(3), "offline event", |event| {
+            matches!(
+                event,
+                ConnectorEvent::Connection {
+                    state: ConnectionState::Offline {
+                        next_retry_millis: Some(_),
+                        ..
+                    }
+                }
+            )
+        })
+        .await;
         assert!(
             matches!(
                 offline,
@@ -3591,6 +3999,18 @@ mod tests {
             ),
             "expected Offline after pool reset, got {offline:?}"
         );
+        wait_for(
+            &connector,
+            Duration::from_secs(5),
+            "the pump to rebuild the timed-out pool",
+            |inner| {
+                inner.pool.as_ref().is_some_and(|pool| {
+                    pool.generation > gen_before
+                        && pool.pump.as_ref().is_some_and(|pump| !pump.is_finished())
+                })
+            },
+        )
+        .await;
 
         connector.stop().await.expect("cleanup");
     }
@@ -3847,7 +4267,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rebuild_pool_for_pump_timeout_drops_matching_generation_and_preserves_newer() {
+    async fn rebuild_pool_for_pump_failure_keeps_the_pool_and_preserves_newer() {
         let (connector, _listener) = logged_in_local_connector().await;
         let connector = Arc::new(connector);
         let (tx, _rx) = mpsc::channel(32);
@@ -3859,7 +4279,8 @@ mod tests {
         };
         let weak = Arc::downgrade(&connector.inner);
 
-        // Case 1: timeout drops the matching pool generation.
+        // Case 1: a failed catch-up (still offline) keeps the pool the pump owns, so its next
+        // retry has a pool to replace instead of dying on "pool stopped" until an app restart.
         let err = rebuild_pool_for_pump_with(
             &connector.shared,
             &weak,
@@ -3876,11 +4297,19 @@ mod tests {
         );
         {
             let inner = connector.inner.lock().await;
-            assert!(
-                inner.pool.is_none() && inner.client.is_none(),
-                "timed-out rebuild must drop the matching pool generation"
-            );
+            let pool = inner
+                .pool
+                .as_ref()
+                .expect("a failed rebuild must keep the pool for the next retry");
+            assert_eq!(pool.generation, gen1, "the kept pool must be the same one");
         }
+        let (_, _, gen2) = rebuild_pool_for_pump(&connector.shared, &weak, gen1)
+            .await
+            .expect("the retry after a failed rebuild must be able to rebuild");
+        assert!(
+            gen2 > gen1,
+            "the retry must replace the kept pool, got {gen1} -> {gen2}"
+        );
 
         // Case 2: if a newer pool replaced the generation before timeout, keep the newer pool.
         let (tx2, _rx2) = mpsc::channel(32);

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { Icon, Search, X, ChevronLeft, Copy, CornerUpLeft, User } from '$lib/icons';
+  import { Search, X, ChevronLeft, Copy, CornerUpLeft, User } from '$lib/icons';
   import Avatar from '../common/Avatar.svelte';
+  import IconButton from '../common/IconButton.svelte';
   import UserName from '../common/UserName.svelte';
   import TextField from '../common/TextField.svelte';
   import Select from '../common/Select.svelte';
@@ -208,15 +209,12 @@
   <aside class="panel" aria-label={t('room-search-panel-search-in-room')} onkeydown={onpanelKeydown}>
     <header class="bar">
       <h2 class="title">{t('room-search-panel-search-in')} {title}</h2>
-      <button
-        type="button"
-        class="icon-btn"
-        aria-label={viewport.isPhone ? t('common-back') : t('room-search-panel-close-search')}
+      <IconButton
+        icon={viewport.isPhone ? ChevronLeft : X}
+        ariaLabel={viewport.isPhone ? t('common-back') : t('room-search-panel-close-search')}
         title={viewport.isPhone ? t('common-back') : t('room-search-panel-close-search')}
         onclick={onclose}
-      >
-        <Icon icon={viewport.isPhone ? ChevronLeft : X} size={20} />
-      </button>
+      />
     </header>
     {@render searchContent()}
   </aside>
@@ -260,31 +258,6 @@
     white-space: nowrap;
     font-size: var(--alloy-typography-size-lg);
     font-weight: var(--alloy-typography-weight-semibold);
-  }
-
-  .icon-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--alloy-radii-sm);
-    background: transparent;
-    color: var(--alloy-color-text-secondary);
-    cursor: pointer;
-  }
-
-  @media (hover: hover) {
-    .icon-btn:hover {
-      background: var(--alloy-glass-control);
-      color: var(--alloy-color-text-primary);
-    }
-  }
-  .icon-btn:active {
-    background: var(--alloy-glass-control-hover);
-    color: var(--alloy-color-text-primary);
   }
 
   .controls {
@@ -420,12 +393,5 @@
   .action:disabled {
     opacity: 0.6;
     cursor: progress;
-  }
-
-  @media (max-width: 899px), (pointer: coarse) {
-    .icon-btn {
-      width: var(--alloy-touch-target, 44px);
-      height: var(--alloy-touch-target, 44px);
-    }
   }
 </style>

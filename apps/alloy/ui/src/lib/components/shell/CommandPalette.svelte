@@ -11,6 +11,7 @@
   import { roomsStore, roomTitle } from '$lib/stores/rooms.svelte';
   import { pushBack } from '$lib/platform/backstack';
   import { handleModalTabKey } from '$lib/platform/focusTrap';
+  import { portal } from '$lib/platform/portal';
 
   import { t } from '$lib/i18n';
   interface Props {
@@ -175,7 +176,7 @@
 
 {#if open}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="backdrop" onclick={() => closeAndRestore()}>
+  <div class="backdrop" use:portal onclick={() => closeAndRestore()}>
     <div
       class="palette"
       role="dialog"

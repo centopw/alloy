@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{Mutex, mpsc::Sender, oneshot};
+use tokio::task::AbortHandle;
 use tokio::time::{sleep, timeout};
 
 use crate::config::SidecarConfig;
@@ -28,10 +29,6 @@ use crate::process::{self, Launched, LineRead, MAX_LINE_BYTES};
 
 /// Events the sidecar emits before the host calls `start` are kept for the first `start` call.
 const MAX_QUEUED_EVENTS: usize = 1024;
-
-/// Restart attempts are counted in this rolling window, so a stable process never runs out of
-/// restarts while a crash loop exhausts them quickly.
-const RESTART_WINDOW: Duration = Duration::from_secs(10 * 60);
 
 /// How long `stop` waits for the child to exit after stdin closes.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
@@ -91,10 +88,57 @@ struct State {
     auto_restart: bool,
     /// The newest session blob seen from `restore`, a completed login, or `session_updated`.
     session: Option<SessionBlob>,
+    /// Whether the current child process has restored `session` (or has no session yet).
+    session_restored: bool,
+    /// Whether regular data calls are allowed on the current child process.
+    ///
+    /// Stays `false` while a process is starting (`restore` + `start`, including E2EE setup) or
+    /// tearing down (`stop`), so concurrent data calls fail with retryable `Network` instead of
+    /// racing startup/teardown and triggering false `Unauthorized` termination.
+    data_ready: bool,
+    /// Bumped on every `install`, `start`, and `stop` transition so a finishing `start` cannot
+    /// re-enable `data_ready` after a concurrent `stop` began.
+    lifecycle_epoch: u64,
     /// Set by [`Runtime::logout`]: the account is signed out, so every data call is rejected with
     /// `Unauthorized` instead of relaunching a process with no session to restore.
     logged_out: bool,
     restarts: VecDeque<Instant>,
+    /// Bumped whenever supervision is replaced or cancelled (`disconnect`, `stop`, `start`), so a
+    /// sleeping `restart_loop` from an earlier outage cannot touch a newer process.
+    supervisor_epoch: u64,
+    /// Abort handle of the active `restart_loop` task, if any.
+    supervisor_abort: Option<AbortHandle>,
+}
+
+/// Delay decision before sleeping for a relaunch.
+enum RestartDelay {
+    /// A slot is available now; sleep the normal exponential backoff before claiming at launch.
+    Normal(Duration),
+    /// The rolling window is full; sleep at least this long until the oldest slot leaves it.
+    Cooldown(Duration),
+    /// Automatic restarts are disabled (`max_restarts == 0`).
+    Disabled,
+}
+
+/// Outcome of claiming a slot in the rolling restart window at launch time.
+enum RestartSlot {
+    /// A slot was claimed; the caller may launch now.
+    Claimed,
+    /// The rolling window is still full; wait again.
+    Cooldown,
+    /// Automatic restarts are disabled (`max_restarts == 0`).
+    Disabled,
+}
+
+/// Supersedes any previous `restart_loop`, aborting its task unless this runs on that same task.
+fn cancel_supervisor(state: &mut State) -> u64 {
+    state.supervisor_epoch = state.supervisor_epoch.wrapping_add(1);
+    if let Some(previous) = state.supervisor_abort.take()
+        && tokio::task::try_id() != Some(previous.id())
+    {
+        previous.abort();
+    }
+    state.supervisor_epoch
 }
 
 /// Tears the child down when the last handle to the runtime goes, so a connector dropped without
@@ -109,6 +153,9 @@ struct State {
 impl Drop for Runtime {
     fn drop(&mut self) {
         let state = self.state.get_mut();
+        if let Some(abort) = state.supervisor_abort.take() {
+            abort.abort();
+        }
         state.writer.take();
         if let Some(mut child) = state.child.take()
             && let Err(error) = child.start_kill()
@@ -134,8 +181,13 @@ impl Default for State {
             started: false,
             auto_restart: true,
             session: None,
+            session_restored: true,
+            data_ready: true,
+            lifecycle_epoch: 0,
             logged_out: false,
             restarts: VecDeque::new(),
+            supervisor_epoch: 0,
+            supervisor_abort: None,
         }
     }
 }
@@ -207,6 +259,12 @@ impl Runtime {
         let (generation, replaced_child, replaced_writer) = {
             let mut state = self.state.lock().await;
             state.generation += 1;
+            state.lifecycle_epoch = state.lifecycle_epoch.wrapping_add(1);
+            // A freshly launched process for an account that already has a session cannot serve
+            // data calls until `restore` (and `start` when started) succeeds on this generation.
+            let has_session = state.session.is_some();
+            state.session_restored = !has_session;
+            state.data_ready = !has_session;
             let replaced_child = state.child.replace(child);
             let replaced_writer = state.writer.replace(Arc::new(Mutex::new(stdin)));
             (state.generation, replaced_child, replaced_writer)
@@ -375,17 +433,19 @@ impl Runtime {
 
     /// Fails the pending calls, reports the transport as offline, and restarts when allowed.
     async fn disconnect(self: &Arc<Self>, generation: u64, failure: Failure) {
-        let (child, writer, pending, auto_restart) = {
+        let (child, writer, pending, auto_restart, epoch) = {
             let mut state = self.state.lock().await;
             if state.generation != generation {
                 return;
             }
             state.generation += 1;
+            let epoch = cancel_supervisor(&mut state);
             (
                 state.child.take(),
                 state.writer.take(),
                 std::mem::take(&mut state.pending),
                 state.auto_restart,
+                epoch,
             )
         };
         drop(writer);
@@ -406,24 +466,51 @@ impl Runtime {
             let _ = sender.send(Err(error.clone()));
         }
 
-        self.deliver(ConnectorEvent::Connection {
-            // The transport just closed. The relaunch loop below counts its own attempts and
-            // reports them, and only it knows each backoff step, so this first report names
-            // neither.
-            state: ConnectionState::Offline {
-                reason,
-                attempt: None,
-                next_retry_millis: None,
-            },
-        })
-        .await;
+        if auto_restart && self.config.max_restarts > 0 {
+            self.deliver_for_epoch(
+                epoch,
+                ConnectorEvent::Connection {
+                    // The transport just closed. The relaunch loop below counts its own attempts
+                    // and reports them, and only it knows each backoff step, so this first report
+                    // names neither.
+                    state: ConnectionState::Offline {
+                        reason,
+                        attempt: None,
+                        next_retry_millis: None,
+                    },
+                },
+            )
+            .await;
 
-        if auto_restart {
-            tokio::spawn(self.restart_loop());
+            if !self.is_current_supervisor(epoch).await {
+                return;
+            }
+            let handle = tokio::spawn(self.restart_loop(epoch));
+            let mut state = self.state.lock().await;
+            if state.supervisor_epoch == epoch && state.auto_restart {
+                state.supervisor_abort = Some(handle.abort_handle());
+            } else {
+                handle.abort();
+            }
+        } else {
+            self.deliver_for_epoch(
+                epoch,
+                ConnectorEvent::Connection {
+                    state: ConnectionState::Disconnected { reason },
+                },
+            )
+            .await;
         }
     }
 
-    /// Respawns the sidecar with exponential backoff while the restart budget allows it.
+    /// Respawns the sidecar with exponential backoff, continuing across rolling-window cooldowns.
+    ///
+    /// The rolling restart window caps the crash rate without permanently giving up: when the
+    /// budget is full, the loop reports the real cooldown wait and retries once the oldest slot
+    /// leaves the window. Slots are claimed at launch time (after sleeping) so the rolling window
+    /// enforces actual spacing between launches. When recovery truly stops (a non-retryable
+    /// `replay` error or `max_restarts == 0`), it emits [`ConnectionState::Disconnected`] so no
+    /// stale countdown remains.
     ///
     /// The future keeps only a [`Weak`] reference between backoff steps, so a connector dropped
     /// while the loop waits ends the runtime (and its child) instead of being held alive until the
@@ -433,52 +520,71 @@ impl Runtime {
     /// → `bring_up` → `install` is a cycle in the async fn types, so proving the spawned futures
     /// `Send` would recurse forever. A boxed `dyn Future + Send` ends the auto-trait computation
     /// at this edge.
-    fn restart_loop(self: &Arc<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    fn restart_loop(self: &Arc<Self>, epoch: u64) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let runtime = Arc::downgrade(self);
         Box::pin(async move {
             let mut attempt: u32 = 0;
             // `false` once a relaunch produced a live process whose session could not be resumed:
             // the retry then replays against the process already running instead of replacing it.
             let mut relaunch = true;
+            // Floor requested by a `RateLimited { retry_after_ms }` replay error.
+            let mut min_retry_delay: Option<Duration> = None;
             loop {
                 let Some(self_) = runtime.upgrade() else {
                     return;
                 };
-                if !self_.restart_allowed().await {
-                    return;
-                }
-                if relaunch && !self_.claim_restart().await {
-                    self_
-                        .deliver(ConnectorEvent::Connection {
-                            state: ConnectionState::Offline {
-                                reason: CRASHED_REPEATEDLY.to_string(),
-                                // How many relaunches were spent, which is the retry count the user
-                                // waited through; zero means nothing was retried. Nothing follows
-                                // this report, so there is no next delay to name.
-                                attempt: (attempt > 0).then_some(attempt),
-                                next_retry_millis: None,
-                            },
-                        })
-                        .await;
+                if !self_.is_current_supervisor(epoch).await {
                     return;
                 }
 
-                attempt += 1;
-                let delay = backoff(attempt);
+                let next_attempt = attempt.saturating_add(1);
+                let requested_floor = min_retry_delay.take().unwrap_or(Duration::ZERO);
+                let (delay, reason) = if relaunch {
+                    match self_.next_restart_delay(next_attempt).await {
+                        RestartDelay::Normal(delay) => {
+                            (delay.max(requested_floor), "the sidecar is restarting")
+                        }
+                        RestartDelay::Cooldown(wait) => {
+                            // Wait until the rolling window frees a slot (at least the normal
+                            // backoff and any rate-limit floor), reporting the real wait we are
+                            // about to serve.
+                            (wait.max(requested_floor), CRASHED_REPEATEDLY)
+                        }
+                        RestartDelay::Disabled => {
+                            self_
+                                .deliver_for_epoch(
+                                    epoch,
+                                    ConnectorEvent::Connection {
+                                        state: ConnectionState::Disconnected {
+                                            reason: CRASHED_REPEATEDLY.to_string(),
+                                        },
+                                    },
+                                )
+                                .await;
+                            return;
+                        }
+                    }
+                } else {
+                    (
+                        backoff(next_attempt).max(requested_floor),
+                        "the session could not be resumed",
+                    )
+                };
+
+                attempt = next_attempt;
                 // Reported before every wait, so the UI shows the real attempt count and the
                 // delay this loop is about to serve instead of a constant "reconnecting".
                 self_
-                    .deliver(ConnectorEvent::Connection {
-                        state: ConnectionState::Offline {
-                            reason: if relaunch {
-                                "the sidecar is restarting".to_string()
-                            } else {
-                                "the session could not be resumed".to_string()
+                    .deliver_for_epoch(
+                        epoch,
+                        ConnectorEvent::Connection {
+                            state: ConnectionState::Offline {
+                                reason: reason.to_string(),
+                                attempt: Some(attempt),
+                                next_retry_millis: Some(delay.as_millis() as u64),
                             },
-                            attempt: Some(attempt),
-                            next_retry_millis: Some(delay.as_millis() as u64),
                         },
-                    })
+                    )
                     .await;
                 // The backoff must not pin the process: if the connector goes away meanwhile the
                 // runtime is dropped, the child is torn down, and the upgrade below fails.
@@ -488,34 +594,65 @@ impl Runtime {
                 let Some(self_) = runtime.upgrade() else {
                     return;
                 };
-                if !self_.restart_allowed().await {
+                if !self_.is_current_supervisor(epoch).await {
                     return;
                 }
 
-                if relaunch && let Err(error) = self_.bring_up().await {
-                    tracing::warn!(
-                        target: "alloy_sidecar",
-                        "cannot restart the sidecar: {error}"
-                    );
-                    continue;
+                if relaunch {
+                    match self_.claim_restart().await {
+                        RestartSlot::Claimed => {}
+                        RestartSlot::Cooldown => continue,
+                        RestartSlot::Disabled => {
+                            self_
+                                .deliver_for_epoch(
+                                    epoch,
+                                    ConnectorEvent::Connection {
+                                        state: ConnectionState::Disconnected {
+                                            reason: CRASHED_REPEATEDLY.to_string(),
+                                        },
+                                    },
+                                )
+                                .await;
+                            return;
+                        }
+                    }
+                    if let Err(error) = self_.bring_up().await {
+                        tracing::warn!(
+                            target: "alloy_sidecar",
+                            "cannot restart the sidecar: {error}"
+                        );
+                        continue;
+                    }
                 }
 
                 // `install` bumps the generation, so a `stop` landing between it and the replay
                 // fails the pending request with the stop sentinel. That is a `Network` error like
                 // any other: it is retried in the loop, which exits at the top as soon as `stop`
-                // cleared `auto_restart`.
+                // cleared `auto_restart` and bumped `supervisor_epoch`.
                 match self_.replay().await {
                     Ok(()) => return,
                     Err(ConnectorError::Unauthorized) => {
                         // No automatic retry can revive a dead session: say so once and stay down.
                         self_
-                            .deliver(ConnectorEvent::Connection {
-                                state: ConnectionState::NeedsRelogin,
-                            })
+                            .deliver_for_epoch(
+                                epoch,
+                                ConnectorEvent::Connection {
+                                    state: ConnectionState::NeedsRelogin,
+                                },
+                            )
                             .await;
                         return;
                     }
-                    Err(error) if self_.retry_replay(&error) => {
+                    Err(error) if error.is_retryable() => {
+                        if !self_.is_current_supervisor(epoch).await {
+                            return;
+                        }
+                        min_retry_delay = match &error {
+                            ConnectorError::RateLimited { retry_after_ms } => {
+                                Some(Duration::from_millis(*retry_after_ms))
+                            }
+                            _ => None,
+                        };
                         tracing::warn!(
                             target: "alloy_sidecar",
                             "the sidecar restarted but the session could not be resumed: {error}"
@@ -531,6 +668,16 @@ impl Runtime {
                             "the sidecar restarted but the {network} session could not be resumed \
                              and cannot be retried: {error}"
                         );
+                        self_
+                            .deliver_for_epoch(
+                                epoch,
+                                ConnectorEvent::Connection {
+                                    state: ConnectionState::Disconnected {
+                                        reason: error.to_string(),
+                                    },
+                                },
+                            )
+                            .await;
                         return;
                     }
                 }
@@ -538,33 +685,36 @@ impl Runtime {
         })
     }
 
-    /// Whether a failed `replay` is worth another attempt on the running process.
-    fn retry_replay(&self, error: &ConnectorError) -> bool {
-        matches!(
-            error,
-            ConnectorError::Network { .. } | ConnectorError::RateLimited { .. }
-        )
-    }
-
     /// Re-establishes the session and live updates on a freshly launched process.
     ///
     /// `Online` is not reported here: only the sidecar knows when its network stream is live, and
     /// it reports that itself once `start` connects.
     async fn replay(self: &Arc<Self>) -> Result<(), ConnectorError> {
-        let (started, session) = {
-            let state = self.state.lock().await;
-            (state.started, state.session.clone())
+        let (generation, lifecycle_epoch, started, session, session_restored) = {
+            let mut state = self.state.lock().await;
+            state.data_ready = false;
+            (
+                state.generation,
+                state.lifecycle_epoch,
+                state.started,
+                state.session.clone(),
+                state.session_restored,
+            )
         };
-        if !started {
-            return Ok(());
-        }
         let Some(session) = session else {
+            self.mark_data_ready(generation, lifecycle_epoch).await;
             return Ok(());
         };
 
-        self.request("restore", json!({ "session": session }))
-            .await?;
-        self.request("start", json!({})).await?;
+        if !session_restored {
+            self.request("restore", json!({ "session": session }))
+                .await?;
+            self.mark_session_restored(generation).await;
+        }
+        if started {
+            self.request("start", json!({})).await?;
+        }
+        self.mark_data_ready(generation, lifecycle_epoch).await;
         Ok(())
     }
 
@@ -574,22 +724,35 @@ impl Runtime {
         self: &Arc<Self>,
         events: Sender<ConnectorEvent>,
     ) -> Result<(), ConnectorError> {
-        let (running, session) = {
+        let running = {
             let mut state = self.state.lock().await;
             if state.logged_out {
                 return Err(ConnectorError::Unauthorized);
             }
-            // An explicit start is the user asking for a fresh attempt, so it re-opens the restart
+            // An explicit start supersedes any sleeping restart loop and re-opens the restart
             // budget a crash loop spent; the rolling window still caps the rate.
+            cancel_supervisor(&mut state);
             state.restarts.clear();
-            (state.writer.is_some(), state.session.clone())
+            state.data_ready = false;
+            state.lifecycle_epoch = state.lifecycle_epoch.wrapping_add(1);
+            state.writer.is_some()
         };
         if !running {
             self.bring_up().await?;
-            if let Some(session) = session {
-                self.request("restore", json!({ "session": session }))
-                    .await?;
-            }
+        }
+        let (generation, lifecycle_epoch, restore_target) = {
+            let state = self.state.lock().await;
+            let restore = if !state.session_restored {
+                state.session.clone()
+            } else {
+                None
+            };
+            (state.generation, state.lifecycle_epoch, restore)
+        };
+        if let Some(session) = restore_target {
+            self.request("restore", json!({ "session": session }))
+                .await?;
+            self.mark_session_restored(generation).await;
         }
 
         let queued = {
@@ -611,6 +774,7 @@ impl Runtime {
             state.event_sender = None;
             return Err(error);
         }
+        self.mark_data_ready(generation, lifecycle_epoch).await;
         Ok(())
     }
 
@@ -620,6 +784,9 @@ impl Runtime {
             let mut state = self.state.lock().await;
             state.started = false;
             state.auto_restart = false;
+            state.data_ready = false;
+            state.lifecycle_epoch = state.lifecycle_epoch.wrapping_add(1);
+            cancel_supervisor(&mut state);
             state.event_sender = None;
             state.writer.is_some()
         };
@@ -634,6 +801,10 @@ impl Runtime {
         let (child, writer, pending) = {
             let mut state = self.state.lock().await;
             state.generation += 1;
+            state.lifecycle_epoch = state.lifecycle_epoch.wrapping_add(1);
+            let has_session = state.session.is_some();
+            state.session_restored = !has_session;
+            state.data_ready = !has_session;
             (
                 state.child.take(),
                 state.writer.take(),
@@ -687,6 +858,7 @@ impl Runtime {
     ) -> Result<Value, ConnectorError> {
         let (id, generation, writer, receiver) = {
             let mut state = self.state.lock().await;
+            check_call_allowed(&state, method)?;
             let writer = state
                 .writer
                 .clone()
@@ -747,9 +919,6 @@ impl Runtime {
         method: &str,
         params: Value,
     ) -> Result<T, ConnectorError> {
-        if self.state.lock().await.logged_out {
-            return Err(ConnectorError::Unauthorized);
-        }
         let value = self.request(method, params).await?;
         serde_json::from_value(value).map_err(|error| ConnectorError::Protocol {
             message: format!("the sidecar returned an invalid `{method}` result: {error}"),
@@ -762,9 +931,6 @@ impl Runtime {
         method: &str,
         params: Value,
     ) -> Result<(), ConnectorError> {
-        if self.state.lock().await.logged_out {
-            return Err(ConnectorError::Unauthorized);
-        }
         match self.request(method, params).await? {
             Value::Null => Ok(()),
             other => Err(ConnectorError::Protocol {
@@ -773,15 +939,47 @@ impl Runtime {
         }
     }
 
+    async fn mark_session_restored(&self, generation: u64) {
+        let mut state = self.state.lock().await;
+        if state.generation == generation {
+            state.session_restored = true;
+        }
+    }
+
+    async fn mark_data_ready(&self, generation: u64, lifecycle_epoch: u64) {
+        let mut state = self.state.lock().await;
+        if state.generation == generation && state.lifecycle_epoch == lifecycle_epoch {
+            state.data_ready = true;
+        }
+    }
+
     /// Remembers the newest session blob so a restart can restore it.
     pub(crate) async fn remember_session(&self, session: SessionBlob) {
-        self.state.lock().await.session = Some(session);
+        let mut state = self.state.lock().await;
+        state.session = Some(session);
+        state.session_restored = true;
+        state.data_ready = true;
     }
 
     /// Hands one event to `start`'s sender, or queues it until `start` is called.
     async fn deliver(&self, event: ConnectorEvent) {
+        self.deliver_inner(None, event).await;
+    }
+
+    /// Like [`Runtime::deliver`], but drops the event if `supervisor_epoch` moved on while an
+    /// earlier disconnect or restart step was awaiting.
+    async fn deliver_for_epoch(&self, epoch: u64, event: ConnectorEvent) {
+        self.deliver_inner(Some(epoch), event).await;
+    }
+
+    async fn deliver_inner(&self, required_epoch: Option<u64>, event: ConnectorEvent) {
         let sender = {
             let mut state = self.state.lock().await;
+            if let Some(epoch) = required_epoch
+                && state.supervisor_epoch != epoch
+            {
+                return;
+            }
             match state.event_sender.clone() {
                 Some(sender) => sender,
                 None => {
@@ -815,26 +1013,77 @@ impl Runtime {
         self.state.lock().await.generation == generation
     }
 
-    async fn restart_allowed(&self) -> bool {
-        self.state.lock().await.auto_restart
+    async fn is_current_supervisor(&self, epoch: u64) -> bool {
+        let state = self.state.lock().await;
+        state.auto_restart && state.supervisor_epoch == epoch
     }
 
-    /// Counts one restart against the rolling budget; `false` means the sidecar must stay down.
-    async fn claim_restart(&self) -> bool {
+    /// Computes how long to sleep before attempting the next launch without claiming a slot yet.
+    async fn next_restart_delay(&self, next_attempt: u32) -> RestartDelay {
+        if self.config.max_restarts == 0 {
+            return RestartDelay::Disabled;
+        }
         let mut state = self.state.lock().await;
         let now = Instant::now();
+        let window = self.config.restart_window;
         while let Some(first) = state.restarts.front() {
-            if now.duration_since(*first) < RESTART_WINDOW {
+            if now.duration_since(*first) < window {
+                break;
+            }
+            state.restarts.pop_front();
+        }
+        let min_backoff = backoff(next_attempt);
+        if state.restarts.len() >= self.config.max_restarts as usize {
+            let wait = state
+                .restarts
+                .front()
+                .map(|oldest| window.saturating_sub(now.duration_since(*oldest)))
+                .unwrap_or(window)
+                .max(min_backoff);
+            return RestartDelay::Cooldown(wait);
+        }
+        RestartDelay::Normal(min_backoff)
+    }
+
+    /// Claims one restart slot inside [`SidecarConfig::restart_window`] at launch time.
+    async fn claim_restart(&self) -> RestartSlot {
+        if self.config.max_restarts == 0 {
+            return RestartSlot::Disabled;
+        }
+        let mut state = self.state.lock().await;
+        let now = Instant::now();
+        let window = self.config.restart_window;
+        while let Some(first) = state.restarts.front() {
+            if now.duration_since(*first) < window {
                 break;
             }
             state.restarts.pop_front();
         }
         if state.restarts.len() >= self.config.max_restarts as usize {
-            return false;
+            return RestartSlot::Cooldown;
         }
         state.restarts.push_back(now);
-        true
+        RestartSlot::Claimed
     }
+}
+
+/// Rejects calls after logout and blocks data calls with a retryable `Network` error while the
+/// sidecar is starting up or tearing down. Checked under the same `state` lock that selects
+/// `writer` so a concurrent stop/relaunch cannot slip an unready transport between check and send.
+fn check_call_allowed(state: &State, method: &str) -> Result<(), ConnectorError> {
+    if method == "stop" {
+        return Ok(());
+    }
+    if state.logged_out {
+        return Err(ConnectorError::Unauthorized);
+    }
+    if !state.data_ready && !matches!(method, "begin_login" | "submit_login" | "restore" | "start")
+    {
+        return Err(ConnectorError::Network {
+            message: "the sidecar is restoring its session".to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// Writes one frame, serialised with every other writer through the stdin mutex.
@@ -932,8 +1181,8 @@ mod tests {
     }
 
     fn process_alive(pid: u32) -> bool {
-        std::process::Command::new("ps")
-            .arg("-p")
+        std::process::Command::new("/bin/kill")
+            .arg("-0")
             .arg(pid.to_string())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

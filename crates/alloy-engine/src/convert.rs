@@ -307,6 +307,7 @@ pub fn connection_status(state: ConnectionState) -> ConnectionStatus {
                     .unwrap_or_else(|| reconnect_delay_millis(attempt)),
             }
         }
+        ConnectionState::Disconnected { .. } => ConnectionStatus::Disconnected,
         ConnectionState::NeedsRelogin => ConnectionStatus::Terminated,
     }
 }
@@ -534,6 +535,16 @@ mod tests {
                 attempt: 1,
                 next_retry_millis: 30_000,
             }
+        );
+    }
+
+    #[test]
+    fn disconnected_maps_to_disconnected_without_a_retry_countdown() {
+        assert_eq!(
+            connection_status(ConnectionState::Disconnected {
+                reason: "sidecar stopped retrying".to_string(),
+            }),
+            ConnectionStatus::Disconnected
         );
     }
 }

@@ -106,17 +106,19 @@ type Messenger struct {
 	// settings is the runtime configuration the host passed in the environment; it never changes.
 	settings settings
 
-	mu         sync.Mutex
-	cookies    *cookies.Cookies
-	native     *types.NativeSession
-	cli        *messagix.Client
-	initial    *table.LSTable
-	remoteUser string
-	display    string
-	ownID      int64
-	started    bool
-	loggedOut  bool
-	online     bool
+	mu                sync.Mutex
+	cookies           *cookies.Cookies
+	native            *types.NativeSession
+	cli               *messagix.Client
+	initial           *table.LSTable
+	remoteUser        string
+	display           string
+	ownID             int64
+	started           bool
+	loggedOut         bool
+	online            bool
+	offlineAttempts   uint32
+	messagixZeroBased bool
 
 	threads map[int64]*threadInfo
 	// contacts holds what contact rows say about people: one-to-one threads carry no name or
@@ -145,12 +147,15 @@ type Messenger struct {
 	e2ee        *whatsmeow.Client
 	deviceStore *sqlstore.Container
 	device      *store.Device
-	// e2eeRetry is the one pending reconnect, e2eeAttempts counts the failed attempts of the
-	// current outage and e2eeBusy says a connect attempt is in flight. All three are guarded by
-	// e2eeMu so a flapping socket keeps at most one retry alive.
-	e2eeRetry    *time.Timer
-	e2eeAttempts int
-	e2eeBusy     bool
+	// e2eeRetry is the one pending reconnect, e2eeRetryAt is when it will fire, e2eeMinRetryAt is
+	// the earliest time any retry may run (for example a TemporaryBan cooldown), e2eeAttempts
+	// counts the failed attempts of the current outage and e2eeBusy says a connect attempt is in
+	// flight. All five are guarded by e2eeMu so a flapping socket keeps at most one retry alive.
+	e2eeRetry      *time.Timer
+	e2eeRetryAt    time.Time
+	e2eeMinRetryAt time.Time
+	e2eeAttempts   int
+	e2eeBusy       bool
 	// e2eePending says the supervisor is still retrying a start that has not succeeded. A data
 	// call must wait on that rather than answer NotSupported, which is fatal for the host.
 	e2eePending bool
@@ -392,6 +397,8 @@ func (m *Messenger) start(ctx context.Context) *WireError {
 	m.cancel = cancel
 	m.started = true
 	m.online = false
+	m.offlineAttempts = 0
+	m.messagixZeroBased = false
 	if err := m.ensureClientLocked(); err != nil {
 		m.mu.Unlock()
 		return err
@@ -411,7 +418,7 @@ func (m *Messenger) start(ctx context.Context) *WireError {
 		werr := m.loadInboxLockedGuarded(inboxCtx)
 		cancelInbox()
 		if werr != nil {
-			m.connectFailed(errors.New("inbox load failed: " + werr.Message))
+			m.connectFailed()
 			return werr
 		}
 		m.mu.Lock()
@@ -426,20 +433,30 @@ func (m *Messenger) start(ctx context.Context) *WireError {
 	cli.SetEventHandler(m.handleMessagixEvent)
 	if err := cli.Connect(runCtx); err != nil {
 		cli.SetEventHandler(nil)
-		m.connectFailed(err)
+		m.connectFailed()
 		return mapMetaError(err)
 	}
 
+	// Mark E2EE pending synchronously before spawning the supervisor so a send arriving right
+	// after start() returns never sees client==nil && !e2eePending and fails with NotSupported.
+	m.e2eeMu.Lock()
+	m.e2eePending = true
+	m.e2eeMu.Unlock()
 	go m.e2eeSupervisor(runCtx)
 	go m.sessionRotationLoop(runCtx)
 	return nil
 }
 
-// connectFailed rolls start back when the socket dial fails: the run context is cancelled so no
-// goroutine keeps working against a dead socket, started is cleared so a later start is a real
-// retry, and the offline state carries the failure. Online is only ever reported from the
-// socket's own Connected/Reconnected events (CONN-9).
-func (m *Messenger) connectFailed(err error) {
+// connectFailed rolls start back when it fails before the socket loop takes over (the inbox load,
+// or a session precondition): the run context is cancelled so no goroutine keeps working against a
+// dead socket and started is cleared so a later start is a real retry. It emits no connection
+// state: the failure goes back to the caller as start's error, and the caller owns the retry and
+// the state that describes it. `messagix.Client.Connect` returns after starting its own retry loop
+// rather than dialing, so nothing inside this sidecar ever retries this failure; an Offline with a
+// next_retry_millis here would be a countdown nobody serves, and it would overwrite the real
+// attempt count the host's own retry reports. Online is only ever reported from the socket's own
+// Connected/Reconnected events (CONN-9).
+func (m *Messenger) connectFailed() {
 	m.mu.Lock()
 	m.online = false
 	m.started = false
@@ -449,7 +466,6 @@ func (m *Messenger) connectFailed(err error) {
 	if cancel != nil {
 		cancel()
 	}
-	m.emit(NewConnectionEvent(stateOffline(err.Error(), 1, connectBackoffMillis(1))))
 }
 
 // markNeedsRelogin reports an authentication rejection: the stored cookies no longer work, so
@@ -464,6 +480,7 @@ func (m *Messenger) markNeedsRelogin() {
 
 func (m *Messenger) markOnline() {
 	m.mu.Lock()
+	m.offlineAttempts = 0
 	if m.online {
 		m.mu.Unlock()
 		return
@@ -505,8 +522,16 @@ func (m *Messenger) stop() *WireError {
 	m.mu.Lock()
 	cancel := m.cancel
 	m.cancel = nil
+	wasStarted := m.started
 	m.started = false
 	m.online = false
+	m.offlineAttempts = 0
+	m.messagixZeroBased = false
+	if wasStarted && cancel == nil {
+		stoppedCtx, stopCancel := context.WithCancel(context.Background())
+		stopCancel()
+		m.ctx = stoppedCtx
+	}
 	cli := m.cli
 	m.mu.Unlock()
 	if cancel != nil {
@@ -599,17 +624,31 @@ func (m *Messenger) handleMessagixEvent(_ context.Context, raw any) {
 			reason = evt.Err.Error()
 		}
 		m.mu.Lock()
+		wasOnline := m.online
 		m.online = false
-		m.mu.Unlock()
-		// messagix retries on its own and counts the attempt it just failed (1-based since
-		// v0.2610.0). Forwarding the count lets the host show real progress instead of "attempt 1"
-		// for every report of one outage, and forwarding the wait it will sleep lets the banner
-		// show this connector's own schedule instead of a model of it.
-		attempt := uint32(0)
-		if evt.ConnectionAttempts > 0 {
-			attempt = uint32(evt.ConnectionAttempts)
+		if evt.ConnectionAttempts == 0 {
+			m.messagixZeroBased = true
 		}
-		m.emit(NewConnectionEvent(stateOffline(reason, attempt, connectBackoffMillis(attempt))))
+		var attempt uint32
+		var retryAfterMs uint64
+		if wasOnline {
+			// messagix emits TransientDisconnectEvent before checking whether a >2 min session
+			// resets attempts/delay to 0 (immediate redial). Never guess a countdown on a drop
+			// from Online: attempt 1 with nil next_retry_millis lets the UI show "Reconnecting..."
+			// without fabricated seconds, and consecutive actual reconnect failures count from 1.
+			m.offlineAttempts = 0
+			attempt = 1
+		} else {
+			m.offlineAttempts++
+			attempt = m.offlineAttempts
+			if m.messagixZeroBased && evt.ConnectionAttempts >= 0 {
+				retryAfterMs = connectBackoffMillis(uint32(evt.ConnectionAttempts) + 1)
+			} else if evt.ConnectionAttempts > 0 {
+				retryAfterMs = connectBackoffMillis(uint32(evt.ConnectionAttempts))
+			}
+		}
+		m.mu.Unlock()
+		m.emit(NewConnectionEvent(stateOffline(reason, attempt, retryAfterMs)))
 	case *messagix.PermanentErrorEvent:
 		// The socket loop stopped for good (an unauthorized close). Nothing about the stored
 		// cookies will change, so a reconnect would loop against the same rejection.

@@ -15,7 +15,15 @@ pub enum ConnectionState {
     Connecting,
     /// Updates are flowing.
     Online,
-    /// Live updates stopped; the connector is retrying on its own. `reason` is shown to the user.
+    /// Live updates stopped; this connector is actively retrying on its own. `reason` is shown to
+    /// the user.
+    ///
+    /// A connector must only emit `Offline` while it is actively retrying (or immediately starting
+    /// a retry). It must never report `next_retry_millis` for a wait it does not actually serve.
+    /// When [`crate::Connector::start`] returns `Err(..)`, the caller owns retrying and reporting
+    /// status, so the connector must not emit a retry schedule it will not execute. When a running
+    /// connector stops retrying without needing a fresh login, emit
+    /// [`ConnectionState::Disconnected`] instead.
     ///
     /// `attempt` is the 1-based count of failed attempts in the connector's own retry loop, so a
     /// host can report real progress instead of a constant "retrying". It is `None` when the
@@ -32,6 +40,9 @@ pub enum ConnectionState {
         #[serde(default)]
         next_retry_millis: Option<u64>,
     },
+    /// Live updates stopped and this connector is not retrying automatically. `reason` is shown to
+    /// the user; recovery requires an explicit reconnect ([`crate::Connector::start`]).
+    Disconnected { reason: String },
     /// The stored session is dead. No automatic retry happens; the host must run login again.
     NeedsRelogin,
 }

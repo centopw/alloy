@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { Button } from '$lib/components/common';
   import { SettingGroup, SettingToggle } from '$lib/components/settings/controls';
   import { requestNotificationPermission } from '$lib/platform/notify';
   import { prefs } from '$lib/stores/prefs.svelte';
@@ -53,7 +54,9 @@
       <div class="notice">
         <p role="status">{permissionError ?? t('notifications-blocked-description')}</p>
         {#if onOpenPermissions}
-          <button type="button" class="permissions-link" onclick={onOpenPermissions}>{t('notifications-open-permissions')}</button>
+          <Button variant="link" class="permissions-link" onclick={onOpenPermissions}>
+            {t('notifications-open-permissions')}
+          </Button>
         {/if}
       </div>
     {/if}
@@ -105,22 +108,8 @@
     font-size: var(--alloy-font-size-preview);
     color: var(--alloy-color-text-muted);
   }
-  .permissions-link {
-    padding: 0;
-    border: 0;
-    background: none;
-    font: inherit;
+  .notice :global(.permissions-link) {
     font-size: var(--alloy-font-size-row);
     font-weight: var(--alloy-typography-weight-semibold);
-    color: var(--alloy-color-accent-primary);
-    cursor: pointer;
-  }
-  .permissions-link:hover {
-    color: var(--alloy-color-text-link);
-    text-decoration: underline;
-  }
-  .permissions-link:focus-visible {
-    outline: 2px solid var(--alloy-color-accent-primary);
-    outline-offset: 2px;
   }
 </style>
