@@ -68,20 +68,58 @@ export function canDeleteForEveryone(
   return isConfirmed(item) && !!capabilities?.delete_for_everyone;
 }
 
+const EMPTY_READERS: readonly UserId[] = Object.freeze([]);
+
+function sameReaders(prev: readonly UserId[], seen: ReadonlySet<UserId>): boolean {
+  if (prev.length !== seen.size) return false;
+  let i = 0;
+  for (const user of seen) {
+    if (prev[i++] !== user) return false;
+  }
+  return true;
+}
+
 /**
  * Who has read each of your messages: the engine reports, per message, the users that have read it,
  * so a user who read a later message also read this one. Your own id is left out.
+ *
+ * Consecutive own messages with the same reader set share one frozen array snapshot, and passing
+ * the previous map preserves per-event array references across diffs when a row's readers did not
+ * change.
  */
-export function readersByEvent(items: readonly TimelineItemDto[]): Map<EventIdKey, UserId[]> {
+export function readersByEvent(
+  items: readonly TimelineItemDto[],
+  previous?: ReadonlyMap<EventIdKey, readonly UserId[]>
+): Map<EventIdKey, readonly UserId[]> {
   const me = items.find((i) => i.is_own)?.sender;
-  const result = new Map<EventIdKey, UserId[]>();
+  const result = new Map<EventIdKey, readonly UserId[]>();
   const seen = new Set<UserId>();
+  let snapshot: readonly UserId[] = EMPTY_READERS;
+  let snapshotSize = 0;
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i];
     for (const user of item.read_by) if (user !== me) seen.add(user);
-    if (item.is_own && item.event_id) result.set(item.event_id, [...seen]);
+    if (item.is_own && item.event_id) {
+      const prev = previous?.get(item.event_id);
+      if (seen.size !== snapshotSize) {
+        snapshot = prev && sameReaders(prev, seen) ? prev : Object.freeze([...seen]);
+        snapshotSize = seen.size;
+      } else if (prev && prev !== snapshot && sameReaders(prev, seen)) {
+        snapshot = prev;
+      }
+      result.set(item.event_id, snapshot);
+    }
   }
   return result;
+}
+
+/** Event ids currently loaded in the timeline, for O(1) membership checks. */
+export function eventIdSet(items: readonly TimelineItemDto[]): Set<EventIdKey> {
+  const ids = new Set<EventIdKey>();
+  for (const item of items) {
+    if (item.event_id) ids.add(item.event_id);
+  }
+  return ids;
 }
 
 /**
@@ -212,8 +250,16 @@ class TimelineStore {
   /** The open room's pinned messages, newest first, kept in step with the loaded rows. */
   pinned = $derived(mergePinned(this.fetchedPinned, this.items));
 
+  /** Previous readers map for per-event array reference stability across diffs (non-reactive). */
+  private lastReaders: ReadonlyMap<EventIdKey, readonly UserId[]> | undefined;
   /** Who has read each of your messages, by event id. */
-  readers = $derived(readersByEvent(this.items));
+  readers = $derived.by(() => {
+    const next = readersByEvent(this.items, this.lastReaders);
+    this.lastReaders = next;
+    return next;
+  });
+  /** Loaded event ids as a Set: one constant-time lookup per mounted reply quote. */
+  eventIds = $derived(eventIdSet(this.items));
   /** Your newest sent message; only it shows the "seen by" avatars. */
   lastOwnEventId = $derived(lastOwnEventId(this.items));
   /** The selected messages in timeline order. */
@@ -319,6 +365,7 @@ class TimelineStore {
     this.batcher?.clear();
     this.batcher = null;
     this.items = [];
+    this.lastReaders = undefined;
     this.roomId = null;
     this.awaitingReset = false;
     this.scrollTop = 0;
@@ -670,7 +717,7 @@ class TimelineStore {
   /** Check if an event is currently loaded in the timeline. */
   hasEvent(eventId: string | null | undefined): boolean {
     if (!eventId) return false;
-    return this.items.some((item) => item.event_id === eventId);
+    return this.eventIds.has(eventId);
   }
 }
 

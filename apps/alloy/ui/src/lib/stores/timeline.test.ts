@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { TimelineItemDto } from '$lib/generated';
-import { timelineStore, findRowIndexByEventId, selectedRows } from './timeline.svelte';
+import { timelineStore, findRowIndexByEventId, readersByEvent, selectedRows } from './timeline.svelte';
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
 const uploads = vi.hoisted(() => ({ begin: vi.fn(), end: vi.fn() }));
 vi.mock('../ipc/index.js', () => ({
-  client: { invoke: ipc.invoke },
+  client: { invoke: ipc.invoke, subscribe: () => () => {}, unsubscribe: vi.fn().mockResolvedValue(undefined) },
   applyDiff: vi.fn(),
 }));
 vi.mock('./rooms.svelte.js', () => ({ roomsStore: { markRead: vi.fn(), activeCapabilities: null } }));
@@ -163,5 +163,162 @@ describe('upload strip lifetime across the IPC call', () => {
 
     expect(uploads.end).toHaveBeenCalledWith('txn_cancel');
     timelineStore.roomId = null;
+  });
+});
+
+describe('readersByEvent structural sharing and stability', () => {
+  const msg = (
+    eventId: string | null,
+    opts: { own?: boolean; sender?: string; readBy?: string[] } = {}
+  ): TimelineItemDto => {
+    const own = opts.own ?? false;
+    const sender = opts.sender ?? (own ? '@me:x' : '@other:x');
+    const readBy = opts.readBy ?? [];
+    return {
+      internal_id: eventId ?? `local-${Math.random()}`,
+      event_id: eventId,
+      is_own: own,
+      sender,
+      read_by: readBy,
+    } as unknown as TimelineItemDto;
+  };
+
+  it('propagates readers backwards, excludes own id, skips echoes without event_id, and freezes snapshots', () => {
+    const items = [
+      msg('$e1', { own: true, readBy: ['@me:x'] }),
+      msg(null, { own: true, readBy: ['@alice:x'] }),
+      msg('$e2', { own: true, readBy: [] }),
+      msg('$e3', { own: false, readBy: ['@bob:x', '@me:x'] }),
+      msg('$e4', { own: true, readBy: ['@me:x'] }),
+    ];
+
+    const map = readersByEvent(items);
+
+    expect(map.size).toBe(3);
+    expect(map.get('$e4')).toEqual([]);
+    expect(map.get('$e2')).toEqual(['@bob:x']);
+    expect(map.get('$e1')).toEqual(['@bob:x', '@alice:x']);
+
+    for (const arr of map.values()) {
+      expect(Object.isFrozen(arr)).toBe(true);
+    }
+  });
+
+  it('shares one frozen UserId[] reference across consecutive own messages with identical readers', () => {
+    const items = [
+      msg('$e1', { own: true, readBy: [] }),
+      msg('$e2', { own: true, readBy: [] }),
+      msg('$e3', { own: true, readBy: ['@alice:x'] }),
+      msg('$e4', { own: true, readBy: [] }),
+      msg('$e5', { own: true, readBy: [] }),
+    ];
+
+    const map = readersByEvent(items);
+
+    // $e4 and $e5 have no readers -> share one frozen empty array.
+    expect(map.get('$e4')).toEqual([]);
+    expect(map.get('$e5')).toBe(map.get('$e4'));
+
+    // $e1, $e2, and $e3 all have ['@alice:x'] -> share one frozen snapshot reference.
+    expect(map.get('$e3')).toEqual(['@alice:x']);
+    expect(map.get('$e2')).toBe(map.get('$e3'));
+    expect(map.get('$e1')).toBe(map.get('$e3'));
+    expect(map.get('$e1')).not.toBe(map.get('$e4'));
+  });
+
+  it('preserves per-event array reference stability across diffs in timelineStore.readers', async () => {
+    await timelineStore.close();
+
+    const e1 = msg('$e1', { own: true, readBy: [] });
+    const e2 = msg('$e2', { own: true, readBy: ['@alice:x'] });
+    const e3 = msg('$e3', { own: true, readBy: [] });
+    timelineStore.items = [e1, e2, e3];
+
+    const r1Before = timelineStore.readers.get('$e1');
+    const r2Before = timelineStore.readers.get('$e2');
+    const r3Before = timelineStore.readers.get('$e3');
+    expect(r1Before).toBe(r2Before);
+    expect(r1Before).toEqual(['@alice:x']);
+    expect(r3Before).toEqual([]);
+
+    // Appending a new non-own message with no new readers must preserve every existing row's array ref.
+    timelineStore.items.push(msg('$e4', { own: false, readBy: [] }));
+    expect(timelineStore.readers.get('$e1')).toBe(r1Before);
+    expect(timelineStore.readers.get('$e2')).toBe(r2Before);
+    expect(timelineStore.readers.get('$e3')).toBe(r3Before);
+
+    // Appending a new own message that happens to have the same reader set still preserves older rows' refs.
+    timelineStore.items = [e1, e2, msg('$e5', { own: true, readBy: ['@alice:x'] })];
+    expect(timelineStore.readers.get('$e1')).toBe(r1Before);
+    expect(timelineStore.readers.get('$e2')).toBe(r2Before);
+
+    // When a new reader reads a later message, affected rows get the updated array.
+    timelineStore.items.push(msg('$e6', { own: false, readBy: ['@bob:x'] }));
+    expect(timelineStore.readers.get('$e1')).toEqual(['@bob:x', '@alice:x']);
+    expect(timelineStore.readers.get('$e1')).not.toBe(r1Before);
+    expect(timelineStore.readers.get('$e2')).toBe(timelineStore.readers.get('$e1'));
+
+    await timelineStore.close();
+  });
+});
+
+describe('timelineStore.hasEvent and eventIds', () => {
+  const row = (eventId: string | null) =>
+    ({ internal_id: eventId ?? 'echo', event_id: eventId }) as unknown as TimelineItemDto;
+
+  it('tracks loaded events, ignores local echoes, and updates on pagination and close', async () => {
+    await timelineStore.close();
+
+    timelineStore.items = [row('$e1'), row(null), row(''), row('$e2')];
+    expect(timelineStore.hasEvent('$e1')).toBe(true);
+    expect(timelineStore.hasEvent('$e2')).toBe(true);
+    expect(timelineStore.hasEvent('$unloaded')).toBe(false);
+    expect(timelineStore.hasEvent(null)).toBe(false);
+    expect(timelineStore.hasEvent(undefined)).toBe(false);
+    expect(timelineStore.hasEvent('')).toBe(false);
+    expect(timelineStore.eventIds.size).toBe(2);
+
+    // Backward pagination prepends older events.
+    timelineStore.items.unshift(row('$older'));
+    expect(timelineStore.hasEvent('$older')).toBe(true);
+    expect(timelineStore.eventIds.size).toBe(3);
+
+    // Room switch / reset replaces loaded items.
+    timelineStore.items = [row('$room2')];
+    expect(timelineStore.hasEvent('$e1')).toBe(false);
+    expect(timelineStore.hasEvent('$room2')).toBe(true);
+
+    // Closing the room clears eventIds.
+    await timelineStore.close();
+    expect(timelineStore.hasEvent('$room2')).toBe(false);
+    expect(timelineStore.eventIds.size).toBe(0);
+  });
+
+  it('answers repeated hasEvent checks in O(1) without re-scanning items', async () => {
+    await timelineStore.close();
+
+    const backing = Array.from({ length: 50 }, (_, i) => row(`$e${i}`));
+    const reads = { entries: 0 };
+    const proxy = new Proxy(backing, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads.entries += 1;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    timelineStore.items = proxy;
+
+    // First check materializes the derived eventIds Set once.
+    expect(timelineStore.hasEvent('$e49')).toBe(true);
+    const afterBuild = reads.entries;
+    expect(afterBuild).toBe(50);
+
+    // Subsequent checks (both hits and misses) must not touch the items array again.
+    for (let i = 0; i < 25; i++) {
+      expect(timelineStore.hasEvent(`$e${i}`)).toBe(true);
+      expect(timelineStore.hasEvent(`$missing-${i}`)).toBe(false);
+    }
+    expect(reads.entries).toBe(afterBuild);
+
+    await timelineStore.close();
   });
 });

@@ -24,9 +24,7 @@
   }: Props = $props();
 
   const userColor = $derived(getUserColorValue(userId));
-  const memberName = $derived(
-    membersStore.membersOf(roomId).find((m) => m.user_id === userId)?.display_name ?? null
-  );
+  const memberName = $derived(membersStore.displayNameOf(roomId, userId));
   const effectiveName = $derived(displayNameFor(userId, displayName, memberName));
 
   const resetStyle = $derived(

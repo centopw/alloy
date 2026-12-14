@@ -28,11 +28,7 @@
   }: Props = $props();
 
   const senderId = $derived(replyTo?.sender ?? '');
-  const memberName = $derived(
-    senderId
-      ? membersStore.membersOf(roomId).find((m) => m.user_id === senderId)?.display_name ?? null
-      : null
-  );
+  const memberName = $derived(membersStore.displayNameOf(roomId, senderId));
   const senderName = $derived(
     senderId ? displayNameFor(senderId, replyTo?.sender_display_name, memberName) : ''
   );
