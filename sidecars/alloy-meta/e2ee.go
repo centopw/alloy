@@ -578,29 +578,26 @@ func (m *Messenger) ensureE2EEChat(jid waTypes.JID, isGroup bool, titleHint stri
 		m.mu.Unlock()
 		return chatID
 	}
-	for _, t := range m.threads {
+	if t := m.threads[int64(jid.UserInt())]; t != nil {
 		if t.chatID() == chatID {
 			m.mu.Unlock()
 			return chatID
 		}
-	}
-	// Table rows for encrypted chats carry only the numeric thread key; adopt the real JID
-	// once a message reveals it so the chat id matches the network.
-	for _, t := range m.threads {
-		if !t.Type.IsWhatsApp() || t.Key != int64(jid.UserInt()) {
-			continue
-		}
-		oldID := t.chatID()
-		t.JID = jid
-		if oldID != chatID {
-			chat := m.chatForThreadLocked(t)
+		// Table rows for encrypted chats carry only the numeric thread key; adopt the real JID
+		// once a message reveals it so the chat id matches the network.
+		if t.Type.IsWhatsApp() {
+			oldID := t.chatID()
+			t.JID = jid
+			if oldID != chatID {
+				chat := m.chatForThreadLocked(t)
+				m.mu.Unlock()
+				m.emit(NewChatRemovedEvent(oldID))
+				m.emit(NewChatUpsertedEvent(chat))
+				return chatID
+			}
 			m.mu.Unlock()
-			m.emit(NewChatRemovedEvent(oldID))
-			m.emit(NewChatUpsertedEvent(chat))
 			return chatID
 		}
-		m.mu.Unlock()
-		return chatID
 	}
 	threadType := table.ENCRYPTED_OVER_WA_ONE_TO_ONE
 	if isGroup || jid.Server == waTypes.GroupServer {
@@ -647,7 +644,7 @@ func (m *Messenger) handleFBMessage(ctx context.Context, evt *events.FBMessage) 
 		if revoke := appData.GetRevoke(); revoke != nil && revoke.GetKey() != nil {
 			msgID := revoke.GetKey().GetID()
 			m.mu.Lock()
-			delete(m.messages, msgID)
+			m.forgetMessageLocked(msgID)
 			m.mu.Unlock()
 			m.emit(NewMessageDeletedEvent(chatID, msgID))
 		}
@@ -1189,7 +1186,7 @@ func (m *Messenger) deleteE2EE(ctx context.Context, cli *messagix.Client, jid wa
 		return nil, mapE2EEError(err)
 	}
 	m.mu.Lock()
-	delete(m.messages, p.RemoteMsgID)
+	m.forgetMessageLocked(p.RemoteMsgID)
 	m.mu.Unlock()
 	_ = cli
 	return nil, nil
