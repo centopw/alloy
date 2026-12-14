@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { tick } from 'svelte';
-  import Icon from '$lib/icons/Icon.svelte';
+  import IconButton from './IconButton.svelte';
   import { X } from '$lib/icons';
   import { pushBack } from '$lib/platform/backstack';
   import { handleModalTabKey } from '$lib/platform/focusTrap';
@@ -132,7 +132,7 @@
           <div class="header-side">
             {#if headerEnd}{@render headerEnd()}{/if}
             {#if closable}
-              <button type="button" aria-label={t('common-close')} onclick={onclose}><Icon icon={X} size={20} /></button>
+              <IconButton icon={X} shape="circle" ariaLabel={t('common-close')} onclick={onclose} />
             {/if}
           </div>
         {/if}
@@ -182,36 +182,7 @@
     margin: 0;
     font-size: var(--alloy-typography-size-lg);
   }
-  header button {
-    border: 0;
-    background: transparent;
-    color: var(--alloy-color-text-secondary);
-    cursor: pointer;
-    border-radius: var(--alloy-radii-full);
-    width: 32px;
-    height: 32px;
-    display: grid;
-    place-items: center;
-    transition:
-      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
-      color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
-      transform var(--alloy-motion-duration-instant) var(--alloy-motion-easing-ease);
-  }
-  @media (hover: hover) {
-    header button:hover {
-      background: var(--alloy-glass-control);
-    }
-  }
-  header button:active {
-    background: var(--alloy-glass-control-hover);
-    color: var(--alloy-color-text-primary);
-    transform: scale(0.95);
-  }
-  header button:focus-visible {
-    outline: 2px solid var(--alloy-color-accent-primary);
-    outline-offset: 2px;
-  }
-  /* Controls a dialog adds to its own header; they inherit the round button styling above. */
+  /* Controls a dialog adds to its own header. */
   .header-side {
     display: flex;
     align-items: center;
@@ -236,13 +207,6 @@
     height: 4px;
     border-radius: var(--alloy-radii-full);
     background: var(--alloy-color-border-prominent);
-  }
-
-  @media (max-width: 899px), (pointer: coarse) {
-    header button {
-      width: var(--alloy-touch-target);
-      height: var(--alloy-touch-target);
-    }
   }
 
   /* Phone (<= 899px): bottom sheet, full width, at most 90% of the viewport, rounded top corners.

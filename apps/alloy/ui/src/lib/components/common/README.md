@@ -65,17 +65,40 @@ Unread count badge with optional muted variant. Does not render if count is 0 or
 
 ### Button
 
-Text-first button with optional leading icon. Variants: primary (accent), ghost (subtle), danger (red).
+Text-first button with optional leading icon. Variants: primary (accent), secondary (elevated surface with border), ghost (subtle), danger (red), and link (inline text action using `--alloy-color-text-link` with underline on hover).
 
 **Props:**
-- `variant?: 'primary' | 'ghost' | 'danger'` - Default: `'primary'`
+- `variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'link'` - Default: `'primary'`
 - `size?: 'sm' | 'md' | 'lg'` - Default: `'md'`
 - `disabled?: boolean` - Default `false`
+- `loading?: boolean` - Default `false`
 - `type?: 'button' | 'submit' | 'reset'` - Default: `'button'`
 - `icon?: Component` - Lucide icon component (optional)
 - `ariaLabel?: string` - Aria-label (optional)
+- `tooltip?: string` - Tooltip text (`data-tooltip`)
+- `shortcut?: string` - Keyboard shortcut hint (`data-shortcut`)
 - `onclick?: (event: MouseEvent) => void` - Click handler
 - `children?: Snippet` - Button text/content
+- `class?: string` - CSS class
+
+### IconButton
+
+Standardized icon-only action button with uniform desktop sizing, corner radii, and automatic 44×44px touch-target expansion on mobile and coarse pointers (`@media (max-width: 899px), (pointer: coarse)`).
+
+**Props:**
+- `icon: Component` - Lucide icon component (required)
+- `ariaLabel: string` - Accessible name (required)
+- `size?: 'sm' | 'md' | 'lg'` - `sm` (28px), `md` (32px), `lg` (40px). Default: `'md'`
+- `shape?: 'rounded' | 'circle'` - `rounded` (`--alloy-radii-md`) or `circle` (`--alloy-radii-full`). Default: `'rounded'`
+- `variant?: 'ghost' | 'surface' | 'danger'` - Default: `'ghost'`
+- `iconSize?: 16 | 20 | 24` - Overrides default icon size (`16` for `sm`, `20` for `md`/`lg`)
+- `tooltip?: string` - Tooltip text (`data-tooltip`)
+- `title?: string` - Native title attribute
+- `shortcut?: string` - Keyboard shortcut hint (`data-shortcut`)
+- `disabled?: boolean` - Default: `false`
+- `type?: 'button' | 'submit' | 'reset'` - Default: `'button'`
+- `el?: HTMLButtonElement | null` - Bindable button element reference
+- `onclick?: (event: MouseEvent) => void` - Click handler
 - `class?: string` - CSS class
 
 ### Select

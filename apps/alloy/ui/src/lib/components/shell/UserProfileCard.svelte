@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Icon, X, Copy, Check } from '$lib/icons';
+  import { X, Copy, Check } from '$lib/icons';
   import { getUserColorValue } from '$lib/identity/userColor';
   import { userProfile } from '$lib/stores/userProfile.svelte';
   import { resolveAvatar } from '$lib/stores/avatars.svelte';
@@ -8,7 +8,7 @@
   import { roomsStore } from '$lib/stores/rooms.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import type { UserProfileDto } from '$lib/generated/protocol';
-  import { Avatar, Button } from '../common';
+  import { Avatar, Button, IconButton } from '../common';
 
   import { t } from '$lib/i18n';
   interface Props {
@@ -103,9 +103,14 @@
       size="xl"
       shape="circle"
     />
-    <button type="button" class="icon-btn" aria-label={t('user-profile-card-close-profile')} title={t('user-profile-card-close-profile')} onclick={onclose}>
-      <Icon icon={X} size={viewport.isPhone ? 20 : 16} />
-    </button>
+    <IconButton
+      icon={X}
+      size="sm"
+      iconSize={viewport.isPhone ? 20 : 16}
+      ariaLabel={t('user-profile-card-close-profile')}
+      title={t('user-profile-card-close-profile')}
+      onclick={onclose}
+    />
   </div>
 
   {#if loading}
@@ -117,15 +122,14 @@
       <p class="name" style="color: {getUserColorValue(userId)};">{displayName}</p>
       <div class="mxid-row">
         <span class="mxid" title={userId}>{userId}</span>
-        <button
-          type="button"
-          class="icon-btn"
-          aria-label={t('user-profile-card-copy-user-id')}
+        <IconButton
+          icon={copied ? Check : Copy}
+          size="sm"
+          iconSize={viewport.isPhone ? 20 : 16}
+          ariaLabel={t('user-profile-card-copy-user-id')}
           title={copied ? t('user-profile-card-copied') : t('user-profile-card-copy-user-id')}
           onclick={copyUserId}
-        >
-          <Icon icon={copied ? Check : Copy} size={viewport.isPhone ? 20 : 16} />
-        </button>
+        />
       </div>
     </div>
 
@@ -207,26 +211,6 @@
     font-size: var(--alloy-typography-size-xs);
   }
 
-  .icon-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    width: 28px;
-    height: 28px;
-    padding: 0;
-    border: none;
-    border-radius: var(--alloy-radii-md);
-    background: transparent;
-    color: var(--alloy-color-text-secondary);
-    cursor: pointer;
-  }
-
-  .icon-btn:hover {
-    background: var(--alloy-color-surface-hover);
-    color: var(--alloy-color-text-primary);
-  }
-
   .facts {
     display: flex;
     flex-direction: column;
@@ -274,18 +258,6 @@
     .card {
       padding: var(--alloy-layout-section-gap) var(--alloy-layout-gutter);
       font-size: var(--alloy-typography-size-lg);
-    }
-    .icon-btn {
-      width: 44px;
-      height: 44px;
-    }
-    .icon-btn:hover {
-      background: transparent;
-      color: var(--alloy-color-text-secondary);
-    }
-    .icon-btn:active {
-      background: var(--alloy-color-surface-hover);
-      color: var(--alloy-color-text-primary);
     }
     .mxid,
     .status,

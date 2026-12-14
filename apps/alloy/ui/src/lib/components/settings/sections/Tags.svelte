@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, ConfirmDialog } from '../../common';
+  import { Button, ConfirmDialog, IconButton } from '../../common';
   import TagEditDialog from '../../tags/TagEditDialog.svelte';
   import { Icon, Pencil, Trash2, ChevronUp, ChevronDown, Plus } from '$lib/icons';
   import type { RoomTagDef } from '$lib/generated/index.js';
@@ -38,35 +38,29 @@
           <span class="dot" style:background-color={TAG_COLOUR_VARS[tag.colour]}></span>
           <span class="name">{tag.name}</span>
           <div class="actions">
-            <button
-              type="button"
-              class="icon-btn"
-              aria-label={t('tags-move-up', { name: tag.name })}
+            <IconButton
+              icon={ChevronUp}
+              ariaLabel={t('tags-move-up', { name: tag.name })}
               disabled={index === 0}
               onclick={() => tags.move(tag.id, -1)}
-            >
-              <Icon icon={ChevronUp} size={20} />
-            </button>
-            <button
-              type="button"
-              class="icon-btn"
-              aria-label={t('tags-move-down', { name: tag.name })}
+            />
+            <IconButton
+              icon={ChevronDown}
+              ariaLabel={t('tags-move-down', { name: tag.name })}
               disabled={index === tags.defs.length - 1}
               onclick={() => tags.move(tag.id, 1)}
-            >
-              <Icon icon={ChevronDown} size={20} />
-            </button>
-            <button type="button" class="icon-btn" aria-label={t('tags-edit', { name: tag.name })} onclick={() => openEdit(tag)}>
-              <Icon icon={Pencil} size={20} />
-            </button>
-            <button
-              type="button"
-              class="icon-btn danger"
-              aria-label={t('tags-delete', { name: tag.name })}
+            />
+            <IconButton
+              icon={Pencil}
+              ariaLabel={t('tags-edit', { name: tag.name })}
+              onclick={() => openEdit(tag)}
+            />
+            <IconButton
+              icon={Trash2}
+              variant="danger"
+              ariaLabel={t('tags-delete', { name: tag.name })}
               onclick={() => (pendingDelete = tag)}
-            >
-              <Icon icon={Trash2} size={20} />
-            </button>
+            />
           </div>
         </li>
       {/each}
@@ -147,41 +141,8 @@
     display: flex;
     gap: var(--alloy-spacing-scale-1);
   }
-  .icon-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    border: 0;
-    border-radius: var(--alloy-radii-sm);
-    background: transparent;
-    color: var(--alloy-color-text-secondary);
-    cursor: pointer;
-  }
-  .icon-btn:hover:not(:disabled) {
-    background: var(--alloy-color-surface-hover);
-    color: var(--alloy-color-text-primary);
-  }
-  .icon-btn:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-  .icon-btn.danger:hover:not(:disabled) {
-    color: var(--alloy-color-status-error);
-  }
-  .icon-btn:focus-visible {
-    outline: 2px solid var(--alloy-color-accent-primary);
-    outline-offset: 2px;
-  }
   .footer {
     display: flex;
     justify-content: flex-start;
-  }
-  @media (max-width: 899px) {
-    .icon-btn {
-      width: 44px;
-      height: 44px;
-    }
   }
 </style>

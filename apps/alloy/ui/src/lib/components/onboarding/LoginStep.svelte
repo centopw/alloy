@@ -458,9 +458,9 @@
       </Button>
     </div>
     <div class="alternatives">
-      <button type="button" class="link" disabled={busy} onclick={() => chooseAlternative('cookies')}>
+      <Button variant="link" disabled={busy} onclick={() => chooseAlternative('cookies')}>
         {t('onboarding-alternative-cookies')}
-      </button>
+      </Button>
     </div>
   {:else if step.type === 'choice'}
     <h3>{t('onboarding-choice-title')}</h3>
@@ -580,9 +580,9 @@
     {/if}
     <ol class="steps">
       <li>
-        <button type="button" class="link" onclick={() => void openExternal(COOKIE_SIGN_IN_URL)}>
+        <Button variant="link" onclick={() => void openExternal(COOKIE_SIGN_IN_URL)}>
           {t('onboarding-cookies-open', { network: networkName })}
-        </button>
+        </Button>
         {t('onboarding-cookies-step-sign-in')}
       </li>
       <li>{t('onboarding-cookies-step-inspect')}</li>
@@ -604,9 +604,9 @@
         />
       </label>
       <div class="paste-actions">
-        <button type="button" class="link" disabled={busy} onclick={() => void pasteFromClipboard()}>
+        <Button variant="link" disabled={busy} onclick={() => void pasteFromClipboard()}>
           {t('onboarding-cookies-clipboard')}
-        </button>
+        </Button>
       </div>
       {#if clipboardBlocked}
         <p class="hint" role="status">{t('onboarding-cookies-clipboard-blocked')}</p>
@@ -625,9 +625,9 @@
         <div class="manual">
           <p class="hint">{t('onboarding-cookies-hint')}</p>
           {#if step.help_url}
-            <button type="button" class="link" onclick={openCookiesHelp}>
+            <Button variant="link" onclick={openCookiesHelp}>
               {t('onboarding-cookies-help')}
-            </button>
+            </Button>
           {/if}
           {#each step.fields as field (field.name)}
             <label>
@@ -685,14 +685,13 @@
     {#if step.alternatives.length > 0}
       <div class="alternatives">
         {#each step.alternatives as alternative (alternative)}
-          <button
-            type="button"
-            class="link"
+          <Button
+            variant="link"
             disabled={busy}
             onclick={() => chooseAlternative(alternative)}
           >
             {alternativeLabel(alternative)}
-          </button>
+          </Button>
         {/each}
       </div>
     {/if}
@@ -738,9 +737,9 @@
       </Button>
     </div>
     <div class="alternatives">
-      <button type="button" class="link" disabled={busy} onclick={() => chooseAlternative('cookies')}>
+      <Button variant="link" disabled={busy} onclick={() => chooseAlternative('cookies')}>
         {t('onboarding-alternative-cookies')}
-      </button>
+      </Button>
     </div>
   {:else if step.type === 'failed'}
     <h3>{t('onboarding-failed-title')}</h3>
@@ -867,9 +866,6 @@
     min-height: var(--alloy-layout-control-height);
     touch-action: manipulation;
   }
-  .steps .link {
-    display: inline;
-  }
   details {
     font-size: var(--alloy-font-size-preview);
     color: var(--alloy-color-text-secondary);
@@ -906,34 +902,10 @@
     display: flex;
     margin-top: var(--alloy-spacing-scale-2);
   }
-  .link {
+  .alternatives :global(.variant-link),
+  .manual :global(.variant-link) {
     align-self: flex-start;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--alloy-color-accent-primary);
-    font: inherit;
     font-size: var(--alloy-font-size-row);
-    text-decoration: underline;
-    cursor: pointer;
-    touch-action: manipulation;
-  }
-  @media (hover: hover) {
-    .link:hover:not(:disabled) {
-      color: var(--alloy-color-text-link);
-    }
-  }
-  .link:active:not(:disabled) {
-    color: var(--alloy-color-text-link);
-    opacity: 0.75;
-  }
-  .link:disabled {
-    cursor: not-allowed;
-    opacity: 0.5;
-  }
-  .link:focus-visible {
-    outline: 2px solid var(--alloy-color-accent-primary);
-    outline-offset: 2px;
   }
   @media (max-width: 899px) {
     .phone-row {
@@ -952,13 +924,6 @@
     summary {
       min-height: var(--alloy-touch-target, 44px);
       padding-block: var(--alloy-spacing-scale-2);
-    }
-    .link,
-    .steps .link {
-      min-height: var(--alloy-touch-target, 44px);
-      display: inline-flex;
-      align-items: center;
-      text-align: start;
     }
   }
 </style>
