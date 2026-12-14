@@ -566,12 +566,12 @@
             class="note-read"
             class:is-empty={!hasNote}
             bind:this={noteTrigger}
-            aria-label={hasNote ? `${t('room-info-panel-private-note')}: ${noteDraft}` : t('room-info-panel-edit-private-note')}
             title={t('room-info-panel-edit-private-note')}
             onclick={editNote}
           >
             <span class="note-text">{hasNote ? noteDraft : t('room-info-panel-a-note-only-you-can-see')}</span>
             <span class="note-edit" aria-hidden="true"><Icon icon={Pencil} size={16} /></span>
+            <span class="sr-only">, {t('room-info-panel-edit-private-note')}</span>
           </button>
         {/if}
         {#if noteSaving || noteSaved}
@@ -598,14 +598,15 @@
           <ul class="tiles">
             {#each previewRows(sharedTab) as item (item.event_id)}
               <li>
-                <button type="button" class="tile" disabled={busyItem === item.event_id} onclick={() => void openMedia(item)} aria-label={t('room-info-panel-open-attachment', { name: item.body })}>
+                <button type="button" class="tile" disabled={busyItem === item.event_id} onclick={() => void openMedia(item)}>
                   {#if thumbSrc[item.event_id]}
                     <img src={thumbSrc[item.event_id]} alt="" loading="lazy" />
                   {:else}
-                    <span class="tile-icon"><Icon icon={item.kind === 'link' ? ExternalLink : File} size={20} /></span>
+                    <span class="tile-icon" aria-hidden="true"><Icon icon={item.kind === 'link' ? ExternalLink : File} size={20} /></span>
                   {/if}
                   <span class="tile-name">{item.kind === 'link' ? hostOf(linkOf(item)) : item.body}</span>
                   <span class="tile-meta">{formatDay(item.timestamp_millis)}{#if item.size_bytes} · {formatBytes(item.size_bytes)}{/if}</span>
+                  <span class="sr-only">, {t('room-info-panel-open-item')}</span>
                 </button>
               </li>
             {/each}
@@ -624,7 +625,7 @@
             {#each group.members.slice(0, PREVIEW.members) as m (m.user_id)}
               <li>
                 <button type="button" class="member" data-user-id={m.user_id} onclick={(e) => openMemberProfile(e, m.user_id)} use:contextmenu={{ items: () => memberItems(m), options: () => ({ ariaLabel: t('room-info-panel-open-profile', { name: memberLabel(m) }) }) }}>
-                  <Avatar userId={m.user_id} displayName={m.display_name} size="sm" />
+                  <Avatar userId={m.user_id} displayName={m.display_name} size="sm" decorative />
                   <span class="member-name">{memberLabel(m)}</span>
                   {#if m.role}<span class="role">{m.role}</span>{/if}
                 </button>
@@ -652,7 +653,7 @@
               {#each group.members as m (m.user_id)}
                 <li>
                   <button type="button" class="member" data-user-id={m.user_id} onclick={(e) => openMemberProfile(e, m.user_id)} use:contextmenu={{ items: () => memberItems(m), options: () => ({ ariaLabel: t('room-info-panel-open-profile', { name: memberLabel(m) }) }) }}>
-                    <Avatar userId={m.user_id} displayName={m.display_name} size="sm" />
+                    <Avatar userId={m.user_id} displayName={m.display_name} size="sm" decorative />
                     <span class="member-name">{memberLabel(m)}</span>
                     {#if m.role}<span class="role">{m.role}</span>{/if}
                   </button>
@@ -683,14 +684,15 @@
         <ul class="tiles full">
           {#each current.items as item (item.event_id)}
             <li>
-              <button type="button" class="tile" disabled={busyItem === item.event_id} onclick={() => void openMedia(item)} aria-label={t('room-info-panel-open-attachment', { name: item.body })}>
+              <button type="button" class="tile" disabled={busyItem === item.event_id} onclick={() => void openMedia(item)}>
                 {#if thumbSrc[item.event_id]}
                   <img src={thumbSrc[item.event_id]} alt="" loading="lazy" />
                 {:else}
-                  <span class="tile-icon"><Icon icon={item.kind === 'link' ? ExternalLink : item.kind === 'audio' ? Download : File} size={20} /></span>
+                  <span class="tile-icon" aria-hidden="true"><Icon icon={item.kind === 'link' ? ExternalLink : item.kind === 'audio' ? Download : File} size={20} /></span>
                 {/if}
                 <span class="tile-name">{item.kind === 'link' ? hostOf(linkOf(item)) : item.body}</span>
                 <span class="tile-meta">{formatDay(item.timestamp_millis)}{#if item.size_bytes} · {formatBytes(item.size_bytes)}{/if}</span>
+                <span class="sr-only">, {t('room-info-panel-open-item')}</span>
               </button>
             </li>
           {/each}

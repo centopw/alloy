@@ -100,12 +100,12 @@
       class:stacked
       style="--quote-border-color: {userColor};"
       onclick={jump}
-      aria-label={t('reply-quote-jump-to-message', { name: senderName || t('common-user') })}
     >
       {#if senderName && !stacked}
         <span class="sender" style="color: {userColor};">{senderName}</span>
       {/if}
       <span class="excerpt" class:unavailable={isUnavailable}>{@render excerptBody()}</span>
+      <span class="sr-only">, {stacked ? t('reply-quote-jump-to-message', { name: senderName || t('common-user') }) : t('reply-quote-jump-action')}</span>
     </button>
   {:else}
     <div

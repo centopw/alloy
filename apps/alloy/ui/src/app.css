@@ -136,6 +136,23 @@
 }
 
 /*
+ * Shared visually-hidden utility for screen-reader-only context inside interactive controls
+ * (WCAG 2.2 SC 2.5.3 Label in Name).
+ */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/*
  * One quiet scrollbar everywhere (ADR 0014): a thin inset thumb over a transparent track, so a
  * scrolling pane never draws a bright gutter through the material. The standard properties win
  * where both are honoured; the WebKit pseudo-elements are the fallback for the macOS webview.

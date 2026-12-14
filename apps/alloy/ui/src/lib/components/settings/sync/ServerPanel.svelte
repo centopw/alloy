@@ -223,7 +223,6 @@
         <Button
           variant="ghost"
           size="sm"
-          ariaLabel={t('sync-server-copy-pin')}
           tooltip={copiedPin ? t('sync-server-copied') : t('sync-server-copy-pin')}
           onclick={() => void copyPin()}
         >

@@ -20,6 +20,8 @@
     shape?: 'circle' | 'rounded';
     presence?: 'online' | 'away' | 'busy' | 'offline' | null;
     alt?: string;
+    /** Omit role="img" and aria-label when a parent button already names the user or room. */
+    decorative?: boolean;
     class?: string;
   }
 
@@ -31,6 +33,7 @@
     shape = 'circle',
     presence = null,
     alt,
+    decorative = false,
     class: className = ''
   }: Props = $props();
 
@@ -131,8 +134,9 @@
     overflow: visible;
   "
   bind:this={rootEl}
-  role="img"
-  aria-label={accessibleName}
+  role={decorative ? undefined : 'img'}
+  aria-label={decorative ? undefined : accessibleName}
+  aria-hidden={decorative ? 'true' : undefined}
 >
   {#if imageSrc && imageSrc !== failedSrc}
     <img
@@ -147,9 +151,12 @@
       "
     />
   {:else}
-    <span class="alloy-avatar-initials" style="line-height: 1;">
-      {initials}
-    </span>
+    <span
+      class="alloy-avatar-initials"
+      aria-hidden="true"
+      data-initials={initials}
+      style="line-height: 1;"
+    ></span>
   {/if}
 
   {#if presence}
@@ -171,3 +178,9 @@
     ></span>
   {/if}
 </div>
+
+<style>
+  .alloy-avatar-initials::before {
+    content: attr(data-initials);
+  }
+</style>
