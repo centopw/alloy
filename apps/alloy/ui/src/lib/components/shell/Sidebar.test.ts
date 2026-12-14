@@ -15,7 +15,12 @@ globalThis.ResizeObserver ??= class {
   disconnect() {}
 } as unknown as typeof ResizeObserver;
 
-const mocks = vi.hoisted(() => ({ openAddAccount: vi.fn(), onsettings: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  openAddAccount: vi.fn(),
+  onsettings: vi.fn(),
+  resolveAvatar: vi.fn(async (src?: { media_id: string } | null) => (src ? `asset://${src.media_id}` : null)),
+  tagDefs: [] as Array<{ id: string; name: string; colour: 'grey' | 'blue' | 'green'; order: number }>,
+}));
 
 vi.mock('$lib/stores/viewport.svelte', () => ({ viewport: { isPhone: false } }));
 vi.mock('$lib/stores/session.svelte', () => ({ session: { openAddAccount: mocks.openAddAccount } }));
@@ -25,20 +30,30 @@ vi.mock('$lib/stores/prefs.svelte', () => ({
   prefs: { roomSort: 'activity', roomListPreviews: true, set: vi.fn() },
 }));
 vi.mock('$lib/stores/drafts.svelte', () => ({ draftsStore: { previewOf: () => null, loadAll: vi.fn() } }));
-vi.mock('$lib/stores/avatars.svelte', () => ({ resolveAvatar: () => null }));
+vi.mock('$lib/stores/avatars.svelte', () => ({ resolveAvatar: mocks.resolveAvatar }));
 vi.mock('$lib/stores/updates.svelte', () => ({ updatesStore: { pending: null, busy: false } }));
 vi.mock('$lib/stores/globalSearch.svelte', () => ({
   globalSearch: { hits: [], error: null, loading: false, schedule: vi.fn(), open: vi.fn() },
   isSearchable: () => false,
 }));
-vi.mock('$lib/stores/tags.js', () => ({ displayTags: () => [], TAG_COLOUR_VARS: {}, TAG_COLOURS: ['grey'] }));
-vi.mock('$lib/stores/tags.svelte', () => ({ tags: { defs: [], error: null } }));
+vi.mock('$lib/stores/tags.js', () => ({
+  displayTags: () => mocks.tagDefs,
+  TAG_COLOUR_VARS: { grey: '#888', blue: '#3b82f6', green: '#10b981' },
+  TAG_COLOURS: ['grey', 'blue', 'green'],
+}));
+vi.mock('$lib/stores/tags.svelte', () => ({
+  tags: {
+    get defs() {
+      return mocks.tagDefs;
+    },
+    error: null,
+  },
+}));
 
 vi.mock('$lib/platform/contextmenu', () => ({ contextmenu: () => ({ destroy() {} }) }));
 vi.mock('$lib/platform/pullToRefresh', () => ({ pullToRefresh: () => ({ destroy() {} }) }));
 vi.mock('$lib/platform/swipe', () => ({ swipe: () => ({ destroy() {} }) }));
 vi.mock('$lib/platform/shortcuts', () => ({ shortcutLabel: (key: string) => key }));
-vi.mock('$lib/platform/rovingFocus', () => ({ rovingTabStop: () => null, rovingTargetIndex: () => null }));
 vi.mock('$lib/platform/shellFocus', () => ({ roomRowSelector: (id: string) => `[data-room-id="${id}"]` }));
 
 // The chat menus pull in the clipboard and the background picker; only the menu this component
@@ -56,6 +71,7 @@ vi.mock('./roomMenus', async () => {
 
 import { setLocale } from '$lib/i18n';
 import { contextMenu, type MenuAction, type MenuItem } from '$lib/stores/contextmenu.svelte';
+import { prefs } from '$lib/stores/prefs.svelte';
 import { refreshStore } from '$lib/stores/refresh.svelte';
 import { roomsStore } from '$lib/stores/rooms.svelte';
 import { viewport } from '$lib/stores/viewport.svelte';
@@ -100,6 +116,8 @@ function dispose(component: Record<string, unknown>, target: HTMLElement): void 
 beforeEach(() => {
   vi.clearAllMocks();
   contextMenu.close();
+  mocks.tagDefs = [];
+  (prefs as { roomSort: string }).roomSort = 'activity';
   roomsStore.rooms = [ROOM];
   roomsStore.filter = 'all';
   roomsStore.networkFilter = null;
@@ -224,6 +242,133 @@ describe('sidebar room row clock', () => {
   it('leaves the time off a row the network gives no clock for', () => {
     const { target, component } = render();
     expect(target.querySelector('.row .time')).toBeNull();
+    dispose(component, target);
+  });
+});
+
+describe('sidebar virtualization and pre-indexed lookups', () => {
+  function makeSyntheticRooms(count: number): RoomSummary[] {
+    return Array.from({ length: count }, (_, i) => ({
+      ...ROOM,
+      id: `room-${i}`,
+      name: `Chat ${i}`,
+      avatar: { media_id: `avatar-${i}`, url: null },
+      is_direct: true,
+      is_forum: false,
+      parent_id: null,
+      last_activity_millis: 1_700_000_000_000 - i * 1000,
+      latest_event: { body: `Hello ${i}`, timestamp_millis: 1_700_000_000_000 - i * 1000 },
+      unread_notifications: { highlight_count: 0, notification_count: i % 3 },
+      tags: i < 250 ? ['work'] : ['family'],
+    })) as unknown as RoomSummary[];
+  }
+
+  it('virtualizes a 500-room list and bounds initial resolveAvatar calls to mounted rows', () => {
+    mocks.tagDefs = [
+      { id: 'work', name: 'Work', colour: 'blue', order: 0 },
+      { id: 'family', name: 'Family', colour: 'green', order: 1 },
+    ];
+    roomsStore.rooms = makeSyntheticRooms(500);
+    const { target, component } = render();
+
+    const mountedRows = target.querySelectorAll('button.row');
+    expect(mountedRows.length).toBeGreaterThan(0);
+    expect(mountedRows.length).toBeLessThan(50);
+
+    // Avatar lookups only fire for mounted rows, not for all 500 rooms.
+    expect(mocks.resolveAvatar.mock.calls.length).toBe(mountedRows.length);
+
+    // Pre-computed tag chip counts reflect all 500 rooms in one pass.
+    const chips = [...target.querySelectorAll('.tag-filter button')].map((b) => b.textContent?.replace(/\s+/g, ' ').trim());
+    expect(chips[0]).toContain('Work');
+    expect(chips[0]).toContain('250');
+    expect(chips[1]).toContain('Family');
+    expect(chips[1]).toContain('250');
+
+    dispose(component, target);
+  });
+
+  it('renders flattened tag headers with counts and room rows in tag-grouped mode', () => {
+    mocks.tagDefs = [
+      { id: 'work', name: 'Work', colour: 'blue', order: 0 },
+      { id: 'family', name: 'Family', colour: 'green', order: 1 },
+    ];
+    (prefs as { roomSort: string }).roomSort = 'tag';
+    roomsStore.rooms = [
+      { ...ROOM, id: 'r1', name: 'Standup', tags: ['work'], last_activity_millis: 300 },
+      { ...ROOM, id: 'r2', name: 'Design', tags: ['work'], last_activity_millis: 200 },
+      { ...ROOM, id: 'r3', name: 'Dinner', tags: ['family'], last_activity_millis: 100 },
+    ] as unknown as RoomSummary[];
+
+    const { target, component } = render();
+    const headers = [...target.querySelectorAll('.vlist-header h4')].map((h) => ({
+      name: h.querySelector('span:first-child')?.textContent?.trim(),
+      count: h.querySelector('.section-count')?.textContent?.trim(),
+    }));
+    expect(headers).toEqual([
+      { name: 'Work', count: '2' },
+      { name: 'Family', count: '1' },
+    ]);
+    expect(target.querySelectorAll('button.row')).toHaveLength(3);
+    dispose(component, target);
+  });
+
+  it('aggregates forum unread counts and latest non-archived topic preview from the pre-indexed map', () => {
+    roomsStore.rooms = [
+      {
+        ...ROOM,
+        id: 'forum-1',
+        name: 'Engineering',
+        is_forum: true,
+        unread_notifications: { highlight_count: 0, notification_count: 1 },
+        latest_event: null,
+        last_activity_millis: 1000,
+      },
+      {
+        ...ROOM,
+        id: 'topic-active',
+        name: 'General',
+        parent_id: 'forum-1',
+        unread_notifications: { highlight_count: 0, notification_count: 4 },
+        latest_event: { body: 'Latest active topic message', timestamp_millis: 500 },
+        last_activity_millis: 500,
+      },
+      {
+        ...ROOM,
+        id: 'topic-archived',
+        name: 'Old',
+        parent_id: 'forum-1',
+        archived: true,
+        unread_notifications: { highlight_count: 0, notification_count: 9 },
+        latest_event: { body: 'Archived topic message', timestamp_millis: 999 },
+        last_activity_millis: 999,
+      },
+    ] as unknown as RoomSummary[];
+
+    const { target, component } = render();
+    const forumRow = target.querySelector<HTMLElement>('button.row[data-room-id="forum-1"]');
+    expect(forumRow).not.toBeNull();
+    expect(forumRow?.querySelector('.preview')?.textContent?.trim()).toBe('Latest active topic message');
+    expect(forumRow?.querySelector('.mark')?.textContent?.trim()).toBe('5');
+    dispose(component, target);
+  });
+
+  it('moves keyboard focus across rows with ArrowDown and ArrowUp', () => {
+    roomsStore.rooms = [
+      { ...ROOM, id: 'r1', name: 'First', last_activity_millis: 300 },
+      { ...ROOM, id: 'r2', name: 'Second', last_activity_millis: 200 },
+      { ...ROOM, id: 'r3', name: 'Third', last_activity_millis: 100 },
+    ] as unknown as RoomSummary[];
+
+    const { target, component } = render();
+    const first = target.querySelector<HTMLButtonElement>('button.row[data-room-id="r1"]')!;
+    const second = target.querySelector<HTMLButtonElement>('button.row[data-room-id="r2"]')!;
+    first.focus();
+    first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(second);
+
+    second.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(first);
     dispose(component, target);
   });
 });
