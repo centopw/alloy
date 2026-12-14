@@ -7,10 +7,28 @@ class MembersStore {
   private members = $state<Record<string, RoomMemberDto[]>>({});
   private details = $state<Record<string, RoomDetails>>({});
   private inflight = new Map<string, Promise<void>>();
+  /** Per-member-list display-name index, keyed by array identity so multiple rooms never thrash. */
+  private nameIndexes = new WeakMap<readonly RoomMemberDto[], Map<string, string>>();
 
   /** Cached members of a room (empty until `loadMembers` resolves). */
   membersOf(roomId: string | null): RoomMemberDto[] {
     return roomId ? (this.members[roomId] ?? []) : [];
+  }
+
+  /** Display name of a member in a room, or null when unknown or unnamed. O(1) after first lookup per list. */
+  displayNameOf(roomId: string | null | undefined, userId: string | null | undefined): string | null {
+    if (!roomId || !userId) return null;
+    const list = this.members[roomId];
+    if (!list || list.length === 0) return null;
+    let index = this.nameIndexes.get(list);
+    if (!index) {
+      index = new Map<string, string>();
+      for (const member of list) {
+        if (member.display_name) index.set(member.user_id, member.display_name);
+      }
+      this.nameIndexes.set(list, index);
+    }
+    return index.get(userId) ?? null;
   }
 
   detailsOf(roomId: string | null): RoomDetails | null {
