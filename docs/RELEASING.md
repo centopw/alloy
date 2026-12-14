@@ -54,16 +54,16 @@ just changelog --tag v0.1.0 -o CHANGELOG.md
 
 | Channel | Trigger | Signing | Target Artifacts | Destination |
 |---|---|---|---|---|
-| **Nightly** | Daily at 02:00 UTC or `workflow_dispatch` | Unsigned desktop; Debug APK | macOS (arm64 + x64), Windows x64, Linux (AppImage + deb), Android debug APK | Rolling GitHub Prerelease (`nightly`) |
-| **Stable** | Git tag push `v*` (e.g. `v0.1.0`) | Signed (stable self-signed identity or Apple Developer ID) | macOS DMG/App (signed; notarized only if Apple ID configured), Windows NSIS/MSI, Linux deb/AppImage, Signed Android APK | GitHub Releases (Draft -> Published) |
+| **Nightly** | Daily at 02:00 UTC or `workflow_dispatch` | Unsigned desktop; Signed release APK (release keystore if configured, otherwise throwaway fallback) | macOS (arm64 + x64), Windows x64, Linux (AppImage + deb), Android release APK (`alloy-android-nightly.apk`) | Rolling GitHub Prerelease (`nightly`) |
+| **Stable** | Git tag push `v*` (e.g. `v0.1.0`) | Signed (stable self-signed identity or Apple Developer ID; strict Android release keystore) | macOS DMG/App (signed; notarized only if Apple ID configured), Windows NSIS/MSI, Linux deb/AppImage, Signed Android APK (`alloy-android.apk`), CycloneDX SBOMs, `latest.json`, `SHA256SUMS` | GitHub Releases (Draft -> Published) |
 
 ### Nightly Version Metadata
-Nightly builds append commit metadata to the base version per SemVer 2.0.0:
+Nightly builds in `.github/workflows/nightly.yml` record build metadata in `GITHUB_ENV` without modifying `apps/alloy/src-tauri/tauri.conf.json` (the app version stays in `apps/alloy/src-tauri/Cargo.toml`):
 ```
-0.1.0-nightly+<commit>.<describe>
-# Example: 0.1.0-nightly+75ddfff.75ddfff
+NIGHTLY_VERSION=0.1.0-nightly+<short-sha>
+# Example: NIGHTLY_VERSION=0.1.0-nightly+75ddfff
 ```
-This is injected into `apps/alloy/src-tauri/tauri.conf.json` by `scripts/embed-nightly-version.mjs` before packaging.
+Desktop nightlies also disable `bundle.createUpdaterArtifacts` during the job because nightly builds are unsigned and do not ship updater manifests.
 
 ---
 
@@ -100,17 +100,32 @@ updates need a store (Play, F-Droid) or a privileged installer. Updating the sid
 requires the same signing key every time, see section 5.
 
 ### How the feed works
-1. Pushing a `v*` tag runs `release.yml`. `tauri-action` builds each platform, signs the
-   updater packages with `TAURI_SIGNING_PRIVATE_KEY` and uploads them plus a merged `latest.json`
-   to that release.
-2. `publish-update-feed` copies `latest.json` to the fixed `updater-feed` release.
-   The app reads `https://github.com/centopw/alloy/releases/download/updater-feed/latest.json`.
-   (GitHub's `releases/latest/download/` URL skips pre-releases, so it cannot be used while
-   releases are pre-releases.)
-3. The app version lives in one place, `version` in `apps/alloy/src-tauri/Cargo.toml`. Tauri and
-   `tauri-action` read it from there (`tauri.conf.json` and `ui/package.json` carry no version, and the
-   release gate fails if one reappears), so installed apps see a newer version as soon as that line is
-   bumped and tagged.
+1. Pushing a `v*` tag runs `release.yml`. After `verify` (`scripts/verify-release.sh`) passes,
+   `create-release` creates a **draft** GitHub Release (`--draft`, preserving draft status on
+   pre-publish re-runs) and generates the CycloneDX SBOMs as a workflow artifact (`release-sboms`).
+2. `build-tauri` builds all four desktop targets (`macos-arm64`, `macos-x64`, `linux`, `windows`) in
+   parallel with `pnpm tauri build`, signs the updater archives with `TAURI_SIGNING_PRIVATE_KEY`, and
+   stages each leg's installers, updater archive, `.sig` file, and per-platform updater fragment JSON
+   via `scripts/stage-desktop-release-assets.sh` as a workflow artifact without writing directly to
+   the GitHub Release. In parallel, `build-android` builds the release APK, signs it strictly with
+   `scripts/sign-android-apk.sh --require-keystore`, verifies its version code/name, and uploads it
+   as a workflow artifact (`release-android`).
+3. `finalize-release` (the single writer) runs only after `create-release`, `build-tauri`, and
+   `build-android` all succeed. It downloads all staged artifacts, deterministically assembles
+   `latest.json` via `scripts/assemble-updater-manifest.sh` from the four per-platform fragments and
+   the draft release notes body, validates `version`, `notes`, and all four desktop keys
+   (`darwin-aarch64`, `darwin-x86_64`, `linux-x86_64`, `windows-x86_64`), computes `SHA256SUMS`
+   across all desktop installers, `alloy-android.apk`, and SBOMs, uploads every release asset,
+   `latest.json`, and `SHA256SUMS` to the draft release in one serialized sequence, publishes the
+   release (`gh release edit "$TAG" --draft=false`), and immediately uploads `latest.json` to the
+   fixed `updater-feed` pre-release. The app reads
+   `https://github.com/centopw/alloy/releases/download/updater-feed/latest.json`.
+   If any platform build fails or Android signing secrets are missing, `finalize-release` does not
+   run, the GitHub Release stays hidden as a draft, and `updater-feed` is unchanged.
+4. The app version lives in one place, `version` in `apps/alloy/src-tauri/Cargo.toml`. Tauri reads
+   it from there (`tauri.conf.json` and `ui/package.json` carry no version, and the release gate
+   fails if one reappears), so installed apps see a newer version as soon as that line is bumped
+   and tagged.
 
 ### Keys
 - The key pair was generated with `pnpm tauri signer generate -w ~/.alloy-updater/alloy.key`.
@@ -224,7 +239,7 @@ Without `TAP_TOKEN` the release is still green; only the cask update is skipped.
 
 ## 5. Android Keystore Creation & Management
 
-No release keystore is checked in. Until the four secrets above exist, `scripts/sign-android-apk.sh` signs with a throwaway key (`CN=Alloy Test`) and warns; such an APK installs, but every build has a different signature, so Android refuses in-place updates. `v0.2.9` is the last release built that way — 0.2.9 testers have to uninstall it before installing a stably signed build, after which updates work normally.
+No release keystore is checked in. Stable releases in `.github/workflows/release.yml` invoke `scripts/sign-android-apk.sh --require-keystore`, which fails immediately (without producing an APK) if any of `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, or `ANDROID_KEY_PASSWORD` is unset or empty. Nightly builds (`.github/workflows/nightly.yml`) and local test builds call `scripts/sign-android-apk.sh` without `--require-keystore`, keeping the throwaway key (`CN=Alloy Test`) fallback when those secrets are not configured; such an APK installs, but every throwaway build has a different signature, so Android refuses in-place updates. `v0.2.9` is the last stable release built with a throwaway key — 0.2.9 testers have to uninstall it before installing a stably signed build, after which updates work normally.
 
 ### Creating a Production Keystore
 Generate the key once, on a trusted machine, with Java 17+ (`keytool`). It must never be regenerated: a different key means Android treats the app as a new package.
@@ -374,7 +389,7 @@ upgraded with the same qualified name, `brew upgrade --cask centopw/tap/alloy-cl
 form works whether or not the tap was added with `brew tap` first.
 
 ### Automatic bump on release
-The `Update the Homebrew cask` job of `release.yml` runs after `checksums`. It downloads the release's
+The `Update the Homebrew cask` job of `release.yml` runs after `finalize-release` succeeds, so it reads `SHA256SUMS` from a published release. It downloads the release's
 `SHA256SUMS`, renders the cask for `vX.Y.Z` (arm64 from `Alloy_X.Y.Z_aarch64.dmg`, Intel from
 `Alloy_X.Y.Z_x64.dmg`) and pushes it to the tap's `main`, one commit per release.
 
