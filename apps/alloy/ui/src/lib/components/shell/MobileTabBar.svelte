@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Badge } from '../common';
   import { Icon, MessageSquare, Settings } from '$lib/icons';
 
   import { t } from '$lib/i18n';
@@ -36,7 +37,7 @@
     <span class="glyph">
       <Icon icon={MessageSquare} size={24} />
       {#if unread > 0}
-        <span class="badge" aria-hidden="true">{badge}</span>
+        <Badge count={unread} class="tab-badge" aria-hidden="true" />
       {/if}
     </span>
     <span class="label">{t('mobile-tab-bar-chats')}</span>
@@ -132,24 +133,10 @@
     line-height: 1;
   }
 
-  .badge {
+  .glyph :global(.tab-badge) {
     position: absolute;
     top: -2px;
     right: -8px;
-    min-width: 18px;
-    height: 18px;
-    padding: 0 5px; /* token-audit: badge inset, set by the 18px badge height */
-    box-sizing: border-box;
-    border-radius: var(--alloy-radii-full);
-    /* One source for the unread fill; every theme tunes it so the white count clears 4.5:1
-       (A11Y-11). */
-    background: var(--alloy-unread-badge);
-    color: var(--alloy-color-text-on-accent);
-    font-size: var(--alloy-typography-size-xs);
-    font-weight: var(--alloy-typography-weight-bold);
-    line-height: 18px;
-    text-align: center;
-    font-variant-numeric: tabular-nums;
   }
 
   @media (hover: hover) {

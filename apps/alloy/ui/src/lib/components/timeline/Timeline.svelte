@@ -15,8 +15,9 @@
   import { ArrowDown, AtSign } from '$lib/icons';
   import MessageRow from './MessageRow.svelte';
   import { groupAlbums } from '$lib/content/albums';
+  import { Badge } from '../common';
   import { contextmenu } from '$lib/platform/contextmenu';
-  import { badgeLabel, countArrivals } from './arrivals';
+  import { countArrivals } from './arrivals';
   import { anchorsOf, detectRowChange, type RowAnchors } from './rowChange';
   import type { MenuItem } from '$lib/stores/contextmenu.svelte';
   import { refreshStore } from '$lib/stores/refresh.svelte';
@@ -657,12 +658,12 @@
         {#if mentionIds.length > 0}
           <button class="fab" type="button" onclick={toMention} aria-label={t('timeline-jump-to-next-mention', { count: mentionIds.length })} data-tooltip={t('timeline-next-mention')}>
             <Icon icon={AtSign} size={20} />
-            <span class="badge" aria-hidden="true">{badgeLabel(mentionIds.length)}</span>
+            <Badge count={mentionIds.length} class="fab-badge" aria-hidden="true" />
           </button>
         {/if}
         <button class="fab" type="button" onclick={toBottom} aria-label={unseen > 0 ? t('timeline-jump-to-latest-message-new', { count: unseen }) : t('timeline-jump-to-latest-message')}>
           <Icon icon={ArrowDown} size={20} />
-          {#if unseen > 0}<span class="badge" aria-hidden="true">{badgeLabel(unseen)}</span>{/if}
+          {#if unseen > 0}<Badge count={unseen} class="fab-badge" aria-hidden="true" />{/if}
         </button>
       </div>
     {/if}
@@ -818,21 +819,10 @@
   :global(:root[data-reduced-motion='true']) .fab {
     animation: none;
   }
-  .badge {
+  .fab :global(.fab-badge) {
     position: absolute;
     top: -6px;
     right: -6px;
-    min-width: 20px;
-    height: 20px;
-    padding: 0 var(--alloy-spacing-scale-1);
-    box-sizing: border-box;
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-unread-badge, var(--alloy-color-accent-fill));
-    color: var(--alloy-color-text-on-accent);
-    font-size: var(--alloy-typography-size-xs);
-    line-height: 20px;
-    text-align: center;
-    font-variant-numeric: tabular-nums;
   }
   @media (max-width: 899px) {
     .fab {

@@ -11,51 +11,81 @@
   <script>
     // No-flash theme bootstrap: runs before first paint
     (function () {
+      var themeModes = {
+        'alloy-light': 'light',
+        'solarized-sand': 'light',
+        'alloy-dark': 'dark',
+        'midnight-ocean': 'dark',
+        'nord-frost': 'dark',
+        'dracula-night': 'dark',
+        'catppuccin-mocha': 'dark',
+        'rose-pine': 'dark',
+        'emerald-forest': 'dark',
+        'tokyo-sunset': 'dark',
+        'alloy-amoled': 'amoled',
+        'cyber-amoled': 'amoled',
+      };
+      var hasTheme = function (id) {
+        return typeof id === 'string' && Object.prototype.hasOwnProperty.call(themeModes, id);
+      };
+      var prefersLightScheme = function () {
+        return (
+          !window.matchMedia('(prefers-color-scheme: dark)').matches &&
+          window.matchMedia('(prefers-color-scheme: light)').matches
+        );
+      };
       try {
-        const stored = localStorage.getItem('alloy.theme.v1');
+        var stored = localStorage.getItem('alloy.theme.v1');
         if (stored) {
-          const prefs = JSON.parse(stored);
-          const validThemes = [
-            'alloy-light',
-            'solarized-sand',
-            'alloy-dark',
-            'midnight-ocean',
-            'nord-frost',
-            'dracula-night',
-            'catppuccin-mocha',
-            'rose-pine',
-            'emerald-forest',
-            'tokyo-sunset',
-            'alloy-amoled',
-            'cyber-amoled',
-          ];
-          const validDensities = ['compact', 'normal', 'cozy'];
-          const validStyles = ['bubble', 'gutter'];
-          const theme = validThemes.includes(prefs.theme) ? prefs.theme : 'alloy-dark';
-          const density = validDensities.includes(prefs.density) ? prefs.density : 'normal';
-          const style = validStyles.includes(prefs.messageStyle) ? prefs.messageStyle : 'bubble';
-          const reducedMotion = prefs.prefersReducedMotion
+          var prefs = JSON.parse(stored);
+          var validDensities = ['compact', 'normal', 'cozy'];
+          var followSystem = typeof prefs.followSystem === 'boolean' ? prefs.followSystem : true;
+          var theme;
+          if (followSystem) {
+            if (prefersLightScheme()) {
+              theme =
+                hasTheme(prefs.lastLightTheme) && themeModes[prefs.lastLightTheme] === 'light'
+                  ? prefs.lastLightTheme
+                  : hasTheme(prefs.theme) && themeModes[prefs.theme] === 'light'
+                    ? prefs.theme
+                    : 'alloy-light';
+            } else {
+              theme =
+                hasTheme(prefs.lastDarkTheme) && themeModes[prefs.lastDarkTheme] === 'dark'
+                  ? prefs.lastDarkTheme
+                  : hasTheme(prefs.theme) && themeModes[prefs.theme] === 'dark'
+                    ? prefs.theme
+                    : 'alloy-dark';
+            }
+          } else {
+            theme = hasTheme(prefs.theme) ? prefs.theme : 'alloy-dark';
+          }
+          var density = validDensities.includes(prefs.density) ? prefs.density : 'normal';
+          var reducedMotion = prefs.prefersReducedMotion
             ? 'true'
             : window.matchMedia('(prefers-reduced-motion: reduce)').matches
               ? 'true'
               : 'false';
           document.documentElement.setAttribute('data-theme', theme);
+          document.documentElement.setAttribute('data-theme-mode', themeModes[theme] || 'dark');
           document.documentElement.setAttribute('data-density', density);
-          document.documentElement.setAttribute('data-message-style', style);
           document.documentElement.setAttribute('data-reduced-motion', reducedMotion);
         } else {
           // Fallback to system preference or 'alloy-dark'
-          const theme = window.matchMedia('(prefers-color-scheme: light)').matches ? 'alloy-light' : 'alloy-dark';
-          document.documentElement.setAttribute('data-theme', theme);
+          var defaultTheme = prefersLightScheme() ? 'alloy-light' : 'alloy-dark';
+          document.documentElement.setAttribute('data-theme', defaultTheme);
+          document.documentElement.setAttribute('data-theme-mode', themeModes[defaultTheme] || 'dark');
           document.documentElement.setAttribute('data-density', 'normal');
-          document.documentElement.setAttribute('data-message-style', 'bubble');
-          document.documentElement.setAttribute('data-reduced-motion', window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'true' : 'false');
+          document.documentElement.setAttribute(
+            'data-reduced-motion',
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'true' : 'false'
+          );
         }
       } catch (e) {
         // Silently fallback on error
         document.documentElement.setAttribute('data-theme', 'alloy-dark');
+        document.documentElement.setAttribute('data-theme-mode', 'dark');
         document.documentElement.setAttribute('data-density', 'normal');
-        document.documentElement.setAttribute('data-message-style', 'bubble');
         document.documentElement.setAttribute('data-reduced-motion', 'false');
       }
     })();

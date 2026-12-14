@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, ConfirmDialog } from '../../common';
+  import { Banner, Button, ConfirmDialog, EmptyState } from '../../common';
   import TagEditDialog from '../../tags/TagEditDialog.svelte';
   import { Icon, Pencil, Trash2, ChevronUp, ChevronDown, Plus } from '$lib/icons';
   import type { RoomTagDef } from '$lib/generated/index.js';
@@ -27,10 +27,10 @@
     {t('tags-tags-group-rooms-in-the-sidebar-assign-them-from')}
   </p>
 
-  {#if tags.error}<p class="error" role="alert">{tags.error}</p>{/if}
+  {#if tags.error}<Banner tone="error">{tags.error}</Banner>{/if}
 
   {#if tags.defs.length === 0}
-    <p class="empty">{t('tags-no-tags-yet')}</p>
+    <EmptyState compact description={t('tags-no-tags-yet')} />
   {:else}
     <ul class="list">
       {#each tags.defs as tag, index (tag.id)}
@@ -100,16 +100,10 @@
     flex-direction: column;
     gap: var(--alloy-spacing-scale-6);
   }
-  .intro,
-  .empty {
+  .intro {
     margin: 0;
     font-size: var(--alloy-font-size-preview);
     color: var(--alloy-color-text-muted);
-  }
-  .error {
-    margin: 0;
-    font-size: var(--alloy-font-size-preview);
-    color: var(--alloy-color-status-error);
   }
   .list {
     list-style: none;

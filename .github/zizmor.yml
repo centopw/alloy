@@ -1,0 +1,5 @@
+rules:
+  # actionlint rejects GitHub's experimental '$/...' self-repository syntax;
+  # local composite actions continue to use './.github/actions/...'.
+  self-repository:
+    disable: true

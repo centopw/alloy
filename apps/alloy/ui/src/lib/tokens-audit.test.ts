@@ -20,7 +20,10 @@ import path from 'node:path';
  *    less are optical nudges and are allowed. Any other literal (control metrics such as a 10px
  *    button inset, negative hit-area expansions) must carry a `token-audit:` comment on the same
  *    line with the reason, so every deviation stays reviewable.
- * 4. `z-index` must use `0`, `1`, `-1`, `auto`, or an expression built from `--alloy-z-*` tokens
+ * 4. Every `var(--alloy-*)` reference in `.svelte` and `.css` files must resolve to an `--alloy-*`
+ *    custom property defined in `tokens.css`, `themes.css`, `layout.css`, another stylesheet, or a
+ *    component file.
+ * 5. `z-index` must use `0`, `1`, `-1`, `auto`, or an expression built from `--alloy-z-*` tokens
  *    defined in `layout.css` (e.g. `var(--alloy-z-modal)` or `calc(var(--alloy-z-menu) + 1)`).
  */
 
@@ -122,6 +125,39 @@ const AUDITED = componentSources().filter(
   ([file]) => !file.includes('/mock/') && !file.includes('/generated/')
 );
 
+const SRC_ROOT = path.resolve(__dirname, '..');
+const TOKEN_DEFINITION = /(--alloy-[a-zA-Z0-9-]+)\s*:/g;
+const TOKEN_REFERENCE = /var\(\s*(--alloy-[a-zA-Z0-9-]+)(?=\s*[,)])/g;
+
+/** Replaces matched ranges with spaces while preserving newlines so 1-based line numbers stay exact. */
+function blankPreservingLines(match: string): string {
+  return match.replace(/[^\n]/g, ' ');
+}
+
+/** Strips comments (and `<script>` blocks for `.svelte`) so docs/JS do not masquerade as CSS. */
+function stripNonStyleNoise(source: string, isSvelte: boolean): string {
+  let cleaned = source;
+  if (isSvelte) {
+    cleaned = cleaned.replace(/<script[^>]*>[\s\S]*?<\/script>/g, blankPreservingLines);
+    cleaned = cleaned.replace(/<!--[\s\S]*?-->/g, blankPreservingLines);
+  }
+  return cleaned.replace(/\/\*[\s\S]*?\*\//g, blankPreservingLines);
+}
+
+/** Reads every `.css` and `.svelte` file under `src/` (excluding mocks and non-theme generated files). */
+function styleAndComponentSources(): Array<[file: string, source: string]> {
+  return fs
+    .readdirSync(SRC_ROOT, { recursive: true, encoding: 'utf8' })
+    .filter((entry) => entry.endsWith('.svelte') || entry.endsWith('.css'))
+    .map((entry) => entry.split(path.sep).join('/'))
+    .filter(
+      (rel) =>
+        !rel.includes('/mock/') &&
+        (!rel.includes('/generated/') || rel === 'lib/theme/generated/themes.css')
+    )
+    .map((rel) => [`src/${rel}`, fs.readFileSync(path.join(SRC_ROOT, rel), 'utf8')]);
+}
+
 describe('tokens-audit: ADR 0014 token discipline', () => {
   it('finds the components to audit', () => {
     // A sanity floor, not a target: the Matrix-only components (spaces, threads, polls, the mxc
@@ -181,6 +217,37 @@ describe('tokens-audit: ADR 0014 token discipline', () => {
       }
     }
     expect(violations, `Spacing literals found:\n${violations.join('\n')}`).toEqual([]);
+  });
+
+  it('resolves every var(--alloy-*) reference to a defined token', () => {
+    const sources = styleAndComponentSources();
+    const defined = new Set<string>();
+
+    for (const [file, source] of sources) {
+      const cleaned = stripNonStyleNoise(source, file.endsWith('.svelte'));
+      for (const match of cleaned.matchAll(TOKEN_DEFINITION)) {
+        defined.add(match[1]);
+      }
+    }
+
+    // Sanity check that core token sheets (tokens.css, themes.css, layout.css) were loaded.
+    expect(defined.size).toBeGreaterThan(100);
+
+    const violations: string[] = [];
+    for (const [file, source] of sources) {
+      const cleaned = stripNonStyleNoise(source, file.endsWith('.svelte'));
+      const lines = cleaned.split('\n');
+      lines.forEach((raw, index) => {
+        for (const match of raw.matchAll(TOKEN_REFERENCE)) {
+          const token = match[1];
+          if (!defined.has(token)) {
+            violations.push(`${file}:${index + 1} - undefined token \`${token}\``);
+          }
+        }
+      });
+    }
+
+    expect(violations, `Undefined --alloy-* tokens found:\n${violations.join('\n')}`).toEqual([]);
   });
 
   it('keeps z-index on the token scale', () => {

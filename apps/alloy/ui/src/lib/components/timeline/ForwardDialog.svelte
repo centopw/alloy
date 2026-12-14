@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Avatar, Button, Modal, TextField } from '../common';
+  import { Avatar, Button, EmptyState, Modal, TextField } from '../common';
   import { Search } from '$lib/icons';
   import { forwardStore } from '$lib/stores/forward.svelte';
   import { contextMenu } from '$lib/stores/contextmenu.svelte';
@@ -64,7 +64,9 @@
         </Button>
       </li>
     {:else}
-      <li class="empty">{t('forward-dialog-no-matching-rooms')}</li>
+      <li>
+        <EmptyState compact description={t('forward-dialog-no-matching-rooms')} />
+      </li>
     {/each}
   </ul>
   <div class="footer">
@@ -99,11 +101,6 @@
     color: var(--alloy-color-status-error);
     font-size: var(--alloy-typography-size-xs);
     white-space: normal;
-  }
-  .empty {
-    padding: var(--alloy-spacing-scale-4);
-    color: var(--alloy-color-text-muted);
-    text-align: center;
   }
   .footer {
     display: flex;

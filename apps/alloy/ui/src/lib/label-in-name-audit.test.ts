@@ -22,7 +22,7 @@ const ALLOWLIST: Record<string, string> = {
     'skin-tone swatch glyph button; aria-label names the tone',
   'components/common/QuickReactions.svelte:25':
     'emoji-only quick-reaction glyph button; aria-label names the reaction',
-  'components/common/SegmentedControl.svelte:81':
+  'components/common/SegmentedControl.svelte:72':
     'aria-label matches visible {opt.label} identically',
   'components/common/Select.svelte:112':
     'aria-label includes both field label and visible {selectedLabel}',
@@ -30,9 +30,9 @@ const ALLOWLIST: Record<string, string> = {
     'attachment preview aria-label includes fallback visible {item.name}',
   'components/settings/controls/SettingQuickReactions.svelte:38':
     'emoji-only quick-reaction glyph button; aria-label names the slot',
-  'components/shell/MobileTabBar.svelte:28':
+  'components/shell/MobileTabBar.svelte:29':
     'aria-label starts with visible "Chats" label and appends unread count',
-  'components/shell/MobileTabBar.svelte:44':
+  'components/shell/MobileTabBar.svelte:45':
     'aria-label matches visible t("common-settings") label identically',
   'components/shell/TopicsRail.svelte:151':
     'labelOf() starts with visible topic {name} and appends unread/mute state',

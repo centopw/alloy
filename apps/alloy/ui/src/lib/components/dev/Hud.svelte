@@ -122,21 +122,6 @@
           >Cozy</button>
         </div>
       </div>
-      <div class="theme-row">
-        <span class="row-label">Style</span>
-        <div class="btn-group">
-          <button
-            class="control-btn"
-            class:active={themeStore.messageStyle === "bubble"}
-            onclick={() => themeStore.setMessageStyle("bubble")}
-          >Bubble</button>
-          <button
-            class="control-btn"
-            class:active={themeStore.messageStyle === "gutter"}
-            onclick={() => themeStore.setMessageStyle("gutter")}
-          >Gutter</button>
-        </div>
-      </div>
     </div>
 
     <div class="hud-hint">Press <strong>F2</strong> or <strong>Ctrl+H</strong> to toggle</div>

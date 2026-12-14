@@ -27,21 +27,6 @@
   const memberName = $derived(membersStore.displayNameOf(roomId, userId));
   const effectiveName = $derived(displayNameFor(userId, displayName, memberName));
 
-  const resetStyle = $derived(
-    interactive
-      ? 'background: none; border: 0; padding: 0; margin: 0; font: inherit; text-align: start; cursor: pointer; max-width: 100%;'
-      : ''
-  );
-  const textStyle = $derived(`
-    ${resetStyle}
-    color: ${userColor};
-    font-weight: var(--alloy-typography-weight-semibold, 600);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    display: inline-block;
-  `);
-
   /** Centre of an element, used when the card is opened from the keyboard (no pointer position). */
   function centreOf(el: HTMLElement): { x: number; y: number } {
     const r = el.getBoundingClientRect();
@@ -67,7 +52,7 @@
   <button
     type="button"
     class="alloy-user-name name {className}"
-    style={textStyle}
+    style:--user-name-color={userColor}
     title={userId}
     data-user-id={userId}
     {onclick}
@@ -76,7 +61,41 @@
     {effectiveName}
   </button>
 {:else}
-  <span class="alloy-user-name {className}" style={textStyle} title={userId} data-user-id={userId}>
+  <span
+    class="alloy-user-name {className}"
+    style:--user-name-color={userColor}
+    title={userId}
+    data-user-id={userId}
+  >
     {effectiveName}
   </span>
 {/if}
+
+<style>
+  .alloy-user-name {
+    display: inline-block;
+    color: var(--user-name-color);
+    font-weight: var(--alloy-typography-weight-semibold);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  button.alloy-user-name {
+    background: none;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    font: inherit;
+    font-weight: var(--alloy-typography-weight-semibold);
+    text-align: start;
+    cursor: pointer;
+    max-width: 100%;
+  }
+
+  button.alloy-user-name:focus-visible {
+    outline: 2px solid var(--alloy-color-accent-primary);
+    outline-offset: 2px;
+    border-radius: var(--alloy-radii-sm);
+  }
+</style>
