@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.4 (pre-release)
+
+### Fixed
+- **Messenger reconnects on its own.** When the Messenger connection crashes repeatedly, Alloy waits out the cooldown and keeps trying instead of staying offline until you restart the app. Encrypted chats reconnect after keep-alive timeouts and server-side disconnects, and a temporary ban is waited out before the next attempt.
+- **The connection banner shows the real state.** It no longer counts down to a retry that will not happen. When a connection stops retrying, the banner says so and offers Retry.
+- **Telegram keeps receiving after an outage.** A failed reconnect during a network outage no longer stops new messages until the app restarts, and updates that arrive during a reconnect are no longer dropped.
+- **Accounts reconnect when your computer wakes.** An account that was waiting to retry reconnects right after sleep instead of finishing the wait.
+- **Sending during a reconnect is safe.** A message sent while a connection restarts waits and is retried. It no longer signs a healthy account out or gets stuck in the queue.
+
+### Changed
+- **Faster start and smoother scrolling.** Settings, dialogs and extra languages load when you open them, the chat list renders only the visible rows, and the local database reads in parallel with writes.
+- **Easier to use with keyboard and pointer.** Tooltips stay open while you hover them, spoilers can be revealed from the keyboard, and typing to jump to the composer can be turned off in Settings.
+
+### Security
+- Messenger media is downloaded only from Meta's own HTTPS hosts.
+- Updated Go dependencies of the Messenger connection for GO-2026-7051, GO-2026-6888 and GO-2026-6865.
+
 ## 0.6.3 (pre-release)
 
 ### Changed
