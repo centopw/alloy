@@ -127,10 +127,14 @@ describe('message actions', () => {
     expect(rowSource.slice(float, anchorEnd)).toContain('onpick={reactWith}');
     expect(rowSource).toContain('onpick: reactWith,');
     // Reveal is pointer hover or *visible* keyboard focus: `:focus-within` kept the bar on screen
-    // after a click left focus inside a bubble, so the bar showed without a hover.
+    // after a click left focus inside a bubble, so the bar showed without a hover. `:global(:focus-visible)`
+    // ensures Svelte does not scope `:focus-visible` away from child components like QuickReactions.
     expect(rowSource).toContain('.row:hover .quick-float,');
-    expect(rowSource).toContain('.row:has(:focus-visible) .quick-float {');
+    expect(rowSource).toContain('.row:has(:global(:focus-visible)) .quick-float {');
     expect(rowSource).not.toContain('.row:focus-within .quick-float');
+    // Keyboard focus reveal must work below 900px as well (not gated behind min-width: 900px).
+    expect(rowSource).toContain('.row:focus-visible .toolbar,\n  .row:has(:global(:focus-visible)) .toolbar {');
+    expect(rowSource).toContain('.row:focus-visible .quick-float,\n  .row:has(:global(:focus-visible)) .quick-float {');
     expect(rowSource).toMatch(/@media \(pointer: coarse\) \{\s*\.quick-float \{\s*display: none;/);
     expect(rowSource).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.quick-float,/);
     // The toolbar no longer carries a reaction strip.
