@@ -1862,6 +1862,45 @@ fn validate_theme(theme: &ThemeSelection) -> Result<(), EngineError> {
                 parsed.id, theme.id
             )));
         }
+        if let Some(overrides) = &parsed.overrides {
+            for (key, val) in overrides {
+                if !alloy_theme::is_valid_token_key(key) {
+                    return Err(EngineError::invalid_argument(format!(
+                        "the bundle's theme has an invalid override key {key:?}"
+                    )));
+                }
+                if !alloy_theme::is_safe_css_value(val) {
+                    return Err(EngineError::invalid_argument(format!(
+                        "the bundle's theme has an unsafe override value for {key:?}"
+                    )));
+                }
+            }
+        }
+        if parsed
+            .extends
+            .as_deref()
+            .is_none_or(|base| matches!(base, "alloy-light" | "alloy-dark" | "alloy-amoled"))
+        {
+            let resolved = alloy_theme::ThemeResolver::new()
+                .resolve(&parsed)
+                .map_err(|err| {
+                    EngineError::invalid_argument(format!(
+                        "the bundle's theme does not resolve: {err}"
+                    ))
+                })?;
+            for (var_name, val) in resolved.css_vars() {
+                if !alloy_theme::is_valid_css_var_name(&var_name) {
+                    return Err(EngineError::invalid_argument(format!(
+                        "the bundle's theme has an invalid CSS variable name {var_name:?}"
+                    )));
+                }
+                if !alloy_theme::is_safe_css_value(&val) {
+                    return Err(EngineError::invalid_argument(format!(
+                        "the bundle's theme has an unsafe CSS value for {var_name:?}"
+                    )));
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -2864,5 +2903,55 @@ mod tests {
             "the warning keeps the reason: {:?}",
             warnings[0].1
         );
+    }
+
+    fn theme_selection_with_override(key: &str, value: &str) -> ThemeSelection {
+        ThemeSelection {
+            id: "custom-bundle-theme".to_string(),
+            updated_at_ms: 1_700_000_000_000,
+            deleted: false,
+            theme: Some(serde_json::json!({
+                "schema_version": 1,
+                "id": "custom-bundle-theme",
+                "name": "Custom Bundle Theme",
+                "author": "Tester",
+                "version": "1.0.0",
+                "mode": "dark",
+                "extends": "alloy-dark",
+                "tokens": {},
+                "overrides": {
+                    key: value
+                }
+            })),
+        }
+    }
+
+    #[test]
+    fn validate_theme_rejects_invalid_override_key() {
+        let selection = theme_selection_with_override("x:0;}body{display:none}/*a", "1px");
+        let err =
+            validate_theme(&selection).expect_err("invalid override key must fail validation");
+        assert!(
+            err.message.contains("invalid override key"),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn validate_theme_rejects_unsafe_override_value() {
+        let selection =
+            theme_selection_with_override("custom.panel_gap", "0; } body { background: url(x); }");
+        let err =
+            validate_theme(&selection).expect_err("unsafe override value must fail validation");
+        assert!(
+            err.message.contains("unsafe override value"),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn validate_theme_accepts_valid_override_key_and_value() {
+        let selection = theme_selection_with_override("custom.panel_gap", "12px");
+        validate_theme(&selection).expect("valid custom theme should pass validation");
     }
 }

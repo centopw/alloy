@@ -1120,6 +1120,38 @@ fn a_master_envelope_replayed_on_a_third_device_never_opens() {
     );
 }
 
+#[tokio::test]
+async fn import_rejects_theme_with_invalid_override_key_before_writing_to_disk() {
+    let sender_dir = TempDir::new().expect("sender dir");
+    let receiver_dir = TempDir::new().expect("receiver dir");
+    let sender = open_engine(sender_dir.path()).await;
+    let theme_id = user_theme(sender_dir.path());
+    write_json(
+        &sender_dir.path().join("settings.json"),
+        &json!({ "active_theme": theme_id }),
+    );
+    let (bundle_json, _, _) = export(&sender, false, true).await;
+
+    let mut tampered: serde_json::Value = serde_json::from_str(&bundle_json).expect("parse bundle");
+    tampered["theme"]["theme"]["overrides"] = json!({
+        "x:0;}body{display:none}/*a": "1px"
+    });
+    let tampered_json = serde_json::to_string(&tampered).expect("encode bundle");
+
+    let receiver = open_engine(receiver_dir.path()).await;
+    let err = import(&receiver, &tampered_json, true)
+        .await
+        .expect_err("bundle with invalid override key must be rejected");
+    assert!(
+        err.message.contains("invalid override key"),
+        "unexpected error: {err:?}"
+    );
+    assert!(
+        !receiver_dir.path().join("themes/my-midnight.json").exists(),
+        "rejected theme file must not be written to disk"
+    );
+}
+
 fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {

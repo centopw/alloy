@@ -75,23 +75,6 @@ impl SettingsHandler {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     }
 
-    /// Rejects CSS values that could end their declaration or load external resources.
-    fn is_safe_css_value(value: &str) -> bool {
-        if value.is_empty() || value.len() > 256 {
-            return false;
-        }
-        if value
-            .chars()
-            .any(|c| c.is_control() || matches!(c, ';' | '{' | '}' | '<' | '>' | '\\'))
-        {
-            return false;
-        }
-        let lower = value.to_ascii_lowercase();
-        !["url(", "@import", "expression("]
-            .iter()
-            .any(|bad| lower.contains(bad))
-    }
-
     /// Loads every readable theme file in the themes directory. Files with an invalid id or
     /// that fail to parse are skipped with a warning.
     fn load_workspace_themes(ctx: &EngineContext) -> Vec<alloy_theme::Theme> {
@@ -148,8 +131,15 @@ impl SettingsHandler {
         }
 
         let workspace = Self::load_workspace_themes(ctx);
+        Self::resolve_theme_css(id, &workspace)
+    }
+
+    fn resolve_theme_css(
+        id: &str,
+        workspace: &[alloy_theme::Theme],
+    ) -> Result<String, EngineError> {
         let mut resolver = ThemeResolver::new();
-        for theme in &workspace {
+        for theme in workspace {
             resolver.register(theme.clone());
         }
 
@@ -169,10 +159,23 @@ impl SettingsHandler {
             EngineError::invalid_argument(format!("Failed to resolve theme: {}", e))
         })?;
 
+        Self::render_theme_css(id, &resolved)
+    }
+
+    fn render_theme_css(
+        id: &str,
+        resolved: &alloy_theme::ResolvedTheme,
+    ) -> Result<String, EngineError> {
         // Format CSS scoped by theme ID, matching gen-css style
         let mut css = format!("[data-theme=\"{}\"] {{\n", resolved.id);
         for (var_name, value) in resolved.css_vars() {
-            if !Self::is_safe_css_value(&value) {
+            if !alloy_theme::is_valid_css_var_name(&var_name) {
+                return Err(EngineError::invalid_argument(format!(
+                    "Theme '{}' has an invalid CSS variable name {}",
+                    id, var_name
+                )));
+            }
+            if !alloy_theme::is_safe_css_value(&value) {
                 return Err(EngineError::invalid_argument(format!(
                     "Theme '{}' has an unsafe value for {}",
                     id, var_name
@@ -344,5 +347,73 @@ impl GroupHandler for SettingsHandler {
                 name
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloy_theme::{ContrastReport, ResolvedTheme, ThemeMode};
+    use std::collections::BTreeMap;
+
+    fn custom_theme_with_override(key: &str, value: &str) -> alloy_theme::Theme {
+        let mut theme = alloy_theme::alloy_dark();
+        theme.id = "custom-test".into();
+        theme.name = "Custom Test".into();
+        theme.extends = Some("alloy-dark".into());
+        let mut overrides = BTreeMap::new();
+        overrides.insert(key.to_string(), value.to_string());
+        theme.overrides = Some(overrides);
+        theme
+    }
+
+    #[test]
+    fn get_theme_rejects_invalid_override_key() {
+        let theme = custom_theme_with_override("x:red;}body{display:none}/*a", "0");
+        let err = SettingsHandler::resolve_theme_css("custom-test", &[theme])
+            .expect_err("invalid override key must be rejected");
+        assert!(
+            err.message.contains("invalid override key"),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn get_theme_rejects_unsafe_override_value() {
+        let theme = custom_theme_with_override("custom.panel_gap", "0; } body { display: none; }");
+        let err = SettingsHandler::resolve_theme_css("custom-test", &[theme])
+            .expect_err("unsafe CSS value must be rejected");
+        assert!(
+            err.message.contains("unsafe value"),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn get_theme_accepts_valid_override_key_and_value() {
+        let theme = custom_theme_with_override("custom.panel_gap", "12px");
+        let css = SettingsHandler::resolve_theme_css("custom-test", &[theme])
+            .expect("valid custom theme must resolve");
+        assert!(css.contains("[data-theme=\"custom-test\"] {"));
+        assert!(css.contains("  --alloy-custom-panel-gap: 12px;\n"));
+    }
+
+    #[test]
+    fn render_theme_css_rejects_invalid_css_var_name() {
+        let mut tokens = BTreeMap::new();
+        tokens.insert("bad:key;}body{color:red".into(), "#ffffff".into());
+        let resolved = ResolvedTheme {
+            id: "custom-test".into(),
+            name: "Custom Test".into(),
+            mode: ThemeMode::Dark,
+            tokens,
+            contrast_report: ContrastReport::new(),
+        };
+        let err = SettingsHandler::render_theme_css("custom-test", &resolved)
+            .expect_err("invalid CSS variable name must be rejected");
+        assert!(
+            err.message.contains("invalid CSS variable name"),
+            "unexpected error: {err:?}"
+        );
     }
 }

@@ -27,6 +27,7 @@ jobs:
   audit:
     name: Security Vulnerability Audit (Rust)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -45,6 +46,7 @@ jobs:
   audit-go:
     name: Security Vulnerability Audit (Go sidecar)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -64,6 +66,7 @@ jobs:
   audit-ui:
     name: Security Vulnerability Audit (Frontend)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
