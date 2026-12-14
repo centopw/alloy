@@ -3,11 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/mautrix-meta/pkg/messagix"
@@ -25,6 +32,7 @@ import (
 	"go.mau.fi/whatsmeow/store"
 	waTypes "go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/util/keys"
+	"golang.org/x/crypto/chacha20"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -32,6 +40,7 @@ import (
 // a test can prove nothing was registered, and it records the PIN-derived input indirectly by
 // never seeing the PIN: RecoverPIN gets it, and the test asserts it reaches no log or blob.
 type fakeHistoryTransport struct {
+	mu         sync.Mutex
 	backup     *securehistory.Backup
 	backupErr  error
 	recovery   *securehistory.Recovery
@@ -43,6 +52,7 @@ type fakeHistoryTransport struct {
 	page       *securehistory.MessageRange
 	fetchErr   error
 	fetchCalls int
+	fetchFn    func(ctx context.Context, device *securehistory.Device, threadID string, before bool, timestampMS int64, count int) (*securehistory.MessageRange, error)
 }
 
 func (f *fakeHistoryTransport) RegistrationID() string { return "registration-1" }
@@ -81,9 +91,17 @@ func (f *fakeHistoryTransport) AddDevice(_ context.Context, enrollment *securehi
 	return &device, nil
 }
 
-func (f *fakeHistoryTransport) FetchMessages(context.Context, *securehistory.Device, string, bool, int64, int) (*securehistory.MessageRange, error) {
+func (f *fakeHistoryTransport) FetchMessages(ctx context.Context, device *securehistory.Device, threadID string, before bool, timestampMS int64, count int) (*securehistory.MessageRange, error) {
+	f.mu.Lock()
 	f.fetchCalls++
-	return f.page, f.fetchErr
+	fn := f.fetchFn
+	page := f.page
+	fetchErr := f.fetchErr
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, device, threadID, before, timestampMS, count)
+	}
+	return page, fetchErr
 }
 
 // fakeHistoryKeys stands in for the library's local crypto so enrolment can be exercised without
@@ -106,7 +124,7 @@ func testMessenger(t *testing.T, transport *fakeHistoryTransport) (*Messenger, *
 	t.Helper()
 	var logBuf bytes.Buffer
 	var out bytes.Buffer
-	m := newMessenger(zerolog.New(&logBuf).Level(zerolog.DebugLevel), newWriter(&out), defaultSettings())
+	m := newMessenger(zerolog.New(zerolog.SyncWriter(&logBuf)).Level(zerolog.DebugLevel), newWriter(&out), defaultSettings())
 	c := &cookies.Cookies{Platform: types.Messenger}
 	c.UpdateValues(map[cookies.MetaCookieName]string{
 		cookies.FBCookieXS:     "token",
@@ -642,4 +660,363 @@ func waTypesJID(user string) (jid waTypes.JID) {
 
 func methodsParse(id string) (int64, error) {
 	return methods.ParseMessageID(id)
+}
+
+// backwardEpochEdge encrypts a valid backward epoch edge from source -> target matching
+// securehistory.Device.WithEpochs so concurrency tests exercise real epoch derivation.
+func backwardEpochEdge(t *testing.T, source, target securehistory.Epoch) securehistory.EpochEdge {
+	t.Helper()
+	fingerprint := func(rootKey []byte) string {
+		fp, err := hkdf.Key(sha256.New, rootKey, nil, "meb/debug/fingerprint/MEBEpochRootKey", 18)
+		if err != nil {
+			t.Fatalf("derive epoch fingerprint: %v", err)
+		}
+		return base64.StdEncoding.EncodeToString(fp)
+	}
+	key, err := hkdf.Key(
+		sha256.New,
+		source.RootKey,
+		nil,
+		"epoch_data_storage_"+base64.StdEncoding.EncodeToString(source.AnonID),
+		32,
+	)
+	if err != nil {
+		t.Fatalf("derive epoch storage key: %v", err)
+	}
+	salt := bytes.Repeat([]byte{0x11}, 16)
+	nonce := bytes.Repeat([]byte{0x22}, 12)
+	subkey, err := chacha20.HChaCha20(key, salt)
+	if err != nil {
+		t.Fatalf("hchacha20: %v", err)
+	}
+	block, err := aes.NewCipher(subkey)
+	if err != nil {
+		t.Fatalf("aes cipher: %v", err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatalf("aes gcm: %v", err)
+	}
+	encoded := []byte(base64.StdEncoding.EncodeToString(target.RootKey))
+	plaintext := make([]byte, 4+len(encoded))
+	binary.BigEndian.PutUint32(plaintext[:4], uint32(len(encoded)))
+	copy(plaintext[4:], encoded)
+	sealed := aead.Seal(nil, nonce, plaintext, []byte("epoch_data_metadata"))
+	ciphertext := append(append(append([]byte{}, salt...), nonce...), sealed...)
+
+	return securehistory.EpochEdge{
+		From: securehistory.EpochRef{
+			ID:     source.ID,
+			AnonID: base64.StdEncoding.EncodeToString(source.AnonID),
+		},
+		To: securehistory.EpochRef{
+			ID:     target.ID,
+			AnonID: base64.StdEncoding.EncodeToString(target.AnonID),
+		},
+		Backward:        ciphertext,
+		FromFingerprint: fingerprint(source.RootKey),
+		ToFingerprint:   fingerprint(target.RootKey),
+	}
+}
+
+// TestBackfillArchiveReleasesHistoryMuDuringFetch proves that historySnapshot and a second
+// concurrent backfillArchive call proceed while a first FetchMessages RPC is blocked on I/O.
+func TestBackfillArchiveReleasesHistoryMuDuringFetch(t *testing.T) {
+	firstStarted := make(chan struct{})
+	secondStarted := make(chan struct{})
+	release := make(chan struct{})
+
+	transport := &fakeHistoryTransport{
+		fetchFn: func(_ context.Context, _ *securehistory.Device, threadID string, _ bool, _ int64, _ int) (*securehistory.MessageRange, error) {
+			switch threadID {
+			case "200":
+				close(firstStarted)
+				<-release
+			case "201":
+				close(secondStarted)
+				<-release
+			}
+			return &securehistory.MessageRange{}, nil
+		},
+	}
+	m, _, _ := testMessenger(t, transport)
+	m.historyDev = &securehistory.Device{
+		ID: "device-1",
+		Epochs: map[string]securehistory.Epoch{
+			"epoch-1": {ID: "epoch-1", AnonID: []byte("10"), RootKey: bytes.Repeat([]byte{2}, 32)},
+		},
+	}
+
+	errCh := make(chan *WireError, 2)
+	go func() {
+		_, werr := m.backfillArchive(context.Background(), BackfillParams{}, waTypesJID("200"), 20)
+		errCh <- werr
+	}()
+
+	select {
+	case <-firstStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first FetchMessages did not start")
+	}
+
+	// historySnapshot must not block while FetchMessages is in flight.
+	snapDone := make(chan *securehistory.Device, 1)
+	go func() {
+		snapDone <- m.historySnapshot()
+	}()
+	select {
+	case dev := <-snapDone:
+		if dev == nil || dev.ID != "device-1" {
+			t.Fatalf("historySnapshot() = %+v, want device-1", dev)
+		}
+	case <-time.After(500 * time.Millisecond):
+		close(release)
+		t.Fatal("historySnapshot blocked while backfillArchive FetchMessages was in flight")
+	}
+
+	// A second backfillArchive call must also enter FetchMessages concurrently.
+	go func() {
+		_, werr := m.backfillArchive(context.Background(), BackfillParams{}, waTypesJID("201"), 20)
+		errCh <- werr
+	}()
+	select {
+	case <-secondStarted:
+	case <-time.After(500 * time.Millisecond):
+		close(release)
+		t.Fatal("second backfillArchive blocked while first FetchMessages was in flight")
+	}
+
+	close(release)
+	for range 2 {
+		if werr := <-errCh; werr != nil {
+			t.Fatalf("backfillArchive failed: %s", werr)
+		}
+	}
+}
+
+// TestBackfillArchiveConcurrentLatency measures wall-clock duration of two overlapping simulated
+// fetches and an in-flight historySnapshot call to confirm concurrent execution.
+func TestBackfillArchiveConcurrentLatency(t *testing.T) {
+	const simulatedRPC = 150 * time.Millisecond
+	firstInFlight := make(chan struct{})
+	var once sync.Once
+
+	transport := &fakeHistoryTransport{
+		fetchFn: func(_ context.Context, _ *securehistory.Device, _ string, _ bool, _ int64, _ int) (*securehistory.MessageRange, error) {
+			once.Do(func() { close(firstInFlight) })
+			time.Sleep(simulatedRPC)
+			return &securehistory.MessageRange{}, nil
+		},
+	}
+	m, _, _ := testMessenger(t, transport)
+	m.historyDev = &securehistory.Device{
+		ID: "device-1",
+		Epochs: map[string]securehistory.Epoch{
+			"epoch-1": {ID: "epoch-1", AnonID: []byte("10"), RootKey: bytes.Repeat([]byte{2}, 32)},
+		},
+	}
+
+	start := time.Now()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	for _, user := range []string{"200", "201"} {
+		go func(u string) {
+			defer wg.Done()
+			if _, werr := m.backfillArchive(context.Background(), BackfillParams{}, waTypesJID(u), 20); werr != nil {
+				t.Errorf("backfillArchive(%s) failed: %s", u, werr)
+			}
+		}(user)
+	}
+
+	<-firstInFlight
+	snapStart := time.Now()
+	_ = m.historySnapshot()
+	snapDur := time.Since(snapStart)
+
+	wg.Wait()
+	totalDur := time.Since(start)
+	t.Logf("overlapping fetches total=%v, in-flight historySnapshot=%v (simulated RPC=%v)", totalDur, snapDur, simulatedRPC)
+
+	if snapDur >= simulatedRPC/2 {
+		t.Fatalf("historySnapshot took %v while fetch was in flight (want < %v)", snapDur, simulatedRPC/2)
+	}
+	if totalDur >= simulatedRPC*2-30*time.Millisecond {
+		t.Fatalf("two overlapping %v fetches serialized: total=%v", simulatedRPC, totalDur)
+	}
+}
+
+// TestBackfillArchiveMergesConcurrentEpochs verifies that two concurrent fetches deriving
+// distinct epochs merge both into m.historyDev without lost updates.
+func TestBackfillArchiveMergesConcurrentEpochs(t *testing.T) {
+	epoch10 := securehistory.Epoch{ID: "epoch-10", AnonID: []byte("10"), RootKey: bytes.Repeat([]byte{0x0a}, 32)}
+	epoch9 := securehistory.Epoch{ID: "epoch-9", AnonID: []byte("9"), RootKey: bytes.Repeat([]byte{0x09}, 32)}
+	epoch20 := securehistory.Epoch{ID: "epoch-20", AnonID: []byte("20"), RootKey: bytes.Repeat([]byte{0x14}, 32)}
+	epoch19 := securehistory.Epoch{ID: "epoch-19", AnonID: []byte("19"), RootKey: bytes.Repeat([]byte{0x13}, 32)}
+
+	edgeA := backwardEpochEdge(t, epoch10, epoch9)
+	edgeB := backwardEpochEdge(t, epoch20, epoch19)
+
+	bothStarted := make(chan struct{}, 2)
+	releaseA := make(chan struct{})
+	releaseB := make(chan struct{})
+
+	transport := &fakeHistoryTransport{
+		fetchFn: func(_ context.Context, _ *securehistory.Device, threadID string, _ bool, _ int64, _ int) (*securehistory.MessageRange, error) {
+			bothStarted <- struct{}{}
+			if threadID == "200" {
+				<-releaseA
+				return &securehistory.MessageRange{
+					Epochs: &securehistory.EpochDerivationSet{Edges: []securehistory.EpochEdge{edgeA}},
+				}, nil
+			}
+			<-releaseB
+			return &securehistory.MessageRange{
+				Epochs: &securehistory.EpochDerivationSet{Edges: []securehistory.EpochEdge{edgeB}},
+			}, nil
+		},
+	}
+	m, _, out := testMessenger(t, transport)
+	m.historyDev = &securehistory.Device{
+		ID: "device-1",
+		Epochs: map[string]securehistory.Epoch{
+			epoch10.ID: epoch10,
+			epoch20.ID: epoch20,
+		},
+	}
+
+	doneA := make(chan *WireError, 1)
+	doneB := make(chan *WireError, 1)
+	go func() {
+		_, werr := m.backfillArchive(context.Background(), BackfillParams{}, waTypesJID("200"), 20)
+		doneA <- werr
+	}()
+	go func() {
+		_, werr := m.backfillArchive(context.Background(), BackfillParams{}, waTypesJID("201"), 20)
+		doneB <- werr
+	}()
+
+	for range 2 {
+		select {
+		case <-bothStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("both FetchMessages calls did not start concurrently")
+		}
+	}
+
+	close(releaseA)
+	if werr := <-doneA; werr != nil {
+		t.Fatalf("first backfillArchive failed: %s", werr)
+	}
+	close(releaseB)
+	if werr := <-doneB; werr != nil {
+		t.Fatalf("second backfillArchive failed: %s", werr)
+	}
+
+	dev := m.historySnapshot()
+	if dev == nil {
+		t.Fatal("historyDev is nil")
+	}
+	for _, id := range []string{"epoch-10", "epoch-9", "epoch-20", "epoch-19"} {
+		if _, ok := dev.Epochs[id]; !ok {
+			t.Fatalf("missing epoch %q after concurrent merge; have keys=%v", id, dev.Epochs)
+		}
+	}
+	if blobs := sessionFrames(t, out); len(blobs) != 2 {
+		t.Fatalf("session_updated count = %d, want 2", len(blobs))
+	}
+}
+
+// TestBackfillArchiveDoesNotOverwriteClearedOrReplacedDevice ensures a stale in-flight fetch
+// cannot resurrect a cleared device (logout/account switch) or overwrite a newly enrolled device.
+func TestBackfillArchiveDoesNotOverwriteClearedOrReplacedDevice(t *testing.T) {
+	epoch10 := securehistory.Epoch{ID: "epoch-10", AnonID: []byte("10"), RootKey: bytes.Repeat([]byte{0x0a}, 32)}
+	epoch9 := securehistory.Epoch{ID: "epoch-9", AnonID: []byte("9"), RootKey: bytes.Repeat([]byte{0x09}, 32)}
+	edge := backwardEpochEdge(t, epoch10, epoch9)
+
+	cases := []struct {
+		name       string
+		mutate     func(m *Messenger)
+		wantDevID  string
+		wantNil    bool
+		wantEpoch9 bool
+	}{
+		{
+			name: "cleared on logout",
+			mutate: func(m *Messenger) {
+				m.historyMu.Lock()
+				m.historyDev = nil
+				m.historyMu.Unlock()
+			},
+			wantNil: true,
+		},
+		{
+			name: "replaced by new device",
+			mutate: func(m *Messenger) {
+				m.historyMu.Lock()
+				m.historyDev = &securehistory.Device{
+					ID: "device-2",
+					Epochs: map[string]securehistory.Epoch{
+						epoch10.ID: epoch10,
+					},
+				}
+				m.historyMu.Unlock()
+			},
+			wantDevID:  "device-2",
+			wantEpoch9: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			started := make(chan struct{})
+			release := make(chan struct{})
+			transport := &fakeHistoryTransport{
+				fetchFn: func(_ context.Context, _ *securehistory.Device, _ string, _ bool, _ int64, _ int) (*securehistory.MessageRange, error) {
+					close(started)
+					<-release
+					return &securehistory.MessageRange{
+						Epochs: &securehistory.EpochDerivationSet{Edges: []securehistory.EpochEdge{edge}},
+					}, nil
+				},
+			}
+			m, _, out := testMessenger(t, transport)
+			m.historyDev = &securehistory.Device{
+				ID: "device-1",
+				Epochs: map[string]securehistory.Epoch{
+					epoch10.ID: epoch10,
+				},
+			}
+
+			done := make(chan *WireError, 1)
+			go func() {
+				_, werr := m.backfillArchive(context.Background(), BackfillParams{}, waTypesJID("200"), 20)
+				done <- werr
+			}()
+
+			<-started
+			tc.mutate(m)
+			close(release)
+
+			if werr := <-done; werr != nil {
+				t.Fatalf("backfillArchive failed: %s", werr)
+			}
+
+			got := m.historySnapshot()
+			if tc.wantNil {
+				if got != nil {
+					t.Fatalf("historyDev was resurrected after clear: %+v", got)
+				}
+			} else {
+				if got == nil || got.ID != tc.wantDevID {
+					t.Fatalf("historyDev = %+v, want ID %q", got, tc.wantDevID)
+				}
+				if _, ok := got.Epochs[epoch9.ID]; ok != tc.wantEpoch9 {
+					t.Fatalf("epoch-9 presence = %v, want %v", ok, tc.wantEpoch9)
+				}
+			}
+			if blobs := sessionFrames(t, out); len(blobs) != 0 {
+				t.Fatalf("stale fetch published %d session_updated events, want 0", len(blobs))
+			}
+		})
+	}
 }
