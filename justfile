@@ -16,11 +16,11 @@ fmt:
 # Run Rust formatting check and Clippy with zero warnings allowed
 lint:
     cargo fmt --all -- --check
-    cargo clippy --workspace -- -D warnings
+    cargo clippy --workspace --all-targets -- -D warnings
 
 # Run all cargo unit and integration tests across the workspace
 test:
-    cargo test --workspace
+    cargo test --workspace --locked
 
 # Run license, advisory, bans, and source checks using cargo-deny
 deny:
@@ -79,13 +79,23 @@ sidecar-android:
 # Run complete local CI validation suite
 ci:
     cargo fmt --all -- --check
-    cargo clippy --workspace -- -D warnings
-    cargo test --workspace
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test --workspace --locked
+    cargo test -p alloy-connector --features testing
+    cargo test -p alloy-engine --features testing
+    cargo test -p alloy-sidecar --features fake-sidecar
+    cargo run -p alloy-theme --bin gen-css -- --check
+    cargo run -p alloy-protocol --bin generate-types
+    git diff --exit-code apps/alloy/ui/src/lib/generated
+    cd sidecars/alloy-meta && go vet ./... && go test ./...
     cargo deny check
     cargo audit
     pnpm -C {{UI_DIR}} install
     pnpm -C {{UI_DIR}} check
+    pnpm -C {{UI_DIR}} test
     pnpm -C {{UI_DIR}} build
+    pnpm -C {{UI_DIR}} check:bundle
+    pnpm -C {{UI_DIR}} check:frozen
 
 # Prune superseded and tag-scoped GitHub Actions caches (dry run; pass `--apply` to delete)
 prune-caches *args:

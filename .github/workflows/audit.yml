@@ -12,16 +12,21 @@ on:
       - 'Cargo.toml'
       - 'deny.toml'
       - '.cargo/audit.toml'
+      - 'sidecars/alloy-meta/go.mod'
+      - 'sidecars/alloy-meta/go.sum'
+      - 'apps/alloy/ui/package.json'
+      - 'apps/alloy/ui/pnpm-lock.yaml'
       - '.github/workflows/audit.yml'
 
 # The audit fails the job (and so shows in the Actions tab and e-mail) instead of opening an issue
 # per advisory. Accepted advisories live in deny.toml and .cargo/audit.toml, each with its reason.
+permissions:
+  contents: read
+
 jobs:
   audit:
-    name: Security Vulnerability Audit
+    name: Security Vulnerability Audit (Rust)
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@v7
 
@@ -36,3 +41,38 @@ jobs:
 
       - name: Run cargo-deny
         run: cargo deny check
+
+  audit-go:
+    name: Security Vulnerability Audit (Go sidecar)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecars/alloy-meta/go.mod
+          cache-dependency-path: sidecars/alloy-meta/go.sum
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+
+      - name: Run govulncheck
+        working-directory: sidecars/alloy-meta
+        run: govulncheck ./...
+
+  audit-ui:
+    name: Security Vulnerability Audit (Frontend)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js and pnpm
+        uses: ./.github/actions/setup-node-pnpm
+        with:
+          ui-dir: apps/alloy/ui
+          install: 'false'
+
+      - name: Run pnpm audit
+        working-directory: apps/alloy/ui
+        run: pnpm audit --audit-level=high
