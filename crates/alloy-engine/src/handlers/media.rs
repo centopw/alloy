@@ -1,6 +1,6 @@
 //! Media commands: the local cache and outbound attachments.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use alloy_connector::MediaRef;
 use alloy_protocol::{EngineCommand, EngineResponse, MediaSource};
@@ -87,12 +87,9 @@ async fn get_media(
         return Ok(response);
     }
 
-    if let Some(path) = record
-        .local_path
-        .as_deref()
-        .filter(|path| Path::new(*path).is_file())
+    if let Some(path) = record.local_path.as_deref()
+        && touch_if_file(PathBuf::from(path)).await
     {
-        crate::cache::touch(Path::new(path));
         return Ok(EngineResponse::Media {
             path: path.to_string(),
         });
@@ -131,12 +128,9 @@ async fn cached_thumbnail(
     ctx: &EngineContext,
     record: &MediaRecord,
 ) -> Result<Option<EngineResponse>, EngineError> {
-    if let Some(path) = record
-        .thumbnail_path
-        .as_deref()
-        .filter(|path| Path::new(*path).is_file())
+    if let Some(path) = record.thumbnail_path.as_deref()
+        && touch_if_file(PathBuf::from(path)).await
     {
-        crate::cache::touch(Path::new(path));
         return Ok(Some(EngineResponse::Media {
             path: path.to_string(),
         }));
@@ -185,12 +179,17 @@ async fn download(
     archive: bool,
 ) -> Result<String, EngineError> {
     let media_dir = ctx.media_dir();
-    std::fs::create_dir_all(&media_dir).map_err(|err| {
-        EngineError::internal_error(format!(
-            "cannot create the media cache {}: {err}",
-            media_dir.display()
-        ))
-    })?;
+    let media_dir_create = media_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&media_dir_create).map_err(|err| {
+            EngineError::internal_error(format!(
+                "cannot create the media cache {}: {err}",
+                media_dir_create.display()
+            ))
+        })
+    })
+    .await
+    .map_err(|err| EngineError::internal_error(format!("media cache dir task failed: {err}")))??;
     let destination = media_dir.join(format!("{media_id}.{}", cache_extension(mime)));
     // Download beside the final name and rename: two requests for the same media (an avatar at
     // two sizes, a tile and its lightbox) must never truncate a file the webview is reading, and
@@ -198,15 +197,21 @@ async fn download(
     let partial = media_dir.join(format!("{media_id}.{}.part", uuid::Uuid::new_v4()));
     let fetched = runtime.connector.fetch_media(&media, &partial).await;
     if let Err(err) = fetched {
-        let _ = std::fs::remove_file(&partial);
+        let partial_remove = partial.clone();
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(&partial_remove)).await;
         return Err(map_connector(err));
     }
-    std::fs::rename(&partial, &destination).map_err(|err| {
-        EngineError::internal_error(format!(
-            "cannot store the media file {}: {err}",
-            destination.display()
-        ))
-    })?;
+    let destination_rename = destination.clone();
+    tokio::task::spawn_blocking(move || {
+        std::fs::rename(&partial, &destination_rename).map_err(|err| {
+            EngineError::internal_error(format!(
+                "cannot store the media file {}: {err}",
+                destination_rename.display()
+            ))
+        })
+    })
+    .await
+    .map_err(|err| EngineError::internal_error(format!("media rename task failed: {err}")))??;
 
     let path = destination.to_string_lossy().into_owned();
     ctx.store
@@ -234,25 +239,36 @@ async fn download_thumbnail(
     mime: &str,
 ) -> Result<String, EngineError> {
     let media_dir = ctx.media_dir();
-    std::fs::create_dir_all(&media_dir).map_err(|err| {
-        EngineError::internal_error(format!(
-            "cannot create the media cache {}: {err}",
-            media_dir.display()
-        ))
-    })?;
+    let media_dir_create = media_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&media_dir_create).map_err(|err| {
+            EngineError::internal_error(format!(
+                "cannot create the media cache {}: {err}",
+                media_dir_create.display()
+            ))
+        })
+    })
+    .await
+    .map_err(|err| EngineError::internal_error(format!("media cache dir task failed: {err}")))??;
     let destination = media_dir.join(format!("{media_id}.t.{}", cache_extension(Some(mime))));
     let partial = media_dir.join(format!("{media_id}.t.{}.part", uuid::Uuid::new_v4()));
     let fetched = runtime.connector.fetch_media(&media, &partial).await;
     if let Err(err) = fetched {
-        let _ = std::fs::remove_file(&partial);
+        let partial_remove = partial.clone();
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(&partial_remove)).await;
         return Err(map_connector(err));
     }
-    std::fs::rename(&partial, &destination).map_err(|err| {
-        EngineError::internal_error(format!(
-            "cannot store the thumbnail file {}: {err}",
-            destination.display()
-        ))
-    })?;
+    let destination_rename = destination.clone();
+    tokio::task::spawn_blocking(move || {
+        std::fs::rename(&partial, &destination_rename).map_err(|err| {
+            EngineError::internal_error(format!(
+                "cannot store the thumbnail file {}: {err}",
+                destination_rename.display()
+            ))
+        })
+    })
+    .await
+    .map_err(|err| EngineError::internal_error(format!("thumbnail rename task failed: {err}")))??;
 
     let path = destination.to_string_lossy().into_owned();
     ctx.store
@@ -274,17 +290,8 @@ async fn send_attachment(
     txn_id: Option<String>,
 ) -> Result<EngineResponse, EngineError> {
     let (chat, account, runtime) = support::chat_and_runtime(ctx, room_id).await?;
-    let path = checked_file(ctx, &file_path)?;
-    let metadata = std::fs::metadata(&path).map_err(|err| {
-        EngineError::invalid_argument(format!("cannot read {}: {err}", path.display()))
-    })?;
-    if !metadata.is_file() {
-        return Err(EngineError::invalid_argument(format!(
-            "{} is not a file",
-            path.display()
-        )));
-    }
-    check_upload_limit(&runtime, metadata.len())?;
+    let (path, size) = checked_file_metadata(ctx, file_path.clone(), true).await?;
+    check_upload_limit(&runtime, size)?;
 
     let kind = support::kind_for_mime(mime_type.as_deref());
     let file_name = support::file_name_of(&file_path);
@@ -292,7 +299,7 @@ async fn send_attachment(
     // The shell hands the engine a picked path it may prune, and on a desktop the user may move or
     // delete the original while the send waits in the outbox. Copying here, like `send_voice`, is
     // what makes the queue self-contained; a `temporary` copy is deleted once the send is final.
-    let stored = copy_into_store(ctx, &path, "attachments")?;
+    let stored = copy_into_store(ctx, path, "attachments").await?;
     let draft = OutgoingDraft {
         kind,
         body: display_body,
@@ -310,7 +317,7 @@ async fn send_attachment(
     };
     let queued = support::queue_message(ctx, &chat, &account, draft).await;
     if queued.is_err() {
-        let _ = std::fs::remove_file(&stored);
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(&stored)).await;
     }
     let txn_id = queued?;
     Ok(EngineResponse::MessageQueued { txn_id })
@@ -327,14 +334,11 @@ async fn send_voice(
     if !runtime.capabilities.voice {
         return Err(EngineError::not_supported("voice"));
     }
-    let source = checked_file(ctx, &file_path)?;
     // The same network limit `SendAttachment` applies: a clip the network would refuse must fail
     // here, before the file is copied and queued, not after a pointless upload attempt.
-    let metadata = std::fs::metadata(&source).map_err(|err| {
-        EngineError::invalid_argument(format!("cannot read {}: {err}", source.display()))
-    })?;
-    check_upload_limit(&runtime, metadata.len())?;
-    let stored = copy_into_store(ctx, &source, "voice")?;
+    let (source, size) = checked_file_metadata(ctx, file_path.clone(), false).await?;
+    check_upload_limit(&runtime, size)?;
+    let stored = copy_into_store(ctx, source, "voice").await?;
     let file_name = support::file_name_of(&file_path);
     // The MIME comes from the extension the recorder chose, so the connector knows what it has
     // before reading the bytes; the duration is the recorder's own count, which Telegram needs to
@@ -378,31 +382,73 @@ fn check_upload_limit(
 /// Copies a picked file into the engine's own directory, so the queue survives the user moving or
 /// deleting the original — and, for a shell pick, survives the pick cache pruning it — before the
 /// upload happens.
-fn copy_into_store(
+async fn copy_into_store(
     ctx: &EngineContext,
-    source: &Path,
-    subdirectory: &str,
+    source: PathBuf,
+    subdirectory: &'static str,
 ) -> Result<PathBuf, EngineError> {
     let directory = ctx.media_dir().join(subdirectory);
-    std::fs::create_dir_all(&directory).map_err(|err| {
-        EngineError::internal_error(format!(
-            "cannot create the attachment directory {}: {err}",
-            directory.display()
-        ))
-    })?;
-    let extension = source
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(|extension| format!(".{extension}"))
-        .unwrap_or_default();
-    let destination = directory.join(format!("{}{extension}", uuid::Uuid::new_v4()));
-    std::fs::copy(source, &destination).map_err(|err| {
-        EngineError::internal_error(format!(
-            "cannot copy {} into the store: {err}",
-            source.display()
-        ))
-    })?;
-    Ok(destination)
+    tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&directory).map_err(|err| {
+            EngineError::internal_error(format!(
+                "cannot create the attachment directory {}: {err}",
+                directory.display()
+            ))
+        })?;
+        let extension = source
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| format!(".{extension}"))
+            .unwrap_or_default();
+        let destination = directory.join(format!("{}{extension}", uuid::Uuid::new_v4()));
+        std::fs::copy(&source, &destination).map_err(|err| {
+            EngineError::internal_error(format!(
+                "cannot copy {} into the store: {err}",
+                source.display()
+            ))
+        })?;
+        Ok(destination)
+    })
+    .await
+    .map_err(|err| EngineError::internal_error(format!("attachment copy task failed: {err}")))?
+}
+
+/// Checks if `path` is a regular file and touches its mtime on a blocking thread.
+async fn touch_if_file(path: PathBuf) -> bool {
+    tokio::task::spawn_blocking(move || {
+        if path.is_file() {
+            crate::cache::touch(&path);
+            true
+        } else {
+            false
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// Validates allowlist, existence, and file metadata on a blocking thread.
+async fn checked_file_metadata(
+    ctx: &EngineContext,
+    file_path: String,
+    require_regular_file: bool,
+) -> Result<(PathBuf, u64), EngineError> {
+    let blocking_ctx = ctx.clone();
+    tokio::task::spawn_blocking(move || {
+        let path = checked_file(&blocking_ctx, &file_path)?;
+        let metadata = std::fs::metadata(&path).map_err(|err| {
+            EngineError::invalid_argument(format!("cannot read {}: {err}", path.display()))
+        })?;
+        if require_regular_file && !metadata.is_file() {
+            return Err(EngineError::invalid_argument(format!(
+                "{} is not a file",
+                path.display()
+            )));
+        }
+        Ok((path, metadata.len()))
+    })
+    .await
+    .map_err(|err| EngineError::internal_error(format!("attachment metadata task failed: {err}")))?
 }
 
 /// Rejects a path the shell never handed to the engine, and a path that is not a file.

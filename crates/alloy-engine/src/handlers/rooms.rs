@@ -1084,14 +1084,20 @@ async fn clear_media_cache(ctx: &EngineContext) -> Result<EngineResponse, Engine
         .clear_media_local_paths(None)
         .await
         .map_err(map_store)?;
-    for path in paths {
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => {
-                tracing::warn!(path = %path, error = %err, "cannot remove a cached media file");
+    if !paths.is_empty() {
+        tokio::task::spawn_blocking(move || {
+            for path in paths {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        tracing::warn!(path = %path, error = %err, "cannot remove a cached media file");
+                    }
+                }
             }
-        }
+        })
+        .await
+        .map_err(|err| EngineError::internal_error(format!("clear media cache task failed: {err}")))?;
     }
     Ok(EngineResponse::MediaCacheCleared)
 }
