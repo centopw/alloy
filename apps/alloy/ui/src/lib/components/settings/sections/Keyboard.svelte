@@ -13,6 +13,7 @@
 
   const mod = modKey();
   const enterToSend = $derived(prefs.enterToSend);
+  const typeToFocus = $derived(prefs.typeToFocus);
   const caps = $derived(capabilities(currentEnv(viewport.isPhone)));
   const groups: Group[] = $derived([
     {
@@ -27,6 +28,9 @@
     {
       title: t('preferences-composer'),
       rows: [
+        ...(typeToFocus
+          ? [{ action: t('keyboard-focus-composer'), chords: [[t('keyboard-any-character')]] }]
+          : []),
         {
           action: t('keyboard-send-message'),
           chords: enterToSend ? [['Enter']] : [[mod, 'Enter']],

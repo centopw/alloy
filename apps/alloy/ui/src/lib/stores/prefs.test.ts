@@ -101,6 +101,7 @@ describe('defaults', () => {
       jumpToBottomOnSend: true,
       autoplayMedia: false,
       enterToSend: true,
+      typeToFocus: true,
       launchAtLogin: false,
       autoCheckUpdates: true,
       autoDownloadUpdates: false,
@@ -127,6 +128,7 @@ describe('defaults', () => {
     expect(store.autoDownloadUpdates).toBe(false);
     expect(store.roomSort).toBe('activity');
     expect(store.enterToSend).toBe(true);
+    expect(store.typeToFocus).toBe(true);
     expect(store.announceMessages).toBe(true);
     expect(store.get('notifyDesktop')).toBe(true);
     expect(store.voiceSpeed).toBe('1');

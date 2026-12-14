@@ -309,7 +309,9 @@
     // Typing anywhere in a conversation starts a message; the keystroke follows focus into the field.
     // A forum itself has no composer and no messages to search, so it keeps the keyboard; a topic
     // inside one is a conversation and accepts both.
-    if (composerOpen && !paletteOpen && shouldFocusComposer(e)) focusComposer();
+    if (composerOpen && !paletteOpen && !settingsOpen && prefs.typeToFocus && shouldFocusComposer(e)) {
+      focusComposer();
+    }
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === 'k') {
       e.preventDefault();

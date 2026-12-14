@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { focusComposer, shouldFocusComposer } from './typeToFocus';
+
+afterEach(() => {
+  document.body.innerHTML = '';
+});
 
 function press(key: string, init: KeyboardEventInit = {}, target?: Element): KeyboardEvent {
   const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
@@ -38,6 +42,24 @@ describe('shouldFocusComposer', () => {
     const button = el('<button>Go</button>');
     expect(shouldFocusComposer(press(' ', {}, button))).toBe(false);
     expect(shouldFocusComposer(press('g', {}, button))).toBe(true);
+  });
+
+  it('blocks typing when a modal dialog is open even if the event targets document.body', () => {
+    el('<div role="dialog"><p>Settings</p></div>');
+    expect(shouldFocusComposer(press('a', {}, document.body))).toBe(false);
+  });
+
+  it('blocks typing when an aria-modal overlay is open even if the event targets document.body', () => {
+    el('<div aria-modal="true"><p>Lightbox</p></div>');
+    expect(shouldFocusComposer(press('a', {}, document.body))).toBe(false);
+  });
+
+  it('scopes modal checks to the provided root', () => {
+    const isolated = document.createElement('div');
+    el('<div role="dialog"><p>Other tree</p></div>');
+    expect(shouldFocusComposer(press('a', {}, document.body), isolated)).toBe(true);
+    isolated.innerHTML = '<div aria-modal="true"></div>';
+    expect(shouldFocusComposer(press('a', {}, document.body), isolated)).toBe(false);
   });
 });
 
