@@ -236,16 +236,16 @@ func archiveAttachmentURLs(attachments []securehistory.ArchiveAttachment) map[st
 // mautrix-meta, which clones the transport and sets only Integral.DirectPath
 // (pkg/msgconv/from-whatsapp.go:244-248).
 func archiveTransportRef(mediaType whatsmeow.MediaType, transport *waMediaTransport.WAMediaTransport, width, height uint32, urls map[string]string) *MediaRef {
-	ref := transportRef(mediaType, transport, width, height)
-	if ref == nil || transport == nil {
-		return ref
+	if transport == nil || transport.Integral == nil {
+		return nil
 	}
 	integral := transport.GetIntegral()
-	if url := urls[transport.GetAncillary().GetObjectID()]; url != "" {
-		ref.RemoteRef = encodeE2EEMediaRef(mediaType, url, integral.GetMediaKey(),
+	if archiveURL := urls[transport.GetAncillary().GetObjectID()]; archiveURL != "" {
+		remoteRef := encodeArchiveE2EEMediaRef(mediaType, archiveURL, integral.GetMediaKey(),
 			integral.GetFileSHA256(), integral.GetFileEncSHA256())
+		return buildE2EEMediaRef(transport, remoteRef, width, height)
 	}
-	return ref
+	return transportRef(mediaType, transport, width, height)
 }
 
 func archiveImageRef(message *waConsumerApplication.ConsumerApplication_ImageMessage, urls map[string]string) *MediaRef {

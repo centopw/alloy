@@ -41,7 +41,9 @@ type settings struct {
 // defaultSettings is the configuration with no environment at all: Android Messenger Lite over a
 // direct connection, which is what the sidecar had compiled in before the variables existed.
 func defaultSettings() settings {
-	return settings{platform: types.MessengerLiteAndroid, config: &messagix.Config{}}
+	cfg := &messagix.Config{}
+	cfg.ClientSettings = cfg.ClientSettings.WithDial(safePublicDialContext)
+	return settings{platform: types.MessengerLiteAndroid, config: cfg}
 }
 
 // loadSettings reads and validates the configuration, so a typo fails at startup with a message
@@ -57,6 +59,9 @@ func loadSettings(getenv func(string) string) (settings, error) {
 		return settings{}, err
 	}
 	cfg := &messagix.Config{}
+	if proxy == nil {
+		cfg.ClientSettings = cfg.ClientSettings.WithDial(safePublicDialContext)
+	}
 	// Compile the proxy now rather than at the first request: a URL the transport cannot dial is a
 	// startup error, not a connection failure the user has to interpret later.
 	clientSettings, err := cfg.ClientSettings.WithProxy(proxyAddress(proxy))

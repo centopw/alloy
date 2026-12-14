@@ -16,9 +16,11 @@ import (
 	"io"
 	"math/rand"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -43,11 +45,13 @@ import (
 // e2eeMediaRef is the opaque MediaRef.remote_ref used for encrypted attachments. It carries
 // exactly what fetch_media needs to decrypt and download, and nothing the host should read.
 //
-// DirectPath is a WhatsApp media path for a live download, or the archive's own CDN URL when the
-// attachment was restored from Meta's encrypted archive: both serve the same encrypted blob,
-// encrypted and authenticated with MediaKey, FileSHA256 and FileEncSHA256.
+// When IsArchive is false, DirectPath is a relative WhatsApp media path starting with "/" for a
+// live download. When IsArchive is true, DirectPath is the archive's own HTTPS CDN URL restored
+// from Meta's encrypted archive: both serve the same encrypted blob, encrypted and authenticated
+// with MediaKey, FileSHA256 and FileEncSHA256.
 type e2eeMediaRef struct {
 	E2EE          bool   `json:"e2ee"`
+	IsArchive     bool   `json:"is_archive,omitempty"`
 	MediaType     string `json:"media_type"`
 	DirectPath    string `json:"direct_path"`
 	MediaKey      []byte `json:"media_key"`
@@ -58,8 +62,17 @@ type e2eeMediaRef struct {
 const e2eeRefPrefix = "e2ee:"
 
 func encodeE2EEMediaRef(mediaType whatsmeow.MediaType, path string, key, fileHash, encHash []byte) string {
+	return encodeE2EEMediaRefWithArchive(mediaType, path, key, fileHash, encHash, false)
+}
+
+func encodeArchiveE2EEMediaRef(mediaType whatsmeow.MediaType, archiveURL string, key, fileHash, encHash []byte) string {
+	return encodeE2EEMediaRefWithArchive(mediaType, archiveURL, key, fileHash, encHash, true)
+}
+
+func encodeE2EEMediaRefWithArchive(mediaType whatsmeow.MediaType, path string, key, fileHash, encHash []byte, isArchive bool) string {
 	raw, _ := json.Marshal(e2eeMediaRef{
 		E2EE:          true,
+		IsArchive:     isArchive,
 		MediaType:     string(mediaType),
 		DirectPath:    path,
 		MediaKey:      key,
@@ -67,6 +80,22 @@ func encodeE2EEMediaRef(mediaType whatsmeow.MediaType, path string, key, fileHas
 		FileEncSHA256: encHash,
 	})
 	return e2eeRefPrefix + base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// isValidLiveDirectPath reports whether path is a host-relative WhatsApp media path (starts with
+// a single "/" and carries no scheme, host or userinfo).
+func isValidLiveDirectPath(path string) bool {
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+		return false
+	}
+	if strings.Contains(path, "://") || strings.ContainsAny(path, "\\\r\n") {
+		return false
+	}
+	u, err := url.Parse(path)
+	if err != nil {
+		return false
+	}
+	return u.Scheme == "" && u.Host == "" && u.User == nil && strings.HasPrefix(u.Path, "/")
 }
 
 func decodeE2EEMediaRef(ref string) (*e2eeMediaRef, error) {
@@ -806,11 +835,19 @@ func transportRef(mediaType whatsmeow.MediaType, transport *waMediaTransport.WAM
 		return nil
 	}
 	integral := transport.Integral
+	if !isValidLiveDirectPath(integral.GetDirectPath()) {
+		return nil
+	}
+	remoteRef := encodeE2EEMediaRef(mediaType, integral.GetDirectPath(), integral.GetMediaKey(),
+		integral.GetFileSHA256(), integral.GetFileEncSHA256())
+	return buildE2EEMediaRef(transport, remoteRef, width, height)
+}
+
+func buildE2EEMediaRef(transport *waMediaTransport.WAMediaTransport, remoteRef string, width, height uint32) *MediaRef {
 	ancillary := transport.Ancillary
 	ref := &MediaRef{
-		RemoteRef: encodeE2EEMediaRef(mediaType, integral.GetDirectPath(), integral.GetMediaKey(),
-			integral.GetFileSHA256(), integral.GetFileEncSHA256()),
-		Mime: "application/octet-stream",
+		RemoteRef: remoteRef,
+		Mime:      "application/octet-stream",
 	}
 	if ancillary != nil {
 		if ancillary.GetMimetype() != "" {
@@ -1216,7 +1253,13 @@ func (m *Messenger) setTypingE2EE(ctx context.Context, cli *messagix.Client, jid
 // fetchE2EEMedia downloads, decrypts and writes one encrypted attachment.
 func (m *Messenger) fetchE2EEMedia(ctx context.Context, ref *e2eeMediaRef, destPath string) (uint64, *WireError) {
 	var data []byte
-	if isHTTPURL(ref.DirectPath) {
+	// Handle both explicit archive references and legacy cached e2ee: references stored before
+	// IsArchive existed; mediaGet still validates that any URL targets an allowlisted Meta HTTPS
+	// host before issuing a request.
+	if ref.IsArchive || isHTTPURL(ref.DirectPath) {
+		if !isHTTPURL(ref.DirectPath) {
+			return 0, errInvalidInput("archive media reference is not a URL")
+		}
 		blob, werr := m.downloadArchiveBlob(ctx, ref.DirectPath)
 		if werr != nil {
 			return 0, werr
@@ -1227,6 +1270,9 @@ func (m *Messenger) fetchE2EEMedia(ctx context.Context, ref *e2eeMediaRef, destP
 		}
 		data = decrypted
 	} else {
+		if !isValidLiveDirectPath(ref.DirectPath) {
+			return 0, errInvalidInput("e2ee media reference does not have a valid relative direct path")
+		}
 		client, werr := m.e2eeClient()
 		if werr != nil {
 			return 0, werr

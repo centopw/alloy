@@ -99,7 +99,7 @@ func archiveMediaParams(t *testing.T, archiveURL, objectID string, blobSize int,
 // must decrypt the blob the archive URL serves and write the plaintext. Served as-is the blob is
 // ciphertext, which is why the webview showed nothing.
 func TestArchiveE2EEMediaRoundTrip(t *testing.T) {
-	const archiveURL = "https://cdn.archive.example/v/t62.7118-24/photo.enc"
+	const archiveURL = "https://scontent.xx.fbcdn.net/v/t62.7118-24/photo.enc"
 	key := bytes.Repeat([]byte{0x42}, 32)
 	plaintext := []byte("\xff\xd8\xff the archive stores ciphertext, the host wants the picture")
 	blob, fileHash, encHash := encryptMediaBlob(t, whatsmeow.MediaImage, key, plaintext)
@@ -107,6 +107,9 @@ func TestArchiveE2EEMediaRoundTrip(t *testing.T) {
 	m := mediaMessenger(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v/t62.7118-24/photo.enc" {
 			t.Errorf("downloaded %q, want the archive attachment path", r.URL.Path)
+		}
+		if r.Header.Get("Cookie") != "" {
+			t.Errorf("archive CDN request unexpectedly attached Cookie header: %q", r.Header.Get("Cookie"))
 		}
 		_, _ = w.Write(blob)
 	})
@@ -133,7 +136,7 @@ func TestArchiveE2EEMediaRoundTrip(t *testing.T) {
 // encrypted hash, a forged MAC fails authentication, and a mismatched plaintext hash fails the
 // final check.
 func TestArchiveE2EEMediaRejectsTamperedBlob(t *testing.T) {
-	const archiveURL = "https://cdn.archive.example/v/t62.7118-24/photo.enc"
+	const archiveURL = "https://scontent.xx.fbcdn.net/v/t62.7118-24/photo.enc"
 	key := bytes.Repeat([]byte{0x42}, 32)
 	plaintext := []byte("the picture the archive restored")
 	blob, fileHash, encHash := encryptMediaBlob(t, whatsmeow.MediaImage, key, plaintext)
@@ -170,4 +173,72 @@ func TestArchiveE2EEMediaRejectsTamperedBlob(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Archive refs must carry IsArchive=true, refuse non-Meta URLs at download time, and keep legacy
+// cached e2ee: refs (without IsArchive) working for allowlisted Meta HTTPS URLs while still
+// rejecting untrusted URLs.
+func TestArchiveE2EEMediaHostValidationAndLegacyRefs(t *testing.T) {
+	key := bytes.Repeat([]byte{0x42}, 32)
+	plaintext := []byte("cached archive payload")
+	blob, fileHash, encHash := encryptMediaBlob(t, whatsmeow.MediaImage, key, plaintext)
+
+	t.Run("archiveTransportRef sets IsArchive", func(t *testing.T) {
+		msg := archiveImageMessage(t, "object-1", len(blob), key, fileHash, encHash)
+		urls := archiveAttachmentURLs([]securehistory.ArchiveAttachment{{
+			ObjectID: "object-1",
+			URL:      "https://scontent.xx.fbcdn.net/v/t62.7118-24/photo.enc",
+		}})
+		media := archiveImageRef(msg, urls)
+		if media == nil {
+			t.Fatal("archiveImageRef returned nil")
+		}
+		decoded, err := decodeE2EEMediaRef(media.RemoteRef)
+		if err != nil {
+			t.Fatalf("decodeE2EEMediaRef failed: %v", err)
+		}
+		if !decoded.IsArchive {
+			t.Fatal("archiveImageRef did not set IsArchive = true")
+		}
+	})
+
+	t.Run("rejects non-Meta archive URL without contacting server", func(t *testing.T) {
+		var called bool
+		m := mediaMessenger(t, func(w http.ResponseWriter, r *http.Request) {
+			called = true
+			_, _ = w.Write(blob)
+		})
+		dest := filepath.Join(t.TempDir(), "photo.jpg")
+		_, werr := m.handle("fetch_media",
+			archiveMediaParams(t, "https://evil.example/photo.enc", "object-1", len(blob), key, fileHash, encHash, dest))
+		if werr == nil {
+			t.Fatal("non-Meta archive URL was accepted")
+		}
+		if called {
+			t.Fatal("non-Meta archive URL contacted test server")
+		}
+	})
+
+	t.Run("legacy cached e2ee ref without IsArchive still validates URL", func(t *testing.T) {
+		m := mediaMessenger(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write(blob)
+		})
+
+		// Allowed Meta CDN URL encoded without IsArchive (legacy cache format) succeeds.
+		legacyAllowed := encodeE2EEMediaRef(whatsmeow.MediaImage, "https://scontent.xx.fbcdn.net/v/legacy.enc", key, fileHash, encHash)
+		dest := filepath.Join(t.TempDir(), "legacy.jpg")
+		result, werr := m.handle("fetch_media", fetchParams(t, legacyAllowed, dest, nil))
+		if werr != nil {
+			t.Fatalf("legacy allowlisted archive ref failed: %v", werr)
+		}
+		if written, ok := result.(uint64); !ok || written != uint64(len(plaintext)) {
+			t.Fatalf("legacy ref wrote %#v, want %d", result, len(plaintext))
+		}
+
+		// Untrusted URL encoded without IsArchive is still rejected.
+		legacyUntrusted := encodeE2EEMediaRef(whatsmeow.MediaImage, "https://evil.example/legacy.enc", key, fileHash, encHash)
+		if _, werr := m.handle("fetch_media", fetchParams(t, legacyUntrusted, filepath.Join(t.TempDir(), "bad.jpg"), nil)); werr == nil {
+			t.Fatal("legacy untrusted e2ee ref was accepted")
+		}
+	})
 }
