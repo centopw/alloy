@@ -250,7 +250,7 @@
     position: fixed;
     top: 0;
     left: 0;
-    z-index: 120;
+    z-index: var(--alloy-z-tooltip);
     display: inline-flex;
     align-items: center;
     gap: var(--alloy-spacing-scale-2);

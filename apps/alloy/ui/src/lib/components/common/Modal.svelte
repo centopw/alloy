@@ -149,8 +149,8 @@
     background: var(--alloy-color-scrim);
     display: grid;
     place-items: center;
-    /* Above Settings (60) so a dialog opened from it is visible at once; below the media viewer (70). */
-    z-index: 65;
+    /* Above Settings (--alloy-z-modal, 60) so a dialog opened from it is visible at once; below MediaLightbox (--alloy-z-lightbox, 80). */
+    z-index: var(--alloy-z-modal-nested);
     animation: alloy-fade-in var(--alloy-motion-duration-normal) ease-out backwards;
   }
   .dialog {

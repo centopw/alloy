@@ -195,13 +195,13 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    z-index: 100;
+    z-index: var(--alloy-z-popover);
     background: transparent;
   }
 
   .popover {
     position: fixed;
-    z-index: 101;
+    z-index: calc(var(--alloy-z-popover) + 1);
     box-sizing: border-box;
     width: 360px;
     height: min(420px, calc(100vh - 16px));
@@ -216,7 +216,7 @@
   .scrim {
     position: fixed;
     inset: 0;
-    z-index: 100;
+    z-index: var(--alloy-z-popover);
     background: var(--alloy-color-scrim);
   }
 
@@ -225,7 +225,7 @@
     left: 0;
     right: 0;
     bottom: 0;
-    z-index: 101;
+    z-index: calc(var(--alloy-z-popover) + 1);
     display: flex;
     flex-direction: column;
     box-sizing: border-box;

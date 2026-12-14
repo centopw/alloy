@@ -148,7 +148,7 @@
     position: fixed;
     top: var(--alloy-spacing-scale-3);
     right: var(--alloy-spacing-scale-3);
-    z-index: 9999;
+    z-index: var(--alloy-z-dev);
     background: var(--alloy-color-surface-elevated);
     border: 1px solid var(--alloy-color-border-prominent);
     border-radius: var(--alloy-radii-md);

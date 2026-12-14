@@ -280,7 +280,7 @@
     justify-content: center;
     align-items: flex-start;
     padding-top: 12dvh;
-    z-index: 50;
+    z-index: var(--alloy-z-modal);
   }
   .palette {
     display: flex;

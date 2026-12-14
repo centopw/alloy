@@ -26,10 +26,12 @@
   --alloy-z-sticky: 10;
   --alloy-z-drawer: 30;
   --alloy-z-modal: 60;
+  --alloy-z-modal-nested: 65;
   --alloy-z-lightbox: 80;
   --alloy-z-popover: 100;
   --alloy-z-menu: 110;
   --alloy-z-tooltip: 120;
+  --alloy-z-dev: 9999;
 }
 
 /* Phones: controls become touch targets and headers expand to 56px. */

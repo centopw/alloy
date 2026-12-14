@@ -20,6 +20,8 @@ import path from 'node:path';
  *    less are optical nudges and are allowed. Any other literal (control metrics such as a 10px
  *    button inset, negative hit-area expansions) must carry a `token-audit:` comment on the same
  *    line with the reason, so every deviation stays reviewable.
+ * 4. `z-index` must use `0`, `1`, `-1`, `auto`, or an expression built from `--alloy-z-*` tokens
+ *    defined in `layout.css` (e.g. `var(--alloy-z-modal)` or `calc(var(--alloy-z-menu) + 1)`).
  */
 
 const OPTICAL_MAX_PX = 3;
@@ -36,6 +38,8 @@ const SCALE_PX: Record<number, string> = {
 const SPACING_PROPERTY =
   /^(padding|margin|gap)(-(top|right|bottom|left|inline|block|inline-start|inline-end|block-start|block-end))?$/;
 const RADIUS_PROPERTY = /^border(-(top|bottom)-(left|right|start|end)-)?radius$/;
+const Z_INDEX_ALLOWED_LITERALS = new Set(['0', '1', '-1', 'auto']);
+const Z_INDEX_TOKEN = /\bvar\(\s*--alloy-z-[a-z0-9-]+(?:\s*,[^)]+)?\)/;
 const LENGTH = /-?\d*\.?\d+(px|rem|em|%)/g;
 const DECLARATION_START = /^\s*([a-zA-Z-]+)\s*:\s*(.*)$/;
 
@@ -177,5 +181,21 @@ describe('tokens-audit: ADR 0014 token discipline', () => {
       }
     }
     expect(violations, `Spacing literals found:\n${violations.join('\n')}`).toEqual([]);
+  });
+
+  it('keeps z-index on the token scale', () => {
+    const violations: string[] = [];
+    for (const [file, source] of AUDITED) {
+      for (const { line, property, value } of declarations(source)) {
+        if (property !== 'z-index') continue;
+        const normalized = value.replace(/\s*!important\s*$/, '').trim();
+        if (Z_INDEX_ALLOWED_LITERALS.has(normalized)) continue;
+        if (Z_INDEX_TOKEN.test(normalized) && stripFunctions(normalized).trim() === '') continue;
+        violations.push(
+          `${file}:${line} - \`${property}: ${value}\` uses a raw literal; use 0, 1, -1, auto, or var(--alloy-z-*)`
+        );
+      }
+    }
+    expect(violations, `Raw z-index literals found:\n${violations.join('\n')}`).toEqual([]);
   });
 });

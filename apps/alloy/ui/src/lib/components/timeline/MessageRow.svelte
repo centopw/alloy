@@ -1070,7 +1070,7 @@
   }
   .burst {
     position: fixed;
-    z-index: 120;
+    z-index: var(--alloy-z-sticky);
     font-size: 56px;
     line-height: 1;
     pointer-events: none;
@@ -1359,7 +1359,7 @@
     border: 1px solid var(--alloy-glass-rim);
     border-radius: var(--alloy-radii-full);
     box-shadow: var(--alloy-glass-shadow-soft);
-    z-index: 2;
+    z-index: calc(var(--alloy-z-base) + 1);
   }
 
   /* Actions belong to the message, not to the row: the anchor is sized to the content, so the
@@ -1491,7 +1491,7 @@
     border: 1px solid var(--alloy-glass-rim);
     border-radius: var(--alloy-radii-full);
     box-shadow: var(--alloy-glass-shadow-soft);
-    z-index: 2;
+    z-index: calc(var(--alloy-z-base) + 1);
   }
   .row.own[data-layout='bubbles'] .quick-float {
     left: auto;

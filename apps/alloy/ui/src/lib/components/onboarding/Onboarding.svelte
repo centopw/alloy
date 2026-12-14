@@ -320,7 +320,7 @@
     box-sizing: border-box;
     position: fixed;
     inset: 0;
-    z-index: 70;
+    z-index: calc(var(--alloy-z-modal) + 10);
     overflow-y: auto;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
