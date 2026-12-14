@@ -1,0 +1,33 @@
+name: Install Linux Tauri dependencies
+description: Install apt system libraries required to build Tauri applications on Linux
+
+inputs:
+  extra-packages:
+    description: Optional space-separated list of additional apt packages to install
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Install Tauri system libraries (Linux)
+      shell: bash
+      env:
+        EXTRA_PACKAGES: ${{ inputs.extra-packages }}
+      run: |
+        sudo apt-get update
+        # shellcheck disable=SC2086
+        sudo apt-get install -y \
+          libwebkit2gtk-4.1-dev \
+          libsoup-3.0-dev \
+          libjavascriptcoregtk-4.1-dev \
+          libayatana-appindicator3-dev \
+          librsvg2-dev \
+          libssl-dev \
+          libxdo-dev \
+          patchelf \
+          build-essential \
+          curl \
+          wget \
+          file \
+          $EXTRA_PACKAGES
