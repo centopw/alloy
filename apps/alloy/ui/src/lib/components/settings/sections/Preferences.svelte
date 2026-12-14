@@ -46,16 +46,22 @@
 </script>
 
 <div class="section">
-  {#if caps.enterToSend}
-    <SettingGroup title={t('preferences-composer')}>
+  <SettingGroup title={t('preferences-composer')}>
+    {#if caps.enterToSend}
       <SettingToggle
         label={t('preferences-send-messages-with-enter')}
         description="When off, Enter inserts a new line and Ctrl/Cmd+Enter sends."
         checked={prefs.enterToSend}
         onchange={(v) => prefs.set('enterToSend', v)}
       />
-    </SettingGroup>
-  {/if}
+    {/if}
+    <SettingToggle
+      label={t('preferences-type-to-focus-composer')}
+      description={t('preferences-type-to-focus-composer-description')}
+      checked={prefs.typeToFocus}
+      onchange={(v) => prefs.set('typeToFocus', v)}
+    />
+  </SettingGroup>
 
   <SettingGroup title={t('preferences-timeline')}>
     <SettingToggle

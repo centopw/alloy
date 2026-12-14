@@ -54,6 +54,7 @@ export interface Prefs {
   jumpToBottomOnSend: boolean;
   autoplayMedia: boolean;
   enterToSend: boolean;
+  typeToFocus: boolean;
   launchAtLogin: boolean;
   autoCheckUpdates: boolean;
   autoDownloadUpdates: boolean;
@@ -92,6 +93,7 @@ export const DEFAULT_PREFS: Readonly<Prefs> = Object.freeze({
   jumpToBottomOnSend: true,
   autoplayMedia: false,
   enterToSend: true,
+  typeToFocus: true,
   launchAtLogin: false,
   autoCheckUpdates: true,
   autoDownloadUpdates: false,
@@ -284,6 +286,9 @@ export class PrefsStore {
   }
   get enterToSend(): boolean {
     return this.#values.enterToSend;
+  }
+  get typeToFocus(): boolean {
+    return this.#values.typeToFocus;
   }
   get launchAtLogin(): boolean {
     return this.#values.launchAtLogin;
