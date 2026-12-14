@@ -158,8 +158,8 @@ type Messenger struct {
 	// loadPage is a test seam for the inbox request; production leaves it nil.
 	loadPage func(context.Context) (types.UserInfo, *table.LSTable, error)
 
-	// historyMu guards the enrolled encrypted-archive device. It is separate from mu because
-	// enrolment and paging hold it across network calls, while mu is held only for map reads.
+	// historyMu guards in-memory reads and pointer swaps of the enrolled encrypted-archive
+	// device (historyDev); it is never held across network I/O.
 	historyMu  sync.Mutex
 	historyDev *securehistory.Device
 	// historyClient and historyKeyDeriver are test seams; production leaves both nil so the live
