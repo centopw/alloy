@@ -75,10 +75,10 @@
       type="button"
       class="jump"
       onclick={show}
-      aria-label={t('pinned-bar-show-pinned-message', { position, count: pinned.length, name: senderName })}
     >
       <span class="sender" style="color: {userColor};">{senderName}:</span>
       <span class="preview">{preview}</span>
+      <span class="sr-only">, {t('pinned-bar-pinned-message-context', { position, count: pinned.length })}</span>
     </button>
     {#if pinned.length > 1}
       <span class="counter" aria-hidden="true">{t('pinned-bar-position', { position, count: pinned.length })}</span>

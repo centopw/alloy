@@ -94,7 +94,7 @@
 </script>
 
 {#snippet avatarEl()}
-  <Avatar userId={roomId} displayName={title} src={avatarSrc} size="sm" shape="rounded" />
+  <Avatar userId={roomId} displayName={title} src={avatarSrc} size="sm" shape="rounded" decorative />
 {/snippet}
 
 <header class="head" data-tauri-drag-region use:contextmenu={headerMenu}>
@@ -105,9 +105,6 @@
     <button
       type="button"
       class="identity"
-      aria-label={subtitle
-        ? `${t('chat-header-room-info', { room: title })}, ${subtitle}`
-        : t('chat-header-room-info', { room: title })}
       data-tooltip={t('chat-header-room-info-2')}
       onclick={() => ui.toggleRoomInfo()}
     >
@@ -131,6 +128,7 @@
           <span class="sub">{subtitle}</span>
         {/if}
       </span>
+      <span class="sr-only">, {t('chat-header-room-info-2')}</span>
     </button>
   </h1>
   <div class="actions">

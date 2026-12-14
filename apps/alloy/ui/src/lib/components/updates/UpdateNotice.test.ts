@@ -70,4 +70,13 @@ describe('UpdateNotice', () => {
     const root = render(update('translocated', false));
     expect(root.textContent).not.toMatch(/download|install|restart/i);
   });
+
+  it('derives the body button accessible name from visible DOM content without aria-label override', () => {
+    store.phase = 'ready';
+    const root = render(update('manual', true));
+    const bodyBtn = root.querySelector<HTMLButtonElement>('button.body');
+    expect(bodyBtn).not.toBeNull();
+    expect(bodyBtn?.getAttribute('aria-label')).toBeNull();
+    expect(bodyBtn?.textContent).toContain('Update ready');
+  });
 });

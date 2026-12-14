@@ -165,7 +165,7 @@
             }}
             onclick={() => onpick(topic.id)}
           >
-            <Avatar userId={topic.id} displayName={name} size={phone ? 24 : 32} />
+            <Avatar userId={topic.id} displayName={name} size={phone ? 24 : 32} decorative />
             <span class="label">{name}</span>
             {#if unread > 0 || topic.marked_unread}
               <span class="mark" aria-hidden="true">

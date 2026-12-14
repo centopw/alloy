@@ -741,6 +741,7 @@
             displayName={senderName}
             src={senderAvatarSrc}
             size={avatarSize}
+            decorative
           />
         </button>
       {/if}

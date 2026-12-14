@@ -655,14 +655,14 @@
     {#if !atBottom && rows.length > 0}
       <div class="fabs">
         {#if mentionIds.length > 0}
-          <button class="fab" type="button" onclick={toMention} aria-label={t('timeline-jump-to-next-mention')} data-tooltip={t('timeline-next-mention')}>
+          <button class="fab" type="button" onclick={toMention} aria-label={t('timeline-jump-to-next-mention', { count: mentionIds.length })} data-tooltip={t('timeline-next-mention')}>
             <Icon icon={AtSign} size={20} />
-            <span class="badge">{badgeLabel(mentionIds.length)}</span>
+            <span class="badge" aria-hidden="true">{badgeLabel(mentionIds.length)}</span>
           </button>
         {/if}
         <button class="fab" type="button" onclick={toBottom} aria-label={unseen > 0 ? t('timeline-jump-to-latest-message-new', { count: unseen }) : t('timeline-jump-to-latest-message')}>
           <Icon icon={ArrowDown} size={20} />
-          {#if unseen > 0}<span class="badge">{badgeLabel(unseen)}</span>{/if}
+          {#if unseen > 0}<span class="badge" aria-hidden="true">{badgeLabel(unseen)}</span>{/if}
         </button>
       </div>
     {/if}

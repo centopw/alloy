@@ -344,7 +344,7 @@
 
       <div class="meta-row">
         {#if error}
-          <button type="button" class="error-notice" onclick={togglePlay} aria-label={t('audio-player-retry-loading-audio')}>
+          <button type="button" class="error-notice" onclick={togglePlay}>
             <span class="error-text">{t('audio-player-could-not-load')}</span>
             <span class="retry-hint">{t('common-retry')}</span>
           </button>
@@ -359,11 +359,10 @@
     <button
       type="button"
       class="speed-btn"
-      aria-label={t('audio-player-playback-speed')}
       data-tooltip={t('audio-player-playback-speed')}
       onclick={cycleSpeed}
     >
-      {prefs.voiceSpeed}x
+      {prefs.voiceSpeed}x<span class="sr-only"> {t('audio-player-playback-speed')}</span>
     </button>
 
     <!-- Audio is a file like any other: the tile carries its own save control (#114). -->

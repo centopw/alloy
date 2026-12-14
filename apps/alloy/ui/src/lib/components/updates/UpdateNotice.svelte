@@ -104,7 +104,6 @@
       type="button"
       class="body"
       class:narrow
-      aria-label={narrow && copy.action ? `${copy.title}. ${copy.action}` : undefined}
       onclick={activate}
     >
       <span class="dot" aria-hidden="true"></span>
