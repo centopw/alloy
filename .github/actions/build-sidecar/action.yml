@@ -1,0 +1,73 @@
+name: Build Messenger sidecar
+description: Set up Go and cross-compile the Messenger sidecar for desktop or Android
+
+inputs:
+  mode:
+    description: Target build mode ('desktop' or 'android')
+    required: false
+    default: desktop
+  target:
+    description: Optional Rust target triple for desktop cross-compilation (defaults to host triple)
+    required: false
+    default: ''
+  cache:
+    description: Enable actions/setup-go module caching ('true' or 'false')
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Go (Messenger sidecar)
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: sidecars/alloy-meta/go.mod
+        cache: ${{ inputs.cache }}
+        cache-dependency-path: sidecars/alloy-meta/go.sum
+
+    # The app build script copies `binaries/alloy-meta-<triple>` into the target dir and fails when
+    # it is missing; on Android the sidecar also ships in jniLibs so Android extracts it as an
+    # executable native library.
+    - name: Build the Messenger sidecar
+      shell: bash
+      env:
+        SIDECAR_MODE: ${{ inputs.mode }}
+        SIDECAR_TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        case "$SIDECAR_MODE" in
+          android)
+            mkdir -p apps/alloy/src-tauri/binaries
+            mkdir -p apps/alloy/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a
+            (
+              cd sidecars/alloy-meta
+              CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -trimpath -ldflags='-s -w' \
+                -o ../../apps/alloy/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/liballoymeta.so .
+            )
+            cp apps/alloy/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/liballoymeta.so \
+              apps/alloy/src-tauri/binaries/alloy-meta-aarch64-linux-android
+            ;;
+          desktop)
+            triple="$SIDECAR_TARGET"
+            [ -n "$triple" ] || triple=$(rustc --print host-tuple)
+            case "$triple" in
+              *windows*) goos=windows; ext='.exe' ;;
+              *darwin*) goos=darwin; ext='' ;;
+              *) goos=linux; ext='' ;;
+            esac
+            case "$triple" in
+              aarch64-*) goarch=arm64 ;;
+              *) goarch=amd64 ;;
+            esac
+            mkdir -p apps/alloy/src-tauri/binaries
+            (
+              cd sidecars/alloy-meta
+              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags='-s -w' \
+                -o "../../apps/alloy/src-tauri/binaries/alloy-meta-${triple}${ext}" .
+            )
+            ;;
+          *)
+            echo "::error::Unsupported build-sidecar mode: $SIDECAR_MODE (expected 'desktop' or 'android')"
+            exit 1
+            ;;
+        esac

@@ -9,6 +9,8 @@ export function shouldRefresh(dy: number, startedAtTop: boolean): boolean {
 interface Options {
   onrefresh: () => void;
   enabled?: boolean;
+  /** Optional scroll-top check for containers whose scrollable element is a child (e.g. VList). */
+  isAtTop?: () => boolean;
 }
 
 /**
@@ -25,10 +27,12 @@ export function pullToRefresh(node: HTMLElement, options: Options) {
   let dy = 0;
   let sideways = false;
 
+  const checkAtTop = () => (current.isAtTop ? current.isAtTop() : node.scrollTop <= 0);
+
   function onStart(e: TouchEvent) {
     if (current.enabled === false || e.touches.length !== 1) return;
     tracking = true;
-    atTop = node.scrollTop <= 0;
+    atTop = checkAtTop();
     sideways = false;
     dy = 0;
     startY = e.touches[0].clientY;
@@ -40,7 +44,7 @@ export function pullToRefresh(node: HTMLElement, options: Options) {
     const touch = e.touches[0];
     dy = touch.clientY - startY;
     if (Math.abs(touch.clientX - startX) > Math.abs(dy)) sideways = true;
-    if (node.scrollTop > 0) atTop = false;
+    if (!checkAtTop()) atTop = false;
   }
 
   function onEnd() {

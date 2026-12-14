@@ -11,7 +11,7 @@
     timelineStore,
     transactionIdOf,
   } from '$lib/stores/timeline.svelte';
-  import { sanitizeHtml, SPOILER_SELECTOR } from '$lib/content/html';
+  import { revealSpoiler, sanitizeHtml, SPOILER_SELECTOR } from '$lib/content/html';
   import { formatDay, formatTime, isEmojiOnly, isFileName } from '$lib/content/format';
   import { prefs } from '$lib/stores/prefs.svelte';
   import { themeStore } from '$lib/theme/theme.svelte';
@@ -447,12 +447,21 @@
   /** A click on a hidden spoiler reveals it; every other click follows the link rules. */
   function onBodyClick(e: MouseEvent) {
     const spoiler = e.target instanceof Element ? e.target.closest<HTMLElement>(SPOILER_SELECTOR) : null;
-    if (spoiler && !spoiler.hasAttribute('data-revealed')) {
+    if (spoiler && revealSpoiler(spoiler)) {
       e.preventDefault();
-      spoiler.setAttribute('data-revealed', '');
       return;
     }
     interceptLinks(e);
+  }
+
+  /** Enter or Space on a focused hidden spoiler reveals it without scrolling the timeline. */
+  function onBodyKeyDown(e: KeyboardEvent) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const spoiler = e.target instanceof Element ? e.target.closest<HTMLElement>(SPOILER_SELECTOR) : null;
+    if (!spoiler || spoiler.hasAttribute('data-revealed')) return;
+    e.preventDefault();
+    revealSpoiler(spoiler);
   }
 
   /** Reaction bar and mobile quick actions of the message menu. */
@@ -760,8 +769,8 @@
 
           {#if item.content.kind === 'TextMessage'}
             {#if html}
-              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-              <div class="body html" onclick={onBodyClick} onauxclick={interceptLinks}>{@html html}{#if item.edited}<span class="edited">{t('message-row-edited')}</span>{/if}{#if inlineTime}<span class="time-space" aria-hidden="true">{time}{#if showTick}<span class="time-space-tick"></span>{/if}</span>{/if}</div>
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <div class="body html" onclick={onBodyClick} onkeydown={onBodyKeyDown} onauxclick={interceptLinks}>{@html html}{#if item.edited}<span class="edited">{t('message-row-edited')}</span>{/if}{#if inlineTime}<span class="time-space" aria-hidden="true">{time}{#if showTick}<span class="time-space-tick"></span>{/if}</span>{/if}</div>
             {:else}
               <div class="body">{item.content.data.body}{#if item.edited}<span class="edited">{t('message-row-edited')}</span>{/if}{#if inlineTime}<span class="time-space" aria-hidden="true">{time}{#if showTick}<span class="time-space-tick"></span>{/if}</span>{/if}</div>
             {/if}
@@ -949,7 +958,7 @@
   }
   /* Keyboard focus only: a click that leaves focus on a chip or a link must not keep the row lit
      once the pointer has moved away, so the tint follows `:focus-visible`, not `:focus-within`. */
-  .row:is(:focus-visible, :has(:focus-visible)) {
+  .row:is(:focus-visible, :has(:global(:focus-visible))) {
     background: var(--alloy-color-surface-hover);
   }
   @media (hover: hover) {
@@ -1170,12 +1179,22 @@
   .body.html :global(span[data-mx-spoiler]:not([data-revealed])) {
     border-radius: var(--alloy-radii-sm);
     background: var(--alloy-color-surface-active);
-    filter: blur(6px);
+    color: transparent;
+    text-shadow: 0 0 8px var(--alloy-color-text-primary);
     cursor: pointer;
     user-select: none;
   }
+  .body.html :global(span[data-mx-spoiler]:not([data-revealed])) :global(*) {
+    color: transparent;
+    text-decoration-color: transparent;
+    text-shadow: 0 0 8px var(--alloy-color-text-primary);
+  }
   .body.html :global(span[data-mx-spoiler]:not([data-revealed])) :global(a) {
     pointer-events: none;
+  }
+  .body.html :global(span[data-mx-spoiler]:focus-visible) {
+    outline: 2px solid var(--alloy-color-accent-primary);
+    outline-offset: 1px;
   }
   .body.html :global(blockquote) {
     margin: var(--alloy-spacing-scale-1) 0;
@@ -1408,8 +1427,7 @@
     left: var(--toolbar-left, calc(100% + var(--alloy-spacing-scale-2)));
   }
   @media (min-width: 900px) and (hover: hover) {
-    .row:hover .toolbar,
-    .row:has(:focus-visible) .toolbar {
+    .row:hover .toolbar {
       opacity: 1;
       visibility: visible;
       translate: 0 0;
@@ -1428,7 +1446,8 @@
     outline: 2px solid var(--alloy-color-accent-primary);
     outline-offset: -2px;
   }
-  .row:focus-visible .toolbar {
+  .row:focus-visible .toolbar,
+  .row:has(:global(:focus-visible)) .toolbar {
     opacity: 1;
     visibility: visible;
     translate: 0 0;
@@ -1440,7 +1459,7 @@
   @media (prefers-reduced-motion: reduce) {
     .toolbar,
     .row:hover .toolbar,
-    .row:has(:focus-visible) .toolbar,
+    .row:has(:global(:focus-visible)) .toolbar,
     .row:focus-visible .toolbar {
       translate: none;
       transition:
@@ -1487,8 +1506,7 @@
     display: none;
   }
   @media (min-width: 900px) and (hover: hover) {
-    .row:hover .quick-float,
-    .row:has(:focus-visible) .quick-float {
+    .row:hover .quick-float {
       opacity: 1;
       visibility: visible;
       translate: 0 0;
@@ -1498,7 +1516,8 @@
         visibility 0s;
     }
   }
-  .row:focus-visible .quick-float {
+  .row:focus-visible .quick-float,
+  .row:has(:global(:focus-visible)) .quick-float {
     opacity: 1;
     visibility: visible;
     translate: 0 0;
@@ -1516,7 +1535,7 @@
   @media (prefers-reduced-motion: reduce) {
     .quick-float,
     .row:hover .quick-float,
-    .row:has(:focus-visible) .quick-float,
+    .row:has(:global(:focus-visible)) .quick-float,
     .row:focus-visible .quick-float {
       translate: none;
       transition:

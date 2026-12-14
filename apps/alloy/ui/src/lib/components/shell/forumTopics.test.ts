@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RoomSummary } from '$lib/generated';
-import { forumTopicCount, forumTotals, topicsOf } from './forumTopics';
+import { forumTopicCount, forumTotals, indexForumTopics, topicsOf } from './forumTopics';
 
 function room(id: string, patch: Partial<RoomSummary> = {}): RoomSummary {
   return {
@@ -116,5 +116,33 @@ describe('forumTotals', () => {
   it('is the forum alone when it has no topics', () => {
     const forum = room('forum', { unread_notifications: { highlight_count: 0, notification_count: 7 } });
     expect(forumTotals(forum, [], counts)).toEqual({ notifications: 7, highlights: 0 });
+  });
+});
+
+describe('indexForumTopics', () => {
+  it('indexes topics for every forum in one pass, sorted newest activity first then name', () => {
+    const rooms = [
+      room('dm'),
+      room('f1', { is_forum: true }),
+      room('f2', { is_forum: true }),
+      room('f1-old', { parent_id: 'f1', latest_event: at(100) }),
+      room('f1-new', { parent_id: 'f1', latest_event: at(900) }),
+      room('f2-b', { parent_id: 'f2', latest_event: at(500) }),
+      room('f2-a', { parent_id: 'f2', latest_event: at(500) }),
+    ];
+    const index = indexForumTopics(rooms);
+    expect(index.get('f1')?.map((r) => r.id)).toEqual(['f1-new', 'f1-old']);
+    expect(index.get('f2')?.map((r) => r.id)).toEqual(['f2-a', 'f2-b']);
+    expect(index.has('dm')).toBe(false);
+  });
+
+  it('excludes archived topics when excludeArchived is set', () => {
+    const rooms = [
+      room('f1', { is_forum: true }),
+      room('active', { parent_id: 'f1', latest_event: at(200) }),
+      room('archived', { parent_id: 'f1', archived: true, latest_event: at(900) }),
+    ];
+    expect(indexForumTopics(rooms).get('f1')?.map((r) => r.id)).toEqual(['archived', 'active']);
+    expect(indexForumTopics(rooms, { excludeArchived: true }).get('f1')?.map((r) => r.id)).toEqual(['active']);
   });
 });

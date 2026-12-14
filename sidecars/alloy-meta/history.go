@@ -278,23 +278,27 @@ func (m *Messenger) backfillArchive(ctx context.Context, params BackfillParams, 
 	threadID := strconv.FormatUint(jid.UserInt(), 10)
 	m.historyMu.Lock()
 	device := m.historyDev
+	m.historyMu.Unlock()
 	if device == nil {
-		m.historyMu.Unlock()
 		// Not enrolled: preserve the connector's existing answer for E2EE scroll-back.
 		return nil, errNotSupported("backfill")
 	}
 	page, err := transport.FetchMessages(ctx, device, threadID, true, refTS, limit)
 	if err != nil {
-		m.historyMu.Unlock()
 		return archiveFetchFailure(err), nil
 	}
 	extended := false
-	if updated, epochErr := device.WithEpochs(page.Epochs); epochErr != nil {
-		m.log.Debug().Err(epochErr).Msg("Could not derive the archive page's new epochs")
-	} else if updated != nil && len(updated.Epochs) != len(device.Epochs) {
-		m.historyDev = updated
-		device = updated
-		extended = true
+	m.historyMu.Lock()
+	current := m.historyDev
+	if current != nil && current.ID == device.ID {
+		device = current
+		if updated, epochErr := current.WithEpochs(page.Epochs); epochErr != nil {
+			m.log.Debug().Err(epochErr).Msg("Could not derive the archive page's new epochs")
+		} else if updated != nil && len(updated.Epochs) != len(current.Epochs) {
+			m.historyDev = updated
+			device = updated
+			extended = true
+		}
 	}
 	m.historyMu.Unlock()
 	// The new epoch edges are durable state: publish before decrypting so a page whose messages

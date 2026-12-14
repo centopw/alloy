@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { sanitizeHtml, sanitizeQuoteHtml } from "./html";
+import { revealSpoiler, sanitizeHtml, sanitizeQuoteHtml } from "./html";
 
 /** Parses sanitized output into an inert document so nothing executes or loads. */
 function render(input: string): HTMLElement {
@@ -66,10 +66,79 @@ describe("sanitizeHtml", () => {
     expect(body.querySelector("code")?.textContent).toBe("x");
   });
 
-  it("keeps the Matrix spoiler marker on spans", () => {
+  it("keeps the Matrix spoiler marker on spans with keyboard and ARIA semantics", () => {
     const body = render('<p>a <span data-mx-spoiler="why">secret</span> b</p>');
+    const span = body.querySelector("span");
 
-    expect(body.querySelector("span")?.hasAttribute("data-mx-spoiler")).toBe(true);
+    expect(span?.hasAttribute("data-mx-spoiler")).toBe(true);
+    expect(span?.getAttribute("tabindex")).toBe("0");
+    expect(span?.getAttribute("role")).toBe("button");
+    expect(span?.getAttribute("aria-expanded")).toBe("false");
+    expect(span?.getAttribute("aria-label")).toBe("Reveal spoiler: why");
+  });
+
+  it("uses a generic spoiler label when data-mx-spoiler has no reason or whitespace only", () => {
+    const empty = render("<span data-mx-spoiler>secret</span>").querySelector("span");
+    const blank = render('<span data-mx-spoiler="   ">secret</span>').querySelector("span");
+
+    expect(empty?.getAttribute("aria-label")).toBe("Reveal spoiler");
+    expect(blank?.getAttribute("aria-label")).toBe("Reveal spoiler");
+  });
+
+  it("strips author-supplied aria-* and role attributes even on spoilers", () => {
+    const body = render(
+      '<span role="link" aria-label="spoof" aria-hidden="true" tabindex="0">normal</span>' +
+        '<span data-mx-spoiler="plot" role="link" aria-label="spoof" aria-expanded="true" aria-describedby="x" tabindex="-1">secret</span>',
+    );
+    const [normal, spoiler] = Array.from(body.querySelectorAll("span"));
+
+    for (const attr of ["role", "aria-label", "aria-hidden", "tabindex"]) {
+      expect(normal?.hasAttribute(attr)).toBe(false);
+    }
+    expect(spoiler?.getAttribute("role")).toBe("button");
+    expect(spoiler?.getAttribute("tabindex")).toBe("0");
+    expect(spoiler?.getAttribute("aria-expanded")).toBe("false");
+    expect(spoiler?.getAttribute("aria-label")).toBe("Reveal spoiler: plot");
+    expect(spoiler?.hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("removes nested links inside unrevealed spoilers from the tab order until revealed", () => {
+    const body = render(
+      '<span data-mx-spoiler="link">see <a href="https://example.org/x">docs</a></span>',
+    );
+    const spoiler = body.querySelector("span") as HTMLElement;
+    const link = spoiler.querySelector("a") as HTMLAnchorElement;
+
+    expect(link.getAttribute("tabindex")).toBe("-1");
+
+    expect(revealSpoiler(spoiler)).toBe(true);
+    expect(spoiler.hasAttribute("data-revealed")).toBe(true);
+    expect(spoiler.getAttribute("aria-expanded")).toBe("true");
+    expect(spoiler.hasAttribute("aria-label")).toBe(false);
+    expect(spoiler.getAttribute("tabindex")).toBe("0");
+    expect(link.hasAttribute("tabindex")).toBe(false);
+
+    // Repeating reveal on an already-revealed spoiler is a no-op.
+    expect(revealSpoiler(spoiler)).toBe(false);
+  });
+
+  it("keeps links inside nested unrevealed spoilers out of the tab order when an outer spoiler reveals", () => {
+    const body = render(
+      '<span data-mx-spoiler="outer">outer <a href="https://example.org/a">a</a> ' +
+        '<span data-mx-spoiler="inner"><a href="https://example.org/b">b</a></span></span>',
+    );
+    const [outer, inner] = Array.from(body.querySelectorAll("span")) as HTMLElement[];
+    const [outerLink, innerLink] = Array.from(body.querySelectorAll("a"));
+
+    expect(outerLink.getAttribute("tabindex")).toBe("-1");
+    expect(innerLink.getAttribute("tabindex")).toBe("-1");
+
+    revealSpoiler(outer);
+    expect(outerLink.hasAttribute("tabindex")).toBe(false);
+    expect(innerLink.getAttribute("tabindex")).toBe("-1");
+
+    revealSpoiler(inner);
+    expect(innerLink.hasAttribute("tabindex")).toBe(false);
   });
 
   it("still drops other data attributes", () => {
@@ -127,5 +196,15 @@ describe("sanitizeQuoteHtml", () => {
 
     expect(body.querySelector("script")).toBeNull();
     expect(body.textContent).not.toContain("x()");
+  });
+
+  it("does not emit focusable spoiler buttons inside quoted excerpts", () => {
+    const body = renderQuote('before <span data-mx-spoiler="why">secret</span> after');
+    const spoiler = body.querySelector("span[data-mx-spoiler]");
+
+    expect(spoiler).not.toBeNull();
+    for (const attr of ["tabindex", "role", "aria-expanded", "aria-label"]) {
+      expect(spoiler!.hasAttribute(attr)).toBe(false);
+    }
   });
 });

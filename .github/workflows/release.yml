@@ -54,8 +54,8 @@ jobs:
           tool: git-cliff,cargo-cyclonedx
 
       # Highlights from CHANGELOG.md, grouped commits since the previous version, a compare link and
-      # the install notes. Re-runs refresh the notes of an existing release.
-      - name: Create or update the pre-release
+      # the install notes. Re-runs refresh the notes of an existing release while preserving its draft state.
+      - name: Create or update the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
@@ -67,53 +67,60 @@ jobs:
             gh release edit "$TAG" -R "$REPO" \
               --title "Alloy $TAG" --notes-file /tmp/release-notes.md
           else
-            gh release create "$TAG" -R "$REPO" \
+            gh release create "$TAG" -R "$REPO" --draft \
               --title "Alloy $TAG" --notes-file /tmp/release-notes.md
           fi
 
       # The SBOM only needs Cargo.lock and the package metadata, not a build, so all four platforms are
       # generated here in seconds (with their own target, so platform-only crates are listed correctly)
-      # instead of in each slow build job.
-      - name: Generate and upload the SBOMs (CycloneDX)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+      # instead of in each slow build job. Staged as a workflow artifact for finalize-release to checksum
+      # and upload alongside the binary assets.
+      - name: Generate the SBOMs (CycloneDX)
         run: |
+          mkdir -p dist-sboms
           for pair in macos-arm64:aarch64-apple-darwin macos-x64:x86_64-apple-darwin \
                       linux:x86_64-unknown-linux-gnu windows:x86_64-pc-windows-msvc; do
             platform="${pair%%:*}"
             target="${pair#*:}"
             cargo cyclonedx --format json --all --target "$target"
-            cp apps/alloy/src-tauri/alloy-app.cdx.json "alloy-sbom-$platform.json"
+            cp apps/alloy/src-tauri/alloy-app.cdx.json "dist-sboms/alloy-sbom-$platform.json"
           done
-          gh release upload "$TAG" alloy-sbom-*.json --clobber
+
+      - name: Upload SBOMs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-sboms
+          path: dist-sboms/alloy-sbom-*.json
+          if-no-files-found: error
 
   build-tauri:
     needs: create-release
     name: Build Desktop Bundles (${{ matrix.platform }})
     timeout-minutes: 60
-    permissions:
-      contents: write
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-latest
             platform: macos-arm64
+            updater_platform: darwin-aarch64
             target: aarch64-apple-darwin
             tauri_args: --target aarch64-apple-darwin
           - os: macos-latest
             platform: macos-x64
+            updater_platform: darwin-x86_64
             target: x86_64-apple-darwin
             tauri_args: --target x86_64-apple-darwin
           # Stays on 22.04 on purpose: the AppImage links the runner's glibc, and a newer image would stop
           # it from starting on older distributions. GitHub retires this image on April 17 2027.
           - os: ubuntu-22.04
             platform: linux
+            updater_platform: linux-x86_64
             target: ''
             tauri_args: ''
           - os: windows-latest
             platform: windows
+            updater_platform: windows-x86_64
             target: ''
             tauri_args: ''
     runs-on: ${{ matrix.os }}
@@ -125,29 +132,12 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Set up Go (Messenger sidecar)
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: sidecars/alloy-meta/go.mod
-          cache-dependency-path: sidecars/alloy-meta/go.sum
-
-      # `tauri build` bundles `binaries/alloy-meta-<triple>` as the Messenger sidecar next to the app.
       - name: Build the Messenger sidecar
-        shell: bash
-        run: |
-          triple="${{ matrix.target }}"
-          [ -n "$triple" ] || triple=$(rustc --print host-tuple)
-          case "$triple" in
-            *windows*) goos=windows; ext='.exe' ;;
-            *darwin*) goos=darwin; ext='' ;;
-            *) goos=linux; ext='' ;;
-          esac
-          case "$triple" in
-            aarch64-*) goarch=arm64 ;;
-            *) goarch=amd64 ;;
-          esac
-          mkdir -p apps/alloy/src-tauri/binaries
-          ( cd sidecars/alloy-meta && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags='-s -w' -o "../../apps/alloy/src-tauri/binaries/alloy-meta-${triple}${ext}" . )
+        uses: ./.github/actions/build-sidecar
+        with:
+          mode: desktop
+          target: ${{ matrix.target }}
+          cache: false
 
       # Same key as the nightly builds, which populate it from main. A tag run cannot reuse anything it saves
       # (caches are scoped to the ref), so this job only restores.
@@ -159,27 +149,13 @@ jobs:
             . -> target
           save-if: false
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          package_json_file: apps/alloy/ui/package.json
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: apps/alloy/ui/pnpm-lock.yaml
+      # The UI itself is built by `tauri build` (beforeBuildCommand); only its dependencies are installed here.
+      - name: Setup Node.js, pnpm, and UI dependencies
+        uses: ./.github/actions/setup-node-pnpm
 
       - name: Install Linux system dependencies
         if: matrix.os == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
-
-      # The UI itself is built by `tauri build` (beforeBuildCommand); only its dependencies are installed here.
-      - name: Install UI dependencies
-        working-directory: apps/alloy/ui
-        run: pnpm install --frozen-lockfile
+        uses: ./.github/actions/install-linux-tauri-deps
 
       - name: Export signing secrets that are configured
         shell: bash
@@ -293,103 +269,64 @@ jobs:
 
           # Tell Tauri to sign with the self-signed identity from the default keychain
           echo "TAURI_CONFIG={\"bundle\":{\"macOS\":{\"signingIdentity\":\"$SIGNING_IDENTITY\"}}}" >> "$GITHUB_ENV"
+      # Build locally without touching the GitHub Release; finalize-release is the single writer.
       - name: Build Tauri Desktop Bundle
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: apps/alloy
-          tagName: ${{ github.ref_name }}
-          releaseName: 'Alloy ${{ github.ref_name }}'
-          releaseDraft: false
-          prerelease: false
-          includeRelease: true
-          includeDebug: false
-          includeUpdaterJson: true
-          args: ${{ matrix.tauri_args }}
+        shell: bash
+        working-directory: apps/alloy
+        run: pnpm tauri build ${{ matrix.tauri_args }}
 
-  # The app's update endpoint is a fixed tag (`updater-feed/latest.json`), not `releases/latest`, so the
-  # URL stays the same whatever the newest release is. Only the tauri-action job's latest.json is
-  # published, after every desktop platform has uploaded its bundle (tauri-action merges the platforms
-  # into that file).
-  publish-update-feed:
-    name: Publish update manifest
-    needs: build-tauri
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - name: Copy latest.json to the updater-feed release
+      - name: Stage desktop release assets and updater fragment
+        shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
+          UPDATER_PLATFORM: ${{ matrix.updater_platform }}
+          TARGET: ${{ matrix.target }}
           TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          STAGE_DIR: release-stage-${{ matrix.platform }}
         run: |
-          gh release download "$TAG" -R "$REPO" -p latest.json -O latest.json
-          # The four builds merge their entries into this file at nearly the same moment; if two of them
-          # collide, one platform can be missing. Never publish a feed that lacks any desktop platform.
-          jq -e '.version and (.platforms | has("darwin-aarch64") and has("darwin-x86_64") and has("linux-x86_64") and has("windows-x86_64"))' latest.json
-          # The in-app changelog shows `notes`: use the release page notes (highlights, grouped commits).
-          gh release view "$TAG" -R "$REPO" --json body -q .body > notes.md
-          jq --rawfile notes notes.md '.notes = $notes' latest.json > latest.notes.json
-          mv latest.notes.json latest.json
-          jq -e '.notes | length > 0' latest.json
-          # The feed release stays a pre-release on purpose: it is a machine-readable asset store, not a
-          # release, and it must not compete for "latest" or appear as the newest release on the repo page.
-          gh release view updater-feed -R "$REPO" >/dev/null 2>&1 || \
-            gh release create updater-feed -R "$REPO" --prerelease \
-              --title "Update feed" \
-              --notes "Machine-readable update manifest read by the app. Do not delete."
-          gh release upload updater-feed latest.json -R "$REPO" --clobber
+          set -euo pipefail
+          if [ -n "$TARGET" ]; then
+            bundle_dir="target/$TARGET/release/bundle"
+            [ -d "$bundle_dir" ] || bundle_dir="apps/alloy/src-tauri/target/$TARGET/release/bundle"
+          else
+            bundle_dir="target/release/bundle"
+            [ -d "$bundle_dir" ] || bundle_dir="apps/alloy/src-tauri/target/release/bundle"
+          fi
+          scripts/stage-desktop-release-assets.sh \
+            --platform "$UPDATER_PLATFORM" \
+            --bundle-dir "$bundle_dir" \
+            --tag "$TAG" \
+            --repo "$REPO" \
+            --out-dir "$STAGE_DIR"
+
+      - name: Upload desktop release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-${{ matrix.platform }}
+          path: release-stage-${{ matrix.platform }}
+          if-no-files-found: error
 
   build-android:
     name: Build Signed Android APK
     runs-on: ubuntu-latest
     needs: create-release
     timeout-minutes: 45
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup Java 17
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 17
-          cache: gradle
-
-      - name: Install Android SDK packages and NDK
-        run: |
-          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+      - name: Setup Java and Android SDK/NDK
+        uses: ./.github/actions/setup-android-sdk
 
       - name: Install Rust toolchain & Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
 
-      - name: Set up Go (Messenger sidecar)
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: sidecars/alloy-meta/go.mod
-          cache-dependency-path: sidecars/alloy-meta/go.sum
-
-      # The sidecar ships as a native library so Android extracts it and allows the app to execute it.
       - name: Build the Messenger sidecar into jniLibs
-        run: |
-          mkdir -p apps/alloy/src-tauri/binaries
-          mkdir -p apps/alloy/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a
-          cd sidecars/alloy-meta
-          CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -trimpath -ldflags='-s -w' \
-            -o ../../apps/alloy/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/liballoymeta.so .
-          # The app build script copies `binaries/alloy-meta-<triple>` into the target dir and fails
-          # when it is missing, so the triple-named file must exist as well as the jniLibs copy.
-          cp ../../apps/alloy/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/liballoymeta.so \
-            ../../apps/alloy/src-tauri/binaries/alloy-meta-aarch64-linux-android
+        uses: ./.github/actions/build-sidecar
+        with:
+          mode: android
+          cache: false
 
       # Same key as the nightly Android build, which populates it from main.
       - name: Cache cargo registry & targets
@@ -400,21 +337,9 @@ jobs:
             . -> target
           save-if: false
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          package_json_file: apps/alloy/ui/package.json
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: apps/alloy/ui/pnpm-lock.yaml
-
       # The UI itself is built by `tauri android build` (beforeBuildCommand); only its dependencies are installed here.
-      - name: Install UI dependencies
-        working-directory: apps/alloy/ui
-        run: pnpm install --frozen-lockfile
+      - name: Setup Node.js, pnpm, and UI dependencies
+        uses: ./.github/actions/setup-node-pnpm
 
       - name: Build Android APK (release, arm64)
         working-directory: apps/alloy
@@ -436,7 +361,7 @@ jobs:
         run: |
           APK_RAW=$(find apps/alloy/src-tauri/gen/android/app/build/outputs -name '*-release-unsigned.apk' | head -n 1)
           [ -n "$APK_RAW" ] || { echo "Android build produced no release APK" >&2; exit 1; }
-          scripts/sign-android-apk.sh "$APK_RAW" alloy-android.apk
+          scripts/sign-android-apk.sh --require-keystore "$APK_RAW" alloy-android.apk
 
       # A wrong version code makes Android refuse the update over an installed app (0.2.2 and 0.2.3 shipped as 1 / 1.0).
       - name: Check the APK version matches the tag
@@ -453,47 +378,120 @@ jobs:
             *) echo "APK version does not match $TAG (expected code $code, name $ver)" >&2; exit 1 ;;
           esac
 
-      - name: Upload Android APK to Release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        run: gh release upload "$TAG" alloy-android.apk --clobber
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: alloy-android.apk
+          if-no-files-found: error
 
-  # Every release asset, not just the APK: desktop users verify their download the same way.
-  # Runs after every build job so nothing is uploaded after the checksums are computed.
-  checksums:
-    name: Publish SHA256SUMS for every artifact
-    needs: [build-tauri, build-android]
+  # Single-writer finalizer: assembles latest.json from the four desktop fragments, computes SHA256SUMS
+  # across every installable and SBOM, uploads all assets to the draft release in one serialized sequence,
+  # publishes the draft release, and updates the fixed updater-feed pre-release.
+  finalize-release:
+    name: Finalize and publish release
+    needs: [create-release, build-tauri, build-android]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: write
     steps:
-      - name: Download the published assets and checksum them
+      - uses: actions/checkout@v7
+
+      - name: Download staged release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: staged
+
+      - name: Assemble assets, latest.json, and SHA256SUMS
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
-          # This job has no checkout, so gh cannot infer the repository from a git remote.
           REPO: ${{ github.repository }}
         run: |
-          mkdir dist
-          gh release download "$TAG" --repo "$REPO" -D dist
-          cd dist
-          # Installables and SBOMs; the update manifest, signatures and the checksum file are not entries.
-          find . -maxdepth 1 -type f \
-            ! -name 'SHA256SUMS' ! -name 'latest.json' ! -name '*.sig' \
-            -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS
-          cat SHA256SUMS
-          gh release upload "$TAG" SHA256SUMS --repo "$REPO" --clobber
+          set -euo pipefail
+          shopt -s nullglob
+
+          rm -rf dist
+          mkdir -p dist
+
+          copy_unique() {
+            local src="$1"
+            local dst="dist/$(basename "$src")"
+            if [ -e "$dst" ]; then
+              echo "error: duplicate staged release asset: $(basename "$src")" >&2
+              exit 1
+            fi
+            cp "$src" "$dst"
+          }
+
+          sboms=(staged/release-sboms/alloy-sbom-*.json)
+          [ "${#sboms[@]}" -eq 4 ] || { echo "error: expected 4 SBOMs, found ${#sboms[@]}" >&2; exit 1; }
+          for f in "${sboms[@]}"; do
+            copy_unique "$f"
+          done
+
+          for platform in macos-arm64 macos-x64 linux windows; do
+            files=(staged/release-desktop-"$platform"/assets/*)
+            [ "${#files[@]}" -ge 1 ] || { echo "error: no staged desktop assets for $platform" >&2; exit 1; }
+            for f in "${files[@]}"; do
+              copy_unique "$f"
+            done
+          done
+
+          [ -f staged/release-android/alloy-android.apk ] || { echo "error: missing staged alloy-android.apk" >&2; exit 1; }
+          copy_unique staged/release-android/alloy-android.apk
+
+          # Read the release notes body from the draft release so in-app updater notes match the release page.
+          gh release view "$TAG" -R "$REPO" --json body -q .body > notes.md
+
+          fragments=(staged/release-desktop-*/updater-fragment-*.json)
+          [ "${#fragments[@]}" -eq 4 ] || { echo "error: expected 4 updater fragments, found ${#fragments[@]}" >&2; exit 1; }
+          scripts/assemble-updater-manifest.sh \
+            --version "${TAG#v}" \
+            --notes-file notes.md \
+            --assets-dir dist \
+            --out dist/latest.json \
+            "${fragments[@]}"
+
+          (
+            cd dist
+            # Installables and SBOMs; the update manifest, signatures and the checksum file are not entries.
+            find . -maxdepth 1 -type f \
+              ! -name 'SHA256SUMS' ! -name 'latest.json' ! -name '*.sig' \
+              -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS
+            cat SHA256SUMS
+          )
+
+      - name: Upload assets, publish draft release, and update updater-feed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Upload every staged asset, latest.json, and SHA256SUMS in one serialized sequence while still a draft.
+          gh release upload "$TAG" -R "$REPO" --clobber dist/*
+
+          # Publish the draft release only after every upload succeeds.
+          gh release edit "$TAG" -R "$REPO" --draft=false
+
+          # The feed release stays a pre-release on purpose: it is a machine-readable asset store, not a
+          # release, and it must not compete for "latest" or appear as the newest release on the repo page.
+          gh release view updater-feed -R "$REPO" >/dev/null 2>&1 || \
+            gh release create updater-feed -R "$REPO" --prerelease \
+              --title "Update feed" \
+              --notes "Machine-readable update manifest read by the app. Do not delete."
+          gh release upload updater-feed dist/latest.json -R "$REPO" --clobber
 
   # Bumps the cask in centopw/homebrew-tap (token "alloy-client") to this release and its two DMGs.
   # Without the TAP_TOKEN secret the script prints a skip notice and exits 0, so a release without
   # the secret is still green; the cask then stays at the previous version until the secret is set.
   homebrew-cask:
     name: Update the Homebrew cask
-    needs: checksums
+    needs: finalize-release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

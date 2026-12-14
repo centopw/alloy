@@ -40,9 +40,47 @@ const BASE_OPTIONS = {
   FORBID_ATTR: ['style', 'onerror', 'onclick'],
 };
 
-/** Sanitize server-provided `formatted_body`. Links are forced to open externally. */
+/**
+ * Sanitize server-provided `formatted_body`. Links are forced to open externally.
+ *
+ * Matrix spoilers (`span[data-mx-spoiler]`) are post-processed after DOMPurify runs with
+ * `ALLOW_ARIA_ATTR: false`, so untrusted HTML cannot inject ARIA attributes while spoilers still
+ * expose button semantics, an accessible name, and keyboard focusability. Nested links stay out of
+ * the tab order until the spoiler is revealed.
+ */
 export function sanitizeHtml(html: string): string {
-  return DOMPurify.sanitize(html, BASE_OPTIONS);
+  const clean = DOMPurify.sanitize(html, BASE_OPTIONS);
+  if (!clean.includes('data-mx-spoiler')) return clean;
+  const host = document.createElement('div');
+  host.innerHTML = clean;
+  for (const spoiler of Array.from(host.querySelectorAll(SPOILER_SELECTOR))) {
+    spoiler.setAttribute('tabindex', '0');
+    spoiler.setAttribute('role', 'button');
+    spoiler.setAttribute('aria-expanded', 'false');
+    const reason = spoiler.getAttribute('data-mx-spoiler')?.trim();
+    spoiler.setAttribute('aria-label', reason ? `Reveal spoiler: ${reason}` : 'Reveal spoiler');
+    for (const link of Array.from(spoiler.querySelectorAll('a[href]'))) {
+      link.setAttribute('tabindex', '-1');
+    }
+  }
+  return host.innerHTML;
+}
+
+/**
+ * Reveals a hidden Matrix spoiler in place while keeping `tabindex="0"` so keyboard focus does not
+ * drop to `document.body`. Returns true if the spoiler transitioned from hidden to revealed.
+ */
+export function revealSpoiler(spoiler: HTMLElement): boolean {
+  if (spoiler.hasAttribute('data-revealed')) return false;
+  spoiler.setAttribute('data-revealed', '');
+  spoiler.setAttribute('aria-expanded', 'true');
+  spoiler.removeAttribute('aria-label');
+  for (const link of Array.from(spoiler.querySelectorAll<HTMLElement>('a[tabindex="-1"]'))) {
+    if (!link.closest(`${SPOILER_SELECTOR}:not([data-revealed])`)) {
+      link.removeAttribute('tabindex');
+    }
+  }
+  return true;
 }
 
 /**

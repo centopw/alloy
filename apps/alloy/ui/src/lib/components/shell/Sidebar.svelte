@@ -30,12 +30,13 @@
   import { highlightRuns } from '$lib/content/searchHighlight';
   import { backgroundItems, copyItems, notifyItems, openMenuFrom } from './roomMenus';
   import { movePinned, orderChanged } from './pinOrder';
+  import { VList, type VListHandle } from 'virtua/svelte';
+  import RoomAvatar from './RoomAvatar.svelte';
   import RoomSwipe from './RoomSwipe.svelte';
   import { draftsStore } from '$lib/stores/drafts.svelte';
   import { muteRoom, unmuteRoom } from '$lib/stores/muteTimer.svelte';
-  import { resolveAvatar } from '$lib/stores/avatars.svelte';
   import { globalSearch, isSearchable } from '$lib/stores/globalSearch.svelte';
-  import { forumTotals, topicsOf } from './forumTopics';
+  import { forumTotals, indexForumTopics } from './forumTopics';
   import { muteEndLabel } from '$lib/content/mute';
 
   import { t } from '$lib/i18n';
@@ -59,8 +60,12 @@
     openId?: string;
   }
 
-  /** Resolved chat avatars by room id; null while a lookup runs. */
-  let avatars = $state<Record<string, string | null>>({});
+  type SidebarListItem =
+    | { kind: 'tag-header'; key: string; name: string; count: number }
+    | { kind: 'room'; key: string; room: RoomItem };
+
+  let vlist: VListHandle | undefined = $state();
+  let groupsEl: HTMLDivElement | undefined = $state();
   let renameTagId = $state<string | null>(null);
   let pendingTagDelete = $state<{ id: string; name: string; count: number } | null>(null);
   // Derived, not a plain const: `t` reads the locale state, so a live locale switch relabels the
@@ -273,7 +278,7 @@
       return [{ id: 'add-tag', label: t('sidebar-add-to-my-tags'), icon: Pin, onselect: () => void tags.create(id, 'grey') }];
     }
     const index = tags.defs.indexOf(def);
-    const count = roomsStore.rooms.filter((r) => r.tags.includes(id)).length;
+    const count = tagCounts.get(id) ?? 0;
     return [
       {
         id: 'only',
@@ -349,26 +354,81 @@
 
   // Typing in the search box also searches message text across chats.
   $effect(() => globalSearch.schedule(roomsStore.query));
+  // One linear pass over all rooms for forum topics and tag counts instead of scanning per forum or per tag.
+  const forumTopicsByParent = $derived(indexForumTopics(roomsStore.rooms, { excludeArchived: true }));
+  const tagCounts = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const room of roomsStore.rooms) {
+      if (room.tags.length === 0) continue;
+      if (room.tags.length === 1) {
+        const id = room.tags[0];
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      } else {
+        const seen = new Set(room.tags);
+        for (const id of seen) {
+          counts.set(id, (counts.get(id) ?? 0) + 1);
+        }
+      }
+    }
+    return counts;
+  });
   const tagDefs = $derived(displayTags(tags.defs, roomsStore.rooms));
   const tagById = $derived(new Map(tagDefs.map((d) => [d.id, d] as const)));
-  const tagChips = $derived(tagDefs.map((def) => ({ def, count: roomsStore.rooms.filter((r) => r.tags.includes(def.id)).length })));
+  const tagChips = $derived(tagDefs.map((def) => ({ def, count: tagCounts.get(def.id) ?? 0 })));
+
+  // Flattened virtual list entries: in tag-grouped mode, section headings sit inline ahead of their rooms.
+  const virtualItems = $derived.by((): SidebarListItem[] => {
+    const list = flat;
+    if (prefs.roomSort === 'tag') {
+      const items: SidebarListItem[] = [];
+      for (const group of groupRoomsByTag(list, tagDefs)) {
+        const name = group.tag?.name ?? t('sidebar-untagged');
+        items.push({
+          kind: 'tag-header',
+          key: `tag:${group.tag?.id ?? ''}`,
+          name,
+          count: group.rooms.length,
+        });
+        for (const room of group.rooms) {
+          items.push({ kind: 'room', key: `room:${room.id}`, room });
+        }
+      }
+      return items;
+    }
+    return list.map((room): SidebarListItem => ({ kind: 'room', key: `room:${room.id}`, room }));
+  });
 
   // Roving tabindex: the desktop room list is a single Tab stop and arrows move between rows. The
   // ids are the `button.row` ids in visual order, so the model matches the markup in every grouping
   // mode (flat, tags). Phones keep every row a normal button (touch-first UI).
   let rovingId = $state<string | null>(null);
-  const rovingIds = $derived.by(() => {
-    const visibleRows = prefs.roomSort === 'tag' ? groupRoomsByTag(flat, tagDefs).flatMap((g) => g.rooms) : flat;
-    return visibleRows.map((r) => r.id);
+  const rovingData = $derived.by(() => {
+    const ids: string[] = [];
+    const indexById = new Map<string, number>();
+    for (let i = 0; i < virtualItems.length; i++) {
+      const item = virtualItems[i];
+      if (item.kind === 'room') {
+        ids.push(item.room.id);
+        indexById.set(item.room.id, i);
+      }
+    }
+    return { ids, indexById };
   });
+  const rovingIds = $derived(rovingData.ids);
   // The row that owns the Tab stop when nothing was focused yet: the open chat's own row, or the
   // forum row when the open chat is one of its topics.
   const rovingActiveId = $derived(
-    roomsStore.activeRoomId !== null && rovingIds.includes(roomsStore.activeRoomId)
+    roomsStore.activeRoomId !== null && rovingData.indexById.has(roomsStore.activeRoomId)
       ? roomsStore.activeRoomId
       : activeForumId,
   );
   const rovingStopId = $derived(rovingTabStop(rovingIds, rovingId, rovingActiveId));
+  // Keep the single roving Tab-stop row mounted so Tabbing into the scrolled list always lands on it.
+  const rovingStopIndex = $derived.by(() => {
+    if (viewport.isPhone || rovingStopId === null) return undefined;
+    const idx = rovingData.indexById.get(rovingStopId);
+    return idx !== undefined ? [idx] : undefined;
+  });
 
   /** Remembers the row the user last focused, so Tab returns there instead of the top of the list. */
   function onRoomFocus(roomId: string) {
@@ -394,16 +454,38 @@
       const target = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
       void reorderPinnedTo(room.account_id, roomId, index + (e.key === 'ArrowUp' ? -1 : 1));
       // The keyed row moves in the DOM; keep the keyboard on it.
-      void tick().then(() => target?.focus());
+      void tick().then(() => {
+        const moved = groupsEl?.querySelector<HTMLElement>(roomRowSelector(roomId));
+        (moved ?? target)?.focus();
+      });
       return;
     }
     const next = rovingTargetIndex(rovingIds.length, rovingIds.indexOf(roomId), e.key);
     if (next === null) return;
-    const list = e.currentTarget instanceof Element ? e.currentTarget.closest('.groups') : null;
-    const row = list?.querySelector<HTMLElement>(roomRowSelector(rovingIds[next]));
-    if (!row) return;
+    const targetId = rovingIds[next];
+    const list = e.currentTarget instanceof Element ? e.currentTarget.closest('.groups') : groupsEl;
+    if (!list) return;
     e.preventDefault();
-    row.focus();
+    rovingId = targetId;
+    const row = list.querySelector<HTMLElement>(roomRowSelector(targetId));
+    if (row) {
+      row.focus();
+      return;
+    }
+    const virtualIndex = rovingData.indexById.get(targetId);
+    if (virtualIndex !== undefined) {
+      vlist?.scrollToIndex(virtualIndex, { align: 'nearest' });
+      let attempts = 3;
+      const focusWhenMounted = () => {
+        const mounted = list.querySelector<HTMLElement>(roomRowSelector(targetId));
+        if (mounted) {
+          mounted.focus();
+          return;
+        }
+        if (--attempts > 0) requestAnimationFrame(focusWhenMounted);
+      };
+      void tick().then(focusWhenMounted);
+    }
   }
 
   // Pinned chats can be rearranged by hand, but only inside the pinned block of their own account:
@@ -486,15 +568,6 @@
     if (filter !== null && !tagById.has(filter)) roomsStore.tagFilter = null;
   });
 
-  // Chat pictures are stored media; resolve them for the rows that have one.
-  $effect(() => {
-    for (const room of roomsStore.visible) {
-      if (!room.avatar || Object.hasOwn(avatars, room.id)) continue;
-      avatars = { ...avatars, [room.id]: null };
-      void resolveAvatar(room.avatar, 36).then((url) => (avatars = { ...avatars, [room.id]: url }));
-    }
-  });
-
   // Drafts survive a restart: the list shows them once the rooms are known.
   $effect(() => {
     if (roomsStore.loaded) untrack(() => void draftsStore.loadAll());
@@ -572,7 +645,7 @@
       ondrop={(e) => onRowDrop(e, r)}
     >
       <span class="pinned avatar">
-        <Avatar userId={r.id} displayName={roomTitle(r)} src={avatars[r.id] ?? null} size={36} shape={r.is_direct ? 'circle' : 'rounded'} />
+        <RoomAvatar roomId={r.id} displayName={roomTitle(r)} source={r.avatar} size={36} shape={r.is_direct ? 'circle' : 'rounded'} />
         {#if multipleAccounts}
           <span class="net" data-network={r.network}><NetworkIcon network={r.network} label={networkName(r.network)} /></span>
         {/if}
@@ -628,7 +701,7 @@
      opens itself. Archived topics are chats of their own, so they stay out of the badge and the
      click. -->
 {#snippet forumRow(r: RoomItem)}
-  {@const topics = topicsOf(roomsStore.rooms, r.id).filter((t) => !t.archived)}
+  {@const topics = forumTopicsByParent.get(r.id) ?? []}
   {@const totals = forumTotals(r, topics, (x) => roomsStore.unreadOf(x))}
   <!-- The forum row previews the conversation that moved last, the way Telegram's chat list does.
        A forum has no messages of its own, so its own preview is always empty; the newest topic's
@@ -662,28 +735,33 @@
   </RoomSwipe>
 {/snippet}
 
-{#snippet roomList(list: RoomItem[])}
-  {#if prefs.roomSort === 'tag'}
-    {#each groupRoomsByTag(list, tagDefs) as group (group.tag?.id ?? '')}
-      <section class="tag-group" aria-label={group.tag?.name ?? t('sidebar-untagged')}>
-        <h4>
-          <span>{group.tag?.name ?? t('sidebar-untagged')}</span>
-          <span class="section-count">{group.rooms.length}</span>
-        </h4>
-        <ul>
-          {#each group.rooms as r (r.id)}
-            <li>{@render listRow(r)}</li>
-          {/each}
-        </ul>
-      </section>
-    {/each}
-  {:else}
-    <ul>
-      {#each list as r (r.id)}
-        <li>{@render listRow(r)}</li>
-      {/each}
-    </ul>
-  {/if}
+{#snippet roomList(_list: RoomItem[])}
+  <VList
+    bind:this={vlist}
+    data={virtualItems}
+    getKey={(item: SidebarListItem) => item.key}
+    itemSize={58}
+    bufferSize={250}
+    ssrCount={15}
+    keepMounted={rovingStopIndex}
+    role="list"
+    style="height: 100%; width: 100%; overflow-x: hidden; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y;"
+  >
+    {#snippet children(item: SidebarListItem)}
+      {#if item.kind === 'tag-header'}
+        <div class="vlist-header" role="presentation">
+          <h4>
+            <span>{item.name}</span>
+            <span class="section-count">{item.count}</span>
+          </h4>
+        </div>
+      {:else}
+        <div class="vlist-row" role="listitem">
+          {@render listRow(item.room)}
+        </div>
+      {/if}
+    {/snippet}
+  </VList>
 {/snippet}
 
 <section class="sidebar" aria-label={t('sidebar-rooms')}>
@@ -804,21 +882,30 @@
     <p class="error" role="alert">{tags.error}</p>
   {/if}
 
-  <div class="groups" use:contextmenu={paneItems} use:pullToRefresh={{ onrefresh: () => void refreshStore.run(), enabled: viewport.isPhone }}>
+  <div
+    class="groups"
+    bind:this={groupsEl}
+    use:contextmenu={paneItems}
+    use:pullToRefresh={{
+      onrefresh: () => void refreshStore.run(),
+      enabled: viewport.isPhone,
+      isAtTop: () => (vlist ? vlist.getScrollOffset() <= 0 : true),
+    }}
+  >
     {#if prefs.roomSort === 'tag'}
       {#if flat.length > 0}
-        <section class="group" aria-label={t('sidebar-rooms-by-tag')}>
+        <section class="group rooms-group" aria-label={t('sidebar-rooms-by-tag')}>
           {@render roomList([...pinned, ...unpinned])}
         </section>
       {/if}
     {:else if flat.length > 0}
-      <section class="group" aria-label={t('sidebar-room-list')}>
+      <section class="group rooms-group" aria-label={t('sidebar-room-list')}>
         {@render roomList([...pinned, ...unpinned])}
       </section>
     {/if}
 
     {#if searching}
-      <section class="group" aria-label={t('sidebar-messages')}>
+      <section class="group search-results" aria-label={t('sidebar-messages')}>
         <h3><span>{t('sidebar-messages')}</span><span class="section-count">{globalSearch.hits.length}</span></h3>
         {#if globalSearch.error}
           <p class="error" role="alert">{globalSearch.error}</p>
@@ -1191,19 +1278,34 @@
     color: var(--alloy-color-status-error);
   }
   .groups {
+    display: flex;
+    flex-direction: column;
     flex: 1;
     min-height: 0;
+    overflow: hidden;
+    /* The row carries the whole inset now that the selection stripe is gone. */
+    padding: 0 var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
+  }
+  .rooms-group {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+  .search-results {
+    flex: 0 1 50%;
+    min-height: 0;
     overflow-y: auto;
-    /* `overflow-y: auto` alone leaves the horizontal axis scrollable, and one row wider than the
-       list (a long muted title, a wide tag) then paints a scrollbar along the bottom of the list
-       that eats a row's worth of height. The rows truncate their own text, so no row is ever
-       meant to scroll sideways. */
     overflow-x: hidden;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     touch-action: pan-y;
-    /* The row carries the whole inset now that the selection stripe is gone. */
-    padding: 0 var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
+  }
+  .search-results:first-child {
+    flex: 1;
+  }
+  .vlist-row {
+    padding-bottom: 2px;
   }
   /* Section label: 11px caps, muted, 8px above and 4px below the heading. The inline inset is the
      row's own content rail — its 8px inset plus the 1px transparent border — so the heading, its

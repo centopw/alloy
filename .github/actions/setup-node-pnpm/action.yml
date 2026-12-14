@@ -1,0 +1,37 @@
+name: Setup Node and pnpm
+description: Install pnpm, set up Node.js with pnpm store caching, and optionally install UI dependencies
+
+inputs:
+  ui-dir:
+    description: Path to the UI package directory containing package.json and pnpm-lock.yaml
+    required: false
+    default: apps/alloy/ui
+  node-version:
+    description: Node.js version to install
+    required: false
+    default: '22'
+  install:
+    description: Whether to run pnpm install --frozen-lockfile
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Install pnpm
+      uses: pnpm/action-setup@v6
+      with:
+        package_json_file: ${{ inputs.ui-dir }}/package.json
+
+    - name: Setup Node.js ${{ inputs.node-version }}
+      uses: actions/setup-node@v7
+      with:
+        node-version: ${{ inputs.node-version }}
+        cache: pnpm
+        cache-dependency-path: ${{ inputs.ui-dir }}/pnpm-lock.yaml
+
+    - name: Install UI dependencies
+      if: inputs.install == 'true'
+      shell: bash
+      working-directory: ${{ inputs.ui-dir }}
+      run: pnpm install --frozen-lockfile
