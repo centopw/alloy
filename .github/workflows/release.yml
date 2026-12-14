@@ -447,7 +447,8 @@ jobs:
 
           copy_unique() {
             local src="$1"
-            local dst="dist/$(basename "$src")"
+            local dst
+            dst="dist/$(basename "$src")"
             if [ -e "$dst" ]; then
               echo "error: duplicate staged release asset: $(basename "$src")" >&2
               exit 1
