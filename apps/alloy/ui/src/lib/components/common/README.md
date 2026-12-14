@@ -1,34 +1,53 @@
 # Common Components
 
-Foundation components for Alloy UI, implementing decision 0001 (text-first, colored user identity, Telegram-inspired).
+Foundation components for Alloy UI, implementing decision 0001 (text-first, colored user identity, Telegram-inspired) and decision 0014 (strict design-token discipline).
+
+## Component Map & Layer Boundary (`ui/` vs `common/`)
+
+Shared primitives are organized into two clear layers:
+
+- **`src/lib/components/ui/`** — **Behavioral primitives** vendored from shadcn-svelte / Bits UI (`switch`, `progress`; see decision 0012). They supply accessible ARIA roles, keyboard semantics, and focus management, and remain unmodified so upstream updates stay mechanical. Feature components should not import from `ui/` directly when an Alloy-styled wrapper exists in `common/`.
+- **`src/lib/components/common/`** — **Alloy design system primitives**, exported from `common/index.ts`. Every component here is styled exclusively with Alloy design tokens in audited scoped `<style>` blocks (enforced by `src/lib/tokens-audit.test.ts`), passing only truly dynamic values (such as pixel sizes or per-user colors) through CSS custom properties. Wrappers such as `Toggle` (wrapping `ui/switch`) and `ProgressBar` (wrapping `ui/progress`) bridge Bits UI behavior into Alloy's visual language and props API.
+
+| Category | Primitives (`common/index.ts`) | Wraps `ui/` |
+| --- | --- | --- |
+| Identity | `Avatar`, `UserName` | — |
+| Actions & Inputs | `Button`, `Toggle`, `SegmentedControl`, `Select`, `TextField`, `TextArea` | `Toggle` → `ui/switch` |
+| Feedback & Status | `Badge`, `ProgressBar`, `Banner`, `EmptyState`, `TooltipLayer` | `ProgressBar` → `ui/progress` |
+| Overlays & Menus | `Modal`, `ConfirmDialog`, `ContextMenu`, `EmojiPicker`, `EmojiPickerHost`, `QuickReactions` | — |
+| Layout | `ResizeHandle` | — |
 
 ## Components
 
 ### Avatar
 
-Circular avatar with initials and optional image. Supports presence indicators.
+Circular or rounded avatar with initials and optional image. Supports presence indicators and automatic contrast-checked initials color (A11Y-01).
 
 **Props:**
-- `userId?: string` - Matrix user ID for color derivation
+- `userId?: string` - User or room ID for deterministic color derivation
 - `displayName?: string | null` - Display name for initials
-- `src?: string | null` - Image URL (fallback to initials)
-- `size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl'` - Default: `'md'` (36px)
+- `src?: string | null` - Image URL (fallback to initials on load error)
+- `size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | number` - Default: `'md'` (36px)
+- `shape?: 'circle' | 'rounded'` - Default: `'circle'`
 - `presence?: 'online' | 'away' | 'busy' | 'offline' | null` - Colored dot indicator
 - `alt?: string` - Image alt text (derived from displayName/userId if not provided)
+- `decorative?: boolean` - Omit `role="img"` and `aria-label` when parent already names the subject
 - `class?: string` - CSS class
 
 ### UserName
 
-Colored sender name. Uses deterministic color from Matrix user ID.
+Colored sender name. Uses deterministic color from user ID, with optional interactive button mode that opens the user's profile card.
 
 **Props:**
-- `userId: string` - Matrix user ID (required)
-- `displayName?: string | null` - Display name (defaults to userId)
+- `userId: string` - User ID (required)
+- `displayName?: string | null` - Explicit display name (wins over room member name)
+- `roomId?: string | null` - Room ID for member display name lookup
+- `interactive?: boolean` - Render as a `<button>` that opens the profile card
 - `class?: string` - CSS class
 
 ### Toggle
 
-Accessible switch/toggle control with animation and reduced-motion support.
+Accessible switch/toggle control wrapping `ui/switch` (Bits UI) with animation, 44px mobile touch targets, and reduced-motion support.
 
 **Props:**
 - `checked?: boolean` - Bindable state, default `false`
@@ -55,22 +74,65 @@ Radio group with roving tabindex and keyboard navigation (arrows, Home, End).
 
 ### Badge
 
-Unread count badge with optional muted variant. Does not render if count is 0 or undefined.
+Unread count badge with consistent 18px height, tabular numerals, and optional muted variant. Does not render if count is `0`, `'0'`, `null`, or `undefined`. Used across Sidebar, TopicsRail, MobileTabBar, and Timeline FABs.
 
 **Props:**
 - `count?: number | string` - Badge count/label
-- `variant?: 'default' | 'muted'` - Default: `'default'` (accent color)
-- `max?: number` - Threshold for `{max}+` display (default: 99)
+- `variant?: 'default' | 'muted'` - Default: `'default'` (unread badge token)
+- `max?: number` - Threshold for `{max}+` display (default: `99`)
+- `class?: string` - CSS class
+- Plus standard `<span>` attributes (e.g. `aria-hidden="true"` when inside an already-labelled button)
+
+### ProgressBar
+
+Alloy-styled progress bar wrapping `ui/progress` (Bits UI). Supports determinate values (`0..max`) and indeterminate progress (`value={null}` or `undefined`) with reduced-motion fallback. Used across `UpdateNotice`, `ChangelogDialog`, and `UploadStrip`.
+
+**Props:**
+- `value?: number | null` - Current progress, or `null`/`undefined` for indeterminate
+- `max?: number` - Default: `100`
+- `size?: 'xs' | 'sm' | 'md'` - Track height preset: `xs` (2px), `sm` (4px), `md` (6px). Default: `'sm'`
+- `flush?: boolean` - Remove border-radius when placed flush along a container edge. Default: `false`
+- `class?: string` - CSS class
+- Plus standard `ProgressPrimitive.RootProps` (`aria-label`, `aria-valuetext`, etc.)
+
+### Banner
+
+Inline callout/alert banner with semantic status tones and accessible live-region roles.
+
+**Props:**
+- `tone?: 'info' | 'warning' | 'error' | 'success'` - Default: `'info'`
+- `title?: string` - Optional heading line
+- `role?: 'alert' | 'status' | 'note'` - Defaults to `'alert'` for `error`, `'status'` otherwise
+- `dismissible?: boolean` - Show dismiss button (default: `false`)
+- `dismissLabel?: string` - Accessible label for dismiss button (defaults to localized Close)
+- `ondismiss?: () => void` - Dismiss callback
+- `actions?: Snippet` - Optional trailing action controls
+- `children?: Snippet` - Banner message content
+- `class?: string` - CSS class
+
+### EmptyState
+
+Consistent empty-state placeholder for lists, panels, dialogs, and rails.
+
+**Props:**
+- `title?: string` - Optional primary heading
+- `description?: string` - Optional secondary copy
+- `icon?: Component` - Optional functional Lucide icon
+- `compact?: boolean` - Tighter padding for dense panels, lists, and dialogs (default: `false`)
+- `role?: 'status' | 'note'` - Optional ARIA role
+- `actions?: Snippet` - Optional action buttons
+- `children?: Snippet` - Optional custom body
 - `class?: string` - CSS class
 
 ### Button
 
-Text-first button with optional leading icon. Variants: primary (accent), ghost (subtle), danger (red).
+Text-first button with optional leading icon. Variants: `primary` (accent), `secondary` (elevated), `ghost` (subtle), `danger` (destructive).
 
 **Props:**
-- `variant?: 'primary' | 'ghost' | 'danger'` - Default: `'primary'`
+- `variant?: 'primary' | 'secondary' | 'ghost' | 'danger'` - Default: `'primary'`
 - `size?: 'sm' | 'md' | 'lg'` - Default: `'md'`
 - `disabled?: boolean` - Default `false`
+- `loading?: boolean` - Default `false`
 - `type?: 'button' | 'submit' | 'reset'` - Default: `'button'`
 - `icon?: Component` - Lucide icon component (optional)
 - `ariaLabel?: string` - Aria-label (optional)
@@ -90,11 +152,19 @@ Design-system text input wrapping `<input>` with support for leading icon, binda
 
 Design-system multiline text input wrapping `<textarea>` with bindable value and element ref, token styling, error states, and optional automatic height expansion via `rows` and `maxRows`.
 
-### EmojiPicker
+### Modal & ConfirmDialog
+
+`Modal` provides a focus-trapped dialog with Escape/backdrop dismissal and glass surface styling. `ConfirmDialog` builds on `Modal` for two-action confirmations with optional `danger` styling.
+
+### EmojiPicker, EmojiPickerHost & QuickReactions
 
 One emoji picker for the composer and message reactions. `EmojiPicker.svelte` is the content: category tabs, search, Recently used, grouped sections with sticky headings, skin tones, keyboard support. `EmojiPickerHost.svelte` is mounted once in the root layout and shows it as a popover on desktop or a bottom sheet on phones. Open it with `emojiPicker.open({ anchor, onpick, keepOpen? })` from `stores/emojiPicker.svelte.ts`. Emoji data loads lazily from `emojibase-data` (`content/emoji.ts`); recents and the skin tone persist in `stores/emojiRecents.ts`.
 
-## Context Menus
+### ResizeHandle & TooltipLayer
+
+`ResizeHandle` provides keyboard-accessible pane resizing. `TooltipLayer` renders app-wide tooltips keyed off `data-tooltip` attributes.
+
+## Context Menus (`ContextMenu`)
 
 The OS-native context menu never appears. `installNativeMenuGuard` (`platform/nativeMenu.ts`, installed in the root layout) suppresses it everywhere and opens our text-edit, link, or selection menu where one applies. A component that needs its own menu uses `use:contextmenu={() => items}` (`platform/contextmenu.ts`). Do not register `oncontextmenu` handlers that bypass `contextMenu.open`; `lib/native-menu-audit.test.ts` enforces this.
 
@@ -102,11 +172,11 @@ A row with `submenu` opens a flyout instead of selecting: the row shows a chevro
 
 ## Tokens Used
 
-- `--alloy-color-accent-primary`: Primary action, toggle checked state
+- `--alloy-color-accent-primary`: Primary action, toggle checked state, progress indicator
 - `--alloy-color-surface-canvas`, `--alloy-color-surface-subtle`, `--alloy-color-surface-hover`, `--alloy-color-surface-panel`: Background layers
-- `--alloy-color-text-primary`, `--alloy-color-text-secondary`, `--alloy-color-text-on-accent`: Text colors
+- `--alloy-color-text-primary`, `--alloy-color-text-secondary`, `--alloy-color-text-muted`, `--alloy-color-text-on-accent`: Text colors
 - `--alloy-color-user-1..12`: User identity colors
-- `--alloy-color-status-{online,away,busy,offline,error}`: Status indicators
+- `--alloy-color-status-{online,away,busy,offline,info,warning,error,success,mention}`: Status indicators and banner tones
 - `--alloy-radii-*`: Border radius
 - `--alloy-typography-*`: Font sizes, weights
 - `--alloy-motion-duration-fast`: Transition timing
@@ -114,13 +184,13 @@ A row with `submenu` opens a flyout instead of selecting: the row shows a chevro
 
 ## Testing
 
-Each component includes keyboard event handlers and ARIA roles. Test with `@testing-library/svelte` or Vitest component tests.
+Each component includes keyboard event handlers and ARIA roles. Run `pnpm test` in `apps/alloy/ui` to execute component tests and `tokens-audit.test.ts`.
 
 ## Design Rules (Decision 0001)
 
 - No decorative emoji icons anywhere in the component library
-- Icons (Lucide) are text-only when UI affords text labels
-- User colors are applied to sender names (UserName) and avatar backgrounds (Avatar)
+- Icons (Lucide) are functional only when UI affords text labels
+- User colors are applied to sender names (`UserName`) and avatar backgrounds (`Avatar`)
 - No color-only identity: names are always shown
 - Toggle for theme switching (in Shell); segmented controls for density/layout options
 - Tailored for light, dark, and AMOLED themes

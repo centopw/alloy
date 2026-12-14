@@ -242,10 +242,13 @@ describe('A11Y-11: the unread badge clears 4.5:1 in every theme', () => {
     expectAllPass(failures);
   });
 
-  it('tokens.css keeps one unread-badge source and the tab bar uses it', () => {
+  it('tokens.css keeps one unread-badge source and Badge / MobileTabBar use it', () => {
     expect(tokensCss).toMatch(/--alloy-unread-badge:\s*var\(--alloy-color-status-mention\)/);
+    const badge = read('src/lib/components/common/Badge.svelte');
+    expect(badge).toContain('var(--alloy-unread-badge');
+    expect(badge).not.toContain('var(--alloy-color-status-mention)');
     const tabBar = read('src/lib/components/shell/MobileTabBar.svelte');
-    expect(tabBar).toContain('background: var(--alloy-unread-badge);');
+    expect(tabBar).toContain('<Badge');
     expect(tabBar).not.toContain('background: var(--alloy-color-status-mention);');
   });
 });

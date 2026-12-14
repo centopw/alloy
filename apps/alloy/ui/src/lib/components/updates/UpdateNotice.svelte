@@ -1,7 +1,5 @@
 <script lang="ts">
-  // Bits UI supplies the progressbar role and aria-valuenow; ADR 0012 replaced the hand-rolled
-  // aria-hidden track. Restyle through `class`; the vendored primitive stays unmodified.
-  import { Progress } from '$lib/components/ui/progress/index.js';
+  import { ProgressBar } from '$lib/components/common';
   import Icon from '$lib/icons/Icon.svelte';
   import { X } from '$lib/icons';
   import { contextmenu } from '$lib/platform/contextmenu';
@@ -134,19 +132,12 @@
       </button>
     {/if}
     {#if updatesStore.phase === 'downloading'}
-      <!--
-        Known size: a determinate bar. Unknown size (null) keeps correct indeterminate ARIA from
-        Bits UI but renders an empty track, so the track itself pulses to read as "still working"
-        rather than stalled — the same intent as the old 30% placeholder.
-      -->
-      <Progress
+      <ProgressBar
         value={percent}
+        size="xs"
+        flush
+        class="notice-progress"
         aria-label={percent === null ? t('update-notice-working-on-update') : t('update-notice-downloading-update')}
-        class="absolute inset-x-0 bottom-0 h-[2px] w-full overflow-hidden rounded-none
-          bg-[var(--alloy-color-border-subtle)]
-          [&_[data-slot=progress-indicator]]:bg-[var(--alloy-color-accent-primary)]
-          [&_[data-slot=progress-indicator]]:duration-200
-          {percent === null ? 'animate-pulse' : ''}"
       />
     {/if}
   </div>
@@ -284,6 +275,12 @@
 
   .dismiss:hover {
     color: var(--alloy-color-text-primary);
+  }
+
+  .notice :global(.notice-progress) {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
   }
 
   .body:focus-visible,

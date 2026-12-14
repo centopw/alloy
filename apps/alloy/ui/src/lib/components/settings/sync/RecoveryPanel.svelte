@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, TextArea, TextField } from '$lib/components/common';
+  import { Banner, Button, TextArea, TextField } from '$lib/components/common';
   import { copyText } from '$lib/platform/clipboard';
   import { formatSyncTime, groupPin, layerLabel } from './format';
   import { parseRecoveryWords } from './pairing';
@@ -87,9 +87,9 @@
 </script>
 
 <div class="recovery">
-  <p class="warning">{t('sync-recovery-warning')}</p>
+  <Banner tone="warning" role="note">{t('sync-recovery-warning')}</Banner>
   {#if recovery.error}
-    <p class="error" role="alert">{recovery.error}</p>
+    <Banner tone="error">{recovery.error}</Banner>
   {/if}
 
   {#if recovery.words}
@@ -113,12 +113,12 @@
   {:else}
     <div class="state">
       {#if recovery.stale}
-        <p class="warning" role="status">{t('sync-recovery-stale')}</p>
+        <Banner tone="warning">{t('sync-recovery-stale')}</Banner>
         <Button variant="secondary" size="sm" onclick={oncreate}>
           {t('sync-recovery-stale-create')}
         </Button>
       {:else if recovery.hasPhrase}
-        <p class="status" role="status">{t('sync-recovery-has-phrase')}</p>
+        <Banner tone="info">{t('sync-recovery-has-phrase')}</Banner>
       {:else}
         <Button variant="secondary" size="sm" onclick={oncreate}>
           {t('sync-recovery-create')}
@@ -126,7 +126,7 @@
       {/if}
 
       {#if recovery.verified}
-        <p class="status" role="status">{t('sync-recovery-verified')}</p>
+        <Banner tone="success">{t('sync-recovery-verified')}</Banner>
       {/if}
 
       {#if verifyOpen}
@@ -216,7 +216,7 @@
 
     {#if recovery.recovered}
       <div class="recovered">
-        <p class="status" role="status">{t('sync-recovery-recovered-title')}</p>
+        <Banner tone="success">{t('sync-recovery-recovered-title')}</Banner>
         <p class="hint">{t('sync-recovery-roster', { devices: rosterNames })}</p>
         {#if recoveredPin}
           <p class="hint">{t('sync-recovery-pin-recorded', { pin: recoveredPin })}</p>
@@ -247,14 +247,6 @@
     flex-direction: column;
     gap: var(--alloy-spacing-scale-4);
     padding: var(--alloy-spacing-scale-3) 0;
-  }
-
-  .warning {
-    margin: 0;
-    max-width: 40em;
-    font-size: var(--alloy-font-size-preview);
-    line-height: var(--alloy-typography-line-height-normal);
-    color: var(--alloy-color-status-warning);
   }
 
   .reveal,
@@ -315,7 +307,6 @@
   }
 
   .hint,
-  .status,
   .error {
     margin: 0;
     font-size: var(--alloy-font-size-preview);
@@ -323,10 +314,6 @@
 
   .hint {
     color: var(--alloy-color-text-muted);
-  }
-
-  .status {
-    color: var(--alloy-color-text-secondary);
   }
 
   .error {

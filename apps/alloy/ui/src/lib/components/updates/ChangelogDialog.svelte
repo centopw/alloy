@@ -1,6 +1,5 @@
 <script lang="ts">
-  import Button from '$lib/components/common/Button.svelte';
-  import Modal from '$lib/components/common/Modal.svelte';
+  import { Button, EmptyState, Modal, ProgressBar } from '$lib/components/common';
   import { parseReleaseNotes, type ReleaseNoteInline } from '$lib/content/releaseNotes';
   import { openExternal } from '$lib/platform/links';
   import { updatesStore } from '$lib/stores/updates.svelte';
@@ -69,23 +68,20 @@
         <p class="status" role="status">{status}</p>
       </div>
       {#if updatesStore.phase === 'downloading'}
-        <div
-          class="bar"
-          class:indeterminate={percent === null}
-          role="progressbar"
+        <ProgressBar
+          value={percent}
+          size="sm"
           aria-label={t('changelog-dialog-download-progress')}
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-valuenow={percent ?? undefined}
-        >
-          <span class="bar-fill" style:width={percent === null ? '35%' : `${percent}%`}></span>
-        </div>
+        />
       {/if}
     </header>
 
     <div class="notes">
       {#if blocks.length === 0}
-        <p class="empty">{t('changelog-dialog-no-release-notes-were-published-for-this-version')}</p>
+        <EmptyState
+          compact
+          description={t('changelog-dialog-no-release-notes-were-published-for-this-version')}
+        />
       {:else}
         {#each blocks as block, i (i)}
           {#if block.kind === 'heading'}
@@ -153,26 +149,6 @@
     line-height: var(--alloy-typography-line-height-normal);
   }
 
-  .bar {
-    position: relative;
-    height: 4px;
-    overflow: hidden;
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-border-subtle);
-  }
-
-  .bar-fill {
-    display: block;
-    height: 100%;
-    border-radius: inherit;
-    background: var(--alloy-color-accent-primary);
-    transition: width var(--alloy-motion-duration-fast) ease-out;
-  }
-
-  .bar.indeterminate .bar-fill {
-    animation: bar-slide 1.2s ease-in-out infinite;
-  }
-
   .notes {
     color: var(--alloy-color-text-secondary);
     font-size: var(--alloy-typography-size-base);
@@ -228,11 +204,6 @@
     border-top: 1px solid var(--alloy-color-border-subtle);
   }
 
-  .empty {
-    margin: 0;
-    color: var(--alloy-color-text-muted);
-  }
-
   /* The actions stay reachable while long release notes scroll under them. */
   .actions {
     position: sticky;
@@ -251,28 +222,5 @@
 
   .spacer {
     flex: 1 1 auto;
-  }
-
-  @keyframes bar-slide {
-    from {
-      transform: translateX(-100%);
-    }
-    to {
-      transform: translateX(320%);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .bar.indeterminate .bar-fill {
-      animation: none;
-      width: 100% !important;
-      opacity: 0.4;
-    }
-  }
-
-  :global(:root[data-reduced-motion='true']) .bar.indeterminate .bar-fill {
-    width: 100% !important;
-    animation: none;
-    opacity: 0.4;
   }
 </style>
