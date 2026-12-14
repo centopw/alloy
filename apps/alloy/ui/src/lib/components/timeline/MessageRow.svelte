@@ -83,8 +83,6 @@
 
   // Same sender within this window continues the previous message as a compact row.
   const GROUP_MS = 7 * 60_000;
-  /** Space between the body's last line and an inline time: --alloy-spacing-scale-1. */
-  const TIME_GAP = 4;
   const isMessage = (i: TimelineItemDto | null) =>
     !!i && ['TextMessage', 'Media', 'Location', 'Deleted'].includes(i.content.kind);
 
@@ -185,18 +183,6 @@
   let compact = $state(false);
   /** The quick reactions hang above the message unless the pane's top edge would clip them. */
   let quickBelow = $state(false);
-  /**
-   * Telegram's timestamp shares the body's last line when that line still has room for it and takes
-   * a line of its own when it does not, or when a reaction strip owns the row under the text. The
-   * measurement only sets this flag; the stylesheet owns the look.
-   */
-  let timeInline = $state(false);
-  /** Room the inline time keeps on that last line: its measured width plus the gap before it. */
-  let timeSpace = $state(0);
-  /** Pending animation frame of the timestamp measurement, 0 when none is queued. */
-  let measureFrame = 0;
-  /** Extra passes allowed after a flip: the bubble's width changes with it, so the wrap moves. */
-  let settlePasses = 0;
 
   $effect(() => {
     // A layout switch invalidates a measured position; the CSS fallback takes over again.
@@ -324,136 +310,6 @@
     }
   }
 
-  /**
-   * Queues one timestamp measurement on the next painted frame. Repeated calls (a resize storm, a
-   * content change while an observer fires) collapse into one; a flip schedules a single settle
-   * pass, because the inline time also changes the bubble's own width.
-   */
-  function scheduleTimeMeasure(settle = false) {
-    if (!settle) settlePasses = 0;
-    if (measureFrame !== 0) return;
-    measureFrame = requestAnimationFrame(() => {
-      measureFrame = 0;
-      const changed = measureTimePlacement();
-      if (changed && settlePasses < 2) {
-        settlePasses += 1;
-        scheduleTimeMeasure(true);
-        return;
-      }
-      settlePasses = 0;
-    });
-  }
-
-  /**
-   * Decides where the timestamp goes and returns whether the flag changed.
-   *
-   * It is measured, never guessed: the body's last rendered line comes from a Range over its last
-   * text run, the time's own width from a Range over the timestamp itself (a block's rect would
-   * report the whole bubble), and the room it may use from the bubble's cap. That cap lives on the
-   * anchor, so a computed percentage there is already resolved against the row — which lets a
-   * short message grow by the time's width instead of being forced to wrap, the way Telegram does.
-   */
-  function measureTimePlacement(): boolean {
-    const row = rowEl;
-    if (!row || layout !== 'bubbles') return setTimeInline(false);
-    const bubble = row.querySelector<HTMLElement>('.bubble');
-    const timeEl = row.querySelector<HTMLElement>('.bubble-time');
-    const body = bubble?.querySelector<HTMLElement>('.body') ?? null;
-    if (!bubble || !timeEl || !body) return setTimeInline(false);
-
-    // A reaction strip, a pending label or a failed-retry line owns the row under the text, so the
-    // time stays on its own line there (under the chips, as Telegram draws it).
-    const lastFlow = Array.from(bubble.children).filter((el) => el !== timeEl).pop();
-    if (
-      item.content.kind !== 'TextMessage' ||
-      lastFlow !== body ||
-      (canReact && item.reactions.length > 0) ||
-      sending ||
-      failed
-    ) {
-      return setTimeInline(false);
-    }
-
-    const style = getComputedStyle(bubble);
-    const bubbleRect = bubble.getBoundingClientRect();
-    const borderLeft = Number.parseFloat(style.borderLeftWidth) || 0;
-    const paddingLeft = Number.parseFloat(style.paddingLeft) || 0;
-    const innerLeft = bubbleRect.left + borderLeft + paddingLeft;
-    const insets =
-      borderLeft + paddingLeft + (Number.parseFloat(style.borderRightWidth) || 0) + (Number.parseFloat(style.paddingRight) || 0);
-    const innerWidth = bubbleRect.width - insets;
-    // The cap lives on the anchor as a token percentage (`72%`, `85%` on phones). Browsers keep a
-    // computed `max-width: 72%` as a percentage, so it has to be resolved here against the anchor's
-    // containing block — the stack it sits in, which is the width the percentage is measured from.
-    // Reading it as px (or giving up and using the hugging width) left every message on its own line.
-    const anchor = bubble.closest<HTMLElement>('.message-anchor');
-    const rawCap = anchor ? getComputedStyle(anchor).maxWidth.trim() : '';
-    const capBox = anchor?.parentElement?.getBoundingClientRect().width ?? 0;
-    let cap = Number.NaN;
-    if (rawCap.endsWith('%') && capBox > 0) {
-      cap = (capBox * Number.parseFloat(rawCap)) / 100 - insets;
-    } else if (rawCap.endsWith('px')) {
-      cap = Number.parseFloat(rawCap) - insets;
-    }
-    const timeWidth = timeTextWidth(timeEl);
-    const ink = lastLineInk(body);
-    if (!(timeWidth > 0) || !ink) return setTimeInline(false);
-    // The time can only share the very last line: when the body ends in a block (a quote, a code
-    // block, a trailing newline) the ink sits more than half a line above the body's bottom edge.
-    const bodyStyle = getComputedStyle(body);
-    const lineHeight = Number.parseFloat(bodyStyle.lineHeight) || 0;
-    const bodyBottom =
-      body.getBoundingClientRect().bottom - (Number.parseFloat(bodyStyle.paddingBottom) || 0);
-    if (bodyBottom - ink.bottom > Math.max(4, lineHeight / 2)) return setTimeInline(false);
-
-    const available = cap > 0 ? Math.max(cap, innerWidth) : innerWidth;
-    const space = Math.ceil(timeWidth) + TIME_GAP;
-    return setTimeInline(ink.right - innerLeft + space <= available + 0.5, space);
-  }
-
-  /** Sets the inline flag and the room it keeps; true when either changed. */
-  function setTimeInline(next: boolean, space = timeSpace): boolean {
-    if (next === timeInline && (!next || space === timeSpace)) return false;
-    timeInline = next;
-    if (next) timeSpace = space;
-    return true;
-  }
-
-  /**
-   * The last rendered line of a body: its right ink edge and its bottom. Only text runs count, because
-   * the body's own box always ends at the bubble's content edge and would report a full line.
-   */
-  function lastLineInk(body: HTMLElement): { right: number; bottom: number } | null {
-    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-    let last: Text | null = null;
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if ((node.textContent ?? '').trim() !== '') last = node as Text;
-    }
-    if (!last) return null;
-    const range = document.createRange();
-    range.selectNodeContents(last);
-    const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
-    // The last line is the lowest rect; a trailing inline span shares its bottom and reaches further.
-    let line: DOMRect | null = null;
-    for (const rect of rects) {
-      if (
-        !line ||
-        rect.bottom > line.bottom + 1 ||
-        (Math.abs(rect.bottom - line.bottom) <= 1 && rect.right > line.right)
-      ) {
-        line = rect;
-      }
-    }
-    return line ? { right: line.right, bottom: line.bottom } : null;
-  }
-
-  /** The timestamp's own width, delivery ticks included. */
-  function timeTextWidth(timeEl: HTMLElement): number {
-    const range = document.createRange();
-    range.selectNodeContents(timeEl);
-    return range.getBoundingClientRect().width;
-  }
-
   /** The compact bar's overflow: the same menu right-click offers, so no action is ever unreachable. */
   function openMoreActions(button: HTMLElement) {
     const rect = button.getBoundingClientRect();
@@ -538,43 +394,6 @@
       item.event_id === timelineStore.lastOwnEventId &&
       membersStore.membersOf(timelineStore.roomId).length <= 20
   );
-
-  /**
-   * Timestamp measurement. The inline/block decision follows the row's width, the layout and density
-   * tokens, the body's text (its edited marker included), the reaction strip and the tick, so it is
-   * re-measured when any of them changes and whenever the row is resized. Fonts and pictures settle
-   * after the first paint and resize the row, which the observer catches; the fonts promise covers
-   * the first settle of a row whose width does not change at all.
-   */
-  $effect(() => {
-    const row = rowEl;
-    void layout;
-    void themeStore.density;
-    void time;
-    void showTick;
-    void readByOthers;
-    void item.content;
-    void (canReact && item.reactions.length);
-    if (!row) return;
-    scheduleTimeMeasure();
-    let live = true;
-    void document.fonts?.ready.then(() => {
-      if (live) scheduleTimeMeasure();
-    });
-    if (typeof ResizeObserver === 'undefined') {
-      return () => {
-        live = false;
-      };
-    }
-    const observer = new ResizeObserver(() => scheduleTimeMeasure());
-    observer.observe(row);
-    return () => {
-      live = false;
-      observer.disconnect();
-      if (measureFrame !== 0) cancelAnimationFrame(measureFrame);
-      measureFrame = 0;
-    };
-  });
 
   // Who reacted: the sheet lists every reactor per emoji.
   let whoOpen = $state(false);
@@ -726,6 +545,28 @@
       : null
   );
 
+  /**
+   * Block-level HTML endings (quotes, code blocks, paragraphs, lists, tables, rules) keep the
+   * timestamp on its own row below the content instead of floating over the block's bottom corner.
+   */
+  const HTML_BLOCK_END =
+    /<\/(?:pre|blockquote|p|ul|ol|li|h[1-6]|table|thead|tbody|tr|th|td|details|summary)>\s*$|<hr\s*\/?>\s*$/i;
+
+  /**
+   * Telegram-style inline timestamp flow for eligible text bubbles: an invisible trailing inline
+   * spacer inside `.body` reserves the timestamp's exact width, growing short bubbles horizontally
+   * and wrapping onto a new line automatically when the last line is full.
+   */
+  const inlineTime = $derived(
+    layout === 'bubbles' &&
+      item.content.kind === 'TextMessage' &&
+      !jumbo &&
+      !(canReact && item.reactions.length > 0) &&
+      !sending &&
+      !failed &&
+      !(html && HTML_BLOCK_END.test(html))
+  );
+
   /** Local file URL of a stored media object, fetched through the engine's media cache. */
   async function mediaFileUrl(source: MediaSource, mime: string | null): Promise<string> {
     const res = await client.invoke({
@@ -863,7 +704,6 @@
     style:--toolbar-left={toolbarLeft === null ? undefined : `${toolbarLeft}px`}
     style:--toolbar-right={toolbarLeft === null ? undefined : 'auto'}
     style:--toolbar-top={toolbarTop === null ? undefined : `${toolbarTop}px`}
-    style:--bubble-time-space={timeInline ? `${timeSpace}px` : undefined}
     style:transform={swipeX > 0 ? `translateX(${swipeX}px)` : undefined}
     data-layout={layout}
     data-event-id={item.event_id ?? undefined}
@@ -911,7 +751,7 @@
           <ReplyQuote replyTo={item.reply_to} stacked own={item.is_own} />
         {/if}
 
-        <div class="bubble" class:has-reactions={canReact && item.reactions.length > 0} class:time-inline={timeInline}>
+        <div class="bubble" class:has-reactions={canReact && item.reactions.length > 0} class:time-inline={inlineTime}>
           {#if item.reply_to && !stackedReply}
             <div class="reply-slot">
               <ReplyQuote replyTo={item.reply_to} inOwnBubble={layout === 'bubbles' && item.is_own} />
@@ -921,9 +761,9 @@
           {#if item.content.kind === 'TextMessage'}
             {#if html}
               <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-              <div class="body html" onclick={onBodyClick} onauxclick={interceptLinks}>{@html html}{#if item.edited}<span class="edited">{t('message-row-edited')}</span>{/if}{#if timeInline}<span class="time-space" aria-hidden="true"></span>{/if}</div>
+              <div class="body html" onclick={onBodyClick} onauxclick={interceptLinks}>{@html html}{#if item.edited}<span class="edited">{t('message-row-edited')}</span>{/if}{#if inlineTime}<span class="time-space" aria-hidden="true">{time}{#if showTick}<span class="time-space-tick"></span>{/if}</span>{/if}</div>
             {:else}
-              <div class="body">{item.content.data.body}{#if item.edited}<span class="edited">{t('message-row-edited')}</span>{/if}{#if timeInline}<span class="time-space" aria-hidden="true"></span>{/if}</div>
+              <div class="body">{item.content.data.body}{#if item.edited}<span class="edited">{t('message-row-edited')}</span>{/if}{#if inlineTime}<span class="time-space" aria-hidden="true">{time}{#if showTick}<span class="time-space-tick"></span>{/if}</span>{/if}</div>
             {/if}
           {:else if item.content.kind === 'Media'}
             <div class="block">
@@ -2005,8 +1845,10 @@
     white-space: nowrap;
     color: var(--alloy-color-text-muted);
   }
-  /* Telegram's inline time: the measured class lifts it out of the flow to the bubble's bottom-right
-     corner, where the spacer inside the body has already kept the last line clear of it. */
+  /* Telegram's inline time: pure CSS flow lifts `.bubble-time` to the bubble's bottom-right corner,
+     while the invisible `.time-space` inline-block inside `.body` reserves the exact width on the
+     last line (growing short bubbles horizontally and wrapping onto a new line when the last line
+     is full). */
   .row[data-layout='bubbles'] .bubble.time-inline .bubble-time {
     position: absolute;
     right: var(--alloy-spacing-bubble-x);
@@ -2014,14 +1856,23 @@
     margin-top: 0;
     line-height: var(--alloy-typography-line-height-normal);
   }
-  /* The room the inline time keeps on that line, set from the measurement. An inline-block rather
-     than a float: it joins the line the measurement cleared without re-wrapping the text above it,
-     and it makes a bubble that hugs one short line grow by the time's width, as Telegram's does. */
   .time-space {
     display: inline-block;
-    width: var(--bubble-time-space, 0);
-    height: 0;
+    padding-left: var(--alloy-spacing-scale-2);
+    font-size: var(--alloy-typography-size-xs);
+    font-variant-numeric: tabular-nums;
+    line-height: var(--alloy-typography-line-height-normal);
+    white-space: nowrap;
+    visibility: hidden;
+    -webkit-user-select: none;
+    user-select: none;
+    pointer-events: none;
     vertical-align: baseline;
+  }
+  .time-space-tick {
+    display: inline-block;
+    width: 16px;
+    margin-left: var(--alloy-spacing-scale-1);
   }
   /* Ticks follow the timestamp's muted token; on the own bubble they take the bubble's own text. */
   .row[data-layout='bubbles'] .bubble-time .tick {
