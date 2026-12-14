@@ -26,10 +26,11 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Verify the tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -44,12 +45,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install git-cliff and cargo-cyclonedx
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: git-cliff,cargo-cyclonedx
 
@@ -87,7 +89,7 @@ jobs:
           done
 
       - name: Upload SBOMs artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-sboms
           path: dist-sboms/alloy-sbom-*.json
@@ -125,10 +127,12 @@ jobs:
             tauri_args: ''
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
 
@@ -142,7 +146,7 @@ jobs:
       # Same key as the nightly builds, which populate it from main. A tag run cannot reuse anything it saves
       # (caches are scoped to the ref), so this job only restores.
       - name: Cache cargo registry & targets
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 # zizmor: ignore[cache-poisoning]
         with:
           shared-key: tauri-release-${{ matrix.platform }}
           workspaces: |
@@ -157,45 +161,9 @@ jobs:
         if: matrix.os == 'ubuntu-22.04'
         uses: ./.github/actions/install-linux-tauri-deps
 
-      - name: Export signing secrets that are configured
-        shell: bash
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          # Tauri treats an empty variable as "signing requested", so export only non-empty secrets.
-          # For macOS signing:
-          # When APPLE_ID is present, a real Apple Developer ID is configured; export
-          # APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD so Tauri's built-in tauri-macos-sign
-          # manages the temporary keychain, resolves the team ID, signs, and notarizes.
-          # When APPLE_ID is absent, any APPLE_CERTIFICATE is self-signed and must NOT be exported
-          # to GITHUB_ENV, because tauri-macos-sign requires an Apple Team ID to resolve identities
-          # and fails with "failed to resolve signing identity". The dedicated macOS step below imports
-          # the self-signed certificate into a persistent user keychain for codesign instead.
-          for v in APPLE_SIGNING_IDENTITY APPLE_ID \
-                   APPLE_PASSWORD APPLE_TEAM_ID WINDOWS_CERTIFICATE WINDOWS_CERTIFICATE_PASSWORD \
-                   TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
-            if [ -n "${!v}" ]; then echo "$v=${!v}" >> "$GITHUB_ENV"; fi
-          done
-
-          if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_CERTIFICATE:-}" ]; then
-            echo "APPLE_CERTIFICATE=${APPLE_CERTIFICATE}" >> "$GITHUB_ENV"
-            if [ -n "${APPLE_CERTIFICATE_PASSWORD:-}" ]; then
-              echo "APPLE_CERTIFICATE_PASSWORD=${APPLE_CERTIFICATE_PASSWORD}" >> "$GITHUB_ENV"
-            fi
-          fi
-
       # Without an Apple Developer ID the certificate is self-signed (.github/macos-signing-cert.pem, docs/RELEASING.md).
       # tauri-macos-sign requires an Apple Team ID to resolve identities from APPLE_CERTIFICATE, so for self-signed
-      # certs we import the .p12 into a persistent user keychain, configure partition lists and trust settings,
+      # certs we import the .p12 into a temporary user keychain, configure partition lists and trust settings,
       # and point Tauri at the identity name via TAURI_CONFIG while keeping APPLE_CERTIFICATE out of Tauri's env.
       # Tauri then signs with codesign directly from the default keychain.
       # With a real Apple certificate (APPLE_ID set) Tauri's built-in certificate/notarization flow is used instead.
@@ -224,9 +192,10 @@ jobs:
           # Trust the public certificate root for code signing in the System keychain
           sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain .github/macos-signing-cert.pem
 
-          # Create a dedicated user keychain and keep it unlocked for codesign
+          # Create a temporary user keychain with a per-run random password and keep it unlocked for codesign
           KEYCHAIN_PATH="$HOME/Library/Keychains/alloy-signing.keychain-db"
-          KEYCHAIN_PWD="alloy-signing-keychain"
+          KEYCHAIN_PWD="$(openssl rand -base64 32)"
+          echo "::add-mask::$KEYCHAIN_PWD"
 
           security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
           security create-keychain -p "$KEYCHAIN_PWD" "$KEYCHAIN_PATH"
@@ -269,11 +238,67 @@ jobs:
 
           # Tell Tauri to sign with the self-signed identity from the default keychain
           echo "TAURI_CONFIG={\"bundle\":{\"macOS\":{\"signingIdentity\":\"$SIGNING_IDENTITY\"}}}" >> "$GITHUB_ENV"
+
+      # Tauri treats an empty variable as "signing requested", so export only non-empty secrets
+      # needed for the active runner OS immediately before the build step.
+      # For macOS: when APPLE_ID is present, export APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD
+      # so Tauri's built-in tauri-macos-sign manages the keychain, signs, and notarizes.
+      # When APPLE_ID is absent, keep APPLE_CERTIFICATE unset so self-signed builds use the keychain above.
+      - name: Export macOS signing secrets
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for v in APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -n "${!v}" ]; then echo "$v=${!v}" >> "$GITHUB_ENV"; fi
+          done
+
+          if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_CERTIFICATE:-}" ]; then
+            echo "APPLE_CERTIFICATE=${APPLE_CERTIFICATE}" >> "$GITHUB_ENV"
+            if [ -n "${APPLE_CERTIFICATE_PASSWORD:-}" ]; then
+              echo "APPLE_CERTIFICATE_PASSWORD=${APPLE_CERTIFICATE_PASSWORD}" >> "$GITHUB_ENV"
+            fi
+          fi
+
+      - name: Export Windows signing secrets
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          for v in WINDOWS_CERTIFICATE WINDOWS_CERTIFICATE_PASSWORD; do
+            if [ -n "${!v}" ]; then echo "$v=${!v}" >> "$GITHUB_ENV"; fi
+          done
+
+      - name: Export Tauri updater signing secrets
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          for v in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            if [ -n "${!v}" ]; then echo "$v=${!v}" >> "$GITHUB_ENV"; fi
+          done
+
       # Build locally without touching the GitHub Release; finalize-release is the single writer.
       - name: Build Tauri Desktop Bundle
         shell: bash
         working-directory: apps/alloy
         run: pnpm tauri build ${{ matrix.tauri_args }}
+
+      - name: Clean up temporary macOS signing keychain
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          KEYCHAIN_PATH="$HOME/Library/Keychains/alloy-signing.keychain-db"
+          security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
 
       - name: Stage desktop release assets and updater fragment
         shell: bash
@@ -300,7 +325,7 @@ jobs:
             --out-dir "$STAGE_DIR"
 
       - name: Upload desktop release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-desktop-${{ matrix.platform }}
           path: release-stage-${{ matrix.platform }}
@@ -312,13 +337,15 @@ jobs:
     needs: create-release
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Java and Android SDK/NDK
         uses: ./.github/actions/setup-android-sdk
 
       - name: Install Rust toolchain & Android targets
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-linux-android
 
@@ -330,7 +357,7 @@ jobs:
 
       # Same key as the nightly Android build, which populates it from main.
       - name: Cache cargo registry & targets
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 # zizmor: ignore[cache-poisoning]
         with:
           shared-key: android-aarch64-release
           workspaces: |
@@ -379,7 +406,7 @@ jobs:
           esac
 
       - name: Upload Android APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-android
           path: alloy-android.apk
@@ -396,10 +423,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download staged release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: staged
 
@@ -497,7 +526,9 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Bump the cask in centopw/homebrew-tap
         shell: bash
