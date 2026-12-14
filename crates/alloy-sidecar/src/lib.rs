@@ -12,9 +12,12 @@
 //! with [`ConnectorError::Network`] (`"sidecar exited: <status>"`), the host emits
 //! [`ConnectionState::Offline`](alloy_connector::ConnectionState::Offline), and the process is
 //! relaunched with exponential backoff (1 s, 2 s, 4 s, ... capped at 60 s). At most
-//! [`SidecarConfig::max_restarts`] relaunches happen inside a rolling ten-minute window; once they
-//! are spent the connector reports `"sidecar crashed repeatedly"` and stays down until
-//! [`Connector::start`] is called again. Offline reports carry the failed attempt the emitter
+//! [`SidecarConfig::max_restarts`] relaunches happen inside [`SidecarConfig::restart_window`] (ten
+//! minutes by default); once that budget is full the supervisor reports `"sidecar crashed
+//! repeatedly"` with the remaining cooldown and keeps recovering as slots leave the window. When
+//! recovery genuinely stops (a non-retryable replay error or `max_restarts == 0`), the host emits
+//! [`ConnectionState::Disconnected`](alloy_connector::ConnectionState::Disconnected) with no
+//! countdown. Offline reports carry the failed attempt the emitter
 //! counted, whether that is the child's own retry loop or this host's relaunches, so the engine can
 //! show real progress; a report with no count arrives as `attempt: None`.
 //!
