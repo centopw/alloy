@@ -1,5 +1,7 @@
 <script lang="ts">
-  interface Props {
+  import type { HTMLAttributes } from 'svelte/elements';
+
+  interface Props extends HTMLAttributes<HTMLSpanElement> {
     count?: number | string;
     variant?: 'default' | 'muted';
     max?: number;
@@ -10,7 +12,8 @@
     count,
     variant = 'default',
     max = 99,
-    class: className = ''
+    class: className = '',
+    ...restProps
   }: Props = $props();
 
   const displayCount = $derived.by(() => {
@@ -20,31 +23,39 @@
     }
     return count ?? '';
   });
-
-  const isMuted = $derived(variant === 'muted');
 </script>
 
 {#if count !== undefined && count !== null && count !== 0 && count !== '0'}
   <span
-    class="alloy-badge {className}"
+    class={['alloy-badge', className].filter(Boolean).join(' ')}
     data-variant={variant}
-    style="
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-width: 18px;
-      height: 18px;
-      padding: 0 5px;
-      border-radius: var(--alloy-radii-full, 9999px);
-      font-size: var(--alloy-typography-size-xs, 11px);
-      font-weight: var(--alloy-typography-weight-bold, 700);
-      line-height: 1;
-      background-color: {isMuted ? 'var(--alloy-color-surface-hover)' : 'var(--alloy-unread-badge, var(--alloy-color-accent-fill))'};
-      color: {isMuted ? 'var(--alloy-color-text-secondary)' : 'var(--alloy-color-text-on-accent)'};
-      user-select: none;
-      box-sizing: border-box;
-    "
+    {...restProps}
   >
     {displayCount}
   </span>
 {/if}
+
+<style>
+  .alloy-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px; /* token-audit: badge inset, set by the 18px badge height */
+    border-radius: var(--alloy-radii-full);
+    font-size: var(--alloy-typography-size-xs);
+    font-weight: var(--alloy-typography-weight-bold);
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    background-color: var(--alloy-unread-badge, var(--alloy-color-accent-fill));
+    color: var(--alloy-color-text-on-accent);
+    user-select: none;
+    box-sizing: border-box;
+  }
+
+  .alloy-badge[data-variant='muted'] {
+    background-color: var(--alloy-color-surface-hover);
+    color: var(--alloy-color-text-secondary);
+  }
+</style>

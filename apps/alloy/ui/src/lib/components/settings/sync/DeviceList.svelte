@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, ConfirmDialog } from '$lib/components/common';
+  import { Button, ConfirmDialog, EmptyState } from '$lib/components/common';
   import { formatSyncTime } from './format';
   import type { DeviceView } from './types';
 
@@ -24,7 +24,7 @@
 </script>
 
 {#if devices.length === 0}
-  <p class="empty">{t('sync-devices-empty')}</p>
+  <EmptyState compact description={t('sync-devices-empty')} />
 {:else}
   <table class="devices">
     <thead>
@@ -95,13 +95,6 @@
 
   .devices .actions {
     text-align: end;
-  }
-
-  .empty {
-    margin: 0;
-    padding: var(--alloy-spacing-scale-2) 0;
-    font-size: var(--alloy-font-size-preview);
-    color: var(--alloy-color-text-muted);
   }
 
   .sr-only {
