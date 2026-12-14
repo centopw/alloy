@@ -6,6 +6,7 @@
     placeTooltip,
     stashTitle,
     TOOLTIP_ID,
+    TOOLTIP_ROOT_ATTR,
     tooltipShortcut,
     tooltipText,
     type AnchorRect,
@@ -13,6 +14,8 @@
 
   const HOVER_DELAY_MS = 450;
   const FOCUS_DELAY_MS = 200;
+  /** Grace window so the pointer can cross the gap from trigger to tooltip without closing it. */
+  const HIDE_DELAY_MS = 150;
   /** A tooltip shown within this window makes the next hover appear immediately. */
   const WARM_WINDOW_MS = 300;
 
@@ -28,6 +31,7 @@
 
   let shown = $state.raw<Shown | null>(null);
   let timer: number | null = null;
+  let hideTimer: number | null = null;
   let lastHiddenAt = 0;
   /** Set while the document listeners are being torn down: events they still see must not write state. */
   let disposed = false;
@@ -38,11 +42,36 @@
     return el instanceof HTMLElement ? el : null;
   }
 
+  function isInsideTooltip(target: EventTarget | null): boolean {
+    const el =
+      target instanceof Element
+        ? target
+        : target instanceof Node
+          ? target.parentElement
+          : null;
+    return el?.closest(`[${TOOLTIP_ROOT_ATTR}]`) !== null && el !== null;
+  }
+
   function clearTimer() {
     if (timer !== null) {
       window.clearTimeout(timer);
       timer = null;
     }
+  }
+
+  function clearHideTimer() {
+    if (hideTimer !== null) {
+      window.clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+  }
+
+  function scheduleHide() {
+    clearHideTimer();
+    hideTimer = window.setTimeout(() => {
+      hideTimer = null;
+      hide();
+    }, HIDE_DELAY_MS);
   }
 
   /** Undo the aria-describedby link added for the currently shown tooltip. */
@@ -54,6 +83,7 @@
 
   function hide() {
     clearTimer();
+    clearHideTimer();
     // Unmounting this layer blurs whatever had focus, and that focusout reaches this handler while
     // the effect is being destroyed. Writing `shown` there is a state mutation during teardown,
     // which Svelte rejects; the teardown itself already un-describes the anchor.
@@ -76,6 +106,7 @@
 
   function show(el: HTMLElement) {
     clearTimer();
+    clearHideTimer();
     stashTitle(el);
     const text = tooltipText(el);
     if (text === null) {
@@ -109,8 +140,12 @@
   function onPointerOver(e: PointerEvent) {
     if (e.pointerType === 'touch') return;
     const el = interactiveFrom(e.target);
-    if (el === null || el === shown?.anchor) return;
-    const warm = Date.now() - lastHiddenAt < WARM_WINDOW_MS;
+    if (el === null) return;
+    if (el === shown?.anchor) {
+      clearHideTimer();
+      return;
+    }
+    const warm = shown !== null || Date.now() - lastHiddenAt < WARM_WINDOW_MS;
     schedule(el, warm ? 0 : HOVER_DELAY_MS);
   }
 
@@ -118,7 +153,18 @@
     const from = interactiveFrom(e.target);
     if (from === null) return;
     if (e.relatedTarget instanceof Node && from.contains(e.relatedTarget)) return;
-    hideSoon();
+    if (isInsideTooltip(e.relatedTarget)) return;
+    clearTimer();
+    if (shown?.anchor === from) scheduleHide();
+  }
+
+  function onTooltipPointerEnter() {
+    clearHideTimer();
+  }
+
+  function onTooltipPointerLeave(e: PointerEvent) {
+    if (e.relatedTarget instanceof Node && shown?.anchor.contains(e.relatedTarget)) return;
+    scheduleHide();
   }
 
   function onFocusIn(e: FocusEvent) {
@@ -152,6 +198,7 @@
       // synchronously, and `hide()` must be inert by then rather than write state mid-teardown.
       disposed = true;
       clearTimer();
+      clearHideTimer();
       document.removeEventListener('pointerover', onPointerOver, true);
       document.removeEventListener('pointerout', onPointerOut, true);
       document.removeEventListener('pointerdown', hideSoon, true);
@@ -188,6 +235,8 @@
     data-alloy-tooltip=""
     use:portal
     use:place={shown}
+    onpointerenter={onTooltipPointerEnter}
+    onpointerleave={onTooltipPointerLeave}
   >
     <span class="text">{shown.text}</span>
     {#if shown.shortcut}
@@ -214,7 +263,7 @@
     font-size: var(--alloy-typography-size-xs);
     font-weight: var(--alloy-typography-weight-medium);
     line-height: var(--alloy-typography-line-height-tight);
-    pointer-events: none;
+    pointer-events: auto;
     animation: tooltip-in var(--alloy-motion-duration-fast) ease-out;
   }
 
