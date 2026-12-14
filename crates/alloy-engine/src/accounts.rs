@@ -16,7 +16,7 @@ use alloy_store::{
     AccountRecord, AccountState as StoreAccountState, Network as StoreNetwork, StoreError,
 };
 use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard, RwLock, mpsc, watch};
-use tokio::task::{AbortHandle, JoinHandle};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
 use crate::context::EngineContext;
 use crate::convert;
@@ -424,6 +424,9 @@ pub struct AccountManager {
     retry_generation: Arc<AtomicU64>,
     pending_statuses: Arc<RwLock<HashMap<String, ConnectionStatusDto>>>,
     retry_policy: Arc<RwLock<RetryPolicy>>,
+    /// Background task that watches for wall-clock jumps (system sleep/wake) and nudges offline
+    /// live runtimes out of long reconnect backoffs.
+    wake_watcher: Arc<RwLock<Option<AbortHandle>>>,
     /// One lifecycle lock per account id. Every operation that starts, relinks, reconnects, stops
     /// or removes an account holds it, so an account never runs two connectors, two actors or two
     /// outbox workers, and a login or logout cannot race a startup restore.
@@ -609,6 +612,11 @@ impl AccountManager {
     /// sockets or a sidecar process releases them instead of being dropped mid-stream.
     pub async fn stop_all(&self) {
         let current = tokio::task::try_id();
+        if let Some(watcher) = self.wake_watcher.write().await.take()
+            && current != Some(watcher.id())
+        {
+            watcher.abort();
+        }
         let retries: Vec<RetryHandle> = self
             .retries
             .write()
@@ -1039,6 +1047,160 @@ pub(crate) async fn start_stored_account_locked(
     }
 }
 
+/// Restarts one account's connector in place, or starts an `Active` account waiting in startup
+/// retry (or whose previous runtime failed).
+///
+/// Shared by `EngineCommand::ReconnectAccount` and the sleep/wake watcher so every reconnect path
+/// serialises on the account's lifecycle lock and routes `start` failures through the same
+/// startup-retry / `NeedsRelogin` classification.
+pub(crate) async fn reconnect_account(
+    ctx: &EngineContext,
+    account_id: &str,
+) -> Result<(), EngineError> {
+    // Serialised with a relink, a logout or a startup restore of the same account: two restarts of
+    // one connector would leave two sessions fighting over the same directory.
+    let _guard = ctx.accounts.lock_lifecycle(account_id).await;
+    // The store row is authoritative for both branches: a runtime for an account that was
+    // terminated meanwhile must not come back to life.
+    let record = ctx
+        .store
+        .get_account(account_id)
+        .await
+        .map_err(map_store)?
+        .ok_or_else(|| EngineError::not_found(format!("account '{account_id}'")))?;
+    if record.state != StoreAccountState::Active {
+        return Err(EngineError::auth_failed(format!(
+            "account '{account_id}' requires a fresh login before reconnecting"
+        )));
+    }
+    // A live runtime restarts its connector in place. A failed one (its task ended, the event
+    // channel is closed) is replaced by `start_stored_account_locked`.
+    let runtime = ctx.accounts.get(account_id).await;
+    reconnect_active_runtime_locked(ctx, record, runtime).await
+}
+
+/// Reconnects an active account while the caller already holds its lifecycle lock.
+///
+/// Shared by `EngineCommand::ReconnectAccount` (UI) and `wake_reconnect_runtime` (sleep/wake): a
+/// live, non-failed runtime restarts its connector in place (removing the runtime and routing the
+/// error through `handle_connector_start_error` on failure); a failed or absent runtime starts
+/// fresh through `start_stored_account_locked`.
+async fn reconnect_active_runtime_locked(
+    ctx: &EngineContext,
+    record: AccountRecord,
+    runtime: Option<Arc<AccountRuntime>>,
+) -> Result<(), EngineError> {
+    let account_id = record.account_id.as_str();
+    if let Some(runtime) = runtime
+        && !runtime.has_failed()
+    {
+        if let Err(err) = runtime.reconnect().await {
+            // The connector is between sessions; drop it and let the failure follow the same
+            // classification as a startup attempt (retry, or NeedsRelogin).
+            stop_failed_connector(account_id, &runtime.connector, "reconnect").await;
+            ctx.accounts.remove(account_id).await;
+            return Err(handle_connector_start_error(ctx, record, err).await);
+        }
+        return Ok(());
+    }
+    start_stored_account_locked(ctx, record).await?;
+    Ok(())
+}
+
+/// Ensures the engine-wide sleep/wake watcher is running.
+///
+/// Startup retry detects wall-clock jumps for accounts with no running runtime yet; this task
+/// covers live runtimes that dropped into a connector's own reconnect backoff (or `Disconnected`)
+/// before sleep so waking a laptop does not leave them waiting for a multi-minute backoff even
+/// when the webview never fires `online` or a 30 s `visibilitychange`.
+///
+/// Keeps an already-active watcher alive so a repeated `AppEngine::start()` does not abort an
+/// in-flight wake reconnect midway through `stop() + start()`.
+pub(crate) async fn start_wake_watcher(ctx: &EngineContext) {
+    let mut slot = ctx.accounts.wake_watcher.write().await;
+    if slot.as_ref().is_some_and(|handle| !handle.is_finished()) {
+        return;
+    }
+    let task_ctx = ctx.clone();
+    let handle = tokio::spawn(run_wake_watcher(task_ctx));
+    *slot = Some(handle.abort_handle());
+}
+
+/// How long one `sleep_or_wall_jump` cycle waits in the engine-wide wake watcher before resetting
+/// its monotonic/wall baseline.
+const WAKE_WATCHER_WINDOW: Duration = Duration::from_secs(3600);
+
+async fn run_wake_watcher(ctx: EngineContext) {
+    loop {
+        let policy = ctx.accounts.retry_policy().await;
+        if sleep_or_wall_jump(WAKE_WATCHER_WINDOW, &policy).await == WakeReason::WallClockJump {
+            tracing::info!("wall-clock jump detected; reconnecting offline running accounts");
+            reconnect_offline_running_accounts(&ctx).await;
+        }
+    }
+}
+
+fn is_wake_eligible(runtime: &AccountRuntime) -> bool {
+    runtime.has_failed()
+        || matches!(
+            runtime.connection_status(),
+            Some(ConnectionStatusDto::Reconnecting { .. } | ConnectionStatusDto::Disconnected)
+        )
+}
+
+/// Reconnects every live runtime currently in an offline state (`Reconnecting`, `Disconnected`, or
+/// failed), leaving healthy (`Connected` / `Syncing` / `Connecting`) and `Terminated` runtimes
+/// untouched.
+///
+/// Uses a `JoinSet` so aborting the wake watcher (`stop_all`) cancels every in-flight reconnect
+/// task rather than detaching background work.
+async fn reconnect_offline_running_accounts(ctx: &EngineContext) {
+    let targets: Vec<Arc<AccountRuntime>> = {
+        let running = ctx.accounts.running.read().await;
+        running
+            .values()
+            .filter(|runtime| is_wake_eligible(runtime))
+            .cloned()
+            .collect()
+    };
+    let mut tasks = JoinSet::new();
+    for target in targets {
+        let ctx = ctx.clone();
+        tasks.spawn(async move {
+            wake_reconnect_runtime(&ctx, target).await;
+        });
+    }
+    while tasks.join_next().await.is_some() {}
+}
+
+/// Reconnects `target` after a wall-clock jump only if the exact same runtime is still registered
+/// and still eligible once the account's lifecycle lock is acquired.
+///
+/// Never falls back to `start_stored_account_locked` when the runtime was removed (`stop_all` /
+/// logout), and never restarts a runtime that already recovered (or was replaced by a UI
+/// reconnect) while this task waited on the lifecycle lock.
+async fn wake_reconnect_runtime(ctx: &EngineContext, target: Arc<AccountRuntime>) {
+    let account_id = target.account_id.as_str();
+    let _guard = ctx.accounts.lock_lifecycle(account_id).await;
+    let Some(current) = ctx.accounts.get(account_id).await else {
+        return;
+    };
+    if !Arc::ptr_eq(&current, &target) || !is_wake_eligible(&current) {
+        return;
+    }
+    let record = match ctx.store.get_account(account_id).await {
+        Ok(Some(record)) if record.state == StoreAccountState::Active => record,
+        _ => return,
+    };
+    if let Err(err) = reconnect_active_runtime_locked(ctx, record, Some(current)).await {
+        tracing::warn!(
+            account = %account_id,
+            error = %err.message,
+            "reconnecting offline account after sleep/wake failed"
+        );
+    }
+}
+
 /// Starts the actor and outbox worker for an account whose connector is already usable, returning
 /// the raw [`ConnectorError`] if `connector.start` fails (after stopping the connector).
 pub(crate) async fn start_with_connector_raw(
@@ -1048,7 +1210,7 @@ pub(crate) async fn start_with_connector_raw(
     remote_user_id: Option<String>,
     history: alloy_connector::HistoryCapabilities,
 ) -> Result<Arc<AccountRuntime>, ConnectorError> {
-    let (sender, receiver) = mpsc::channel::<ConnectorEvent>(512);
+    let (sender, mut receiver) = mpsc::channel::<ConnectorEvent>(512);
     let runtime = Arc::new(AccountRuntime {
         account_id: record.account_id.clone(),
         network: record.network,
@@ -1065,7 +1227,29 @@ pub(crate) async fn start_with_connector_raw(
         sync: Mutex::new(None),
     });
 
-    if let Err(err) = connector.start(sender).await {
+    // Drain `receiver` while `connector.start` runs: connectors such as Messenger emit their
+    // initial table (potentially >512 events) before answering `start`, and a full channel would
+    // block the sidecar's sole response reader until `start` timed out. Buffering them locally
+    // keeps startup clean on error (discarded with no store mutations or stray tasks) and hands
+    // them to the actor in exact order once `start` succeeds.
+    let mut startup_events = Vec::new();
+    let start_result = {
+        let start_fut = connector.start(sender);
+        tokio::pin!(start_fut);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut start_fut => break result,
+                Some(event) = receiver.recv() => {
+                    startup_events.push(event);
+                }
+            }
+        }
+    };
+
+    if let Err(err) = start_result {
+        drop(startup_events);
+        drop(receiver);
         stop_failed_connector(&record.account_id, &connector, "start").await;
         return Err(err);
     }
@@ -1073,7 +1257,7 @@ pub(crate) async fn start_with_connector_raw(
     runtime.spawn_supervised(
         ctx,
         "actor",
-        crate::actor::run(ctx.clone(), runtime.clone(), receiver),
+        crate::actor::run_with_initial(ctx.clone(), runtime.clone(), startup_events, receiver),
     );
     runtime.spawn_supervised(
         ctx,

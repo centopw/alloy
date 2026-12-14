@@ -265,17 +265,27 @@ fn measure_100mib_attachment_copy_and_1000_file_eviction_jitter() {
         let engine_copy = engine.clone();
         let chat_id_copy = chat_id.clone();
         let (copy_samples, copy_p95, copy_max) = measure_jitter(move || async move {
-            let res = engine_copy
-                .handle(EngineCommand::SendAttachment {
-                    room_id: RoomId(chat_id_copy),
-                    file_path: big_path,
-                    mime_type: Some("application/octet-stream".to_string()),
-                    body: None,
-                    txn_id: None,
-                })
-                .await
-                .expect("send attachment");
-            assert!(matches!(res, EngineResponse::MessageQueued { .. }));
+            // Fast copy-on-write filesystems (APFS) can copy 100 MiB in ~15 ms, too brief for the
+            // 5 ms timer probe to gather >= 5 samples in one shot. Repeat real copies until at
+            // least 60 ms has elapsed so the jitter assertion exercises real work without flapping.
+            let min_window = Duration::from_millis(60);
+            let started = Instant::now();
+            loop {
+                let res = engine_copy
+                    .handle(EngineCommand::SendAttachment {
+                        room_id: RoomId(chat_id_copy.clone()),
+                        file_path: big_path.clone(),
+                        mime_type: Some("application/octet-stream".to_string()),
+                        body: None,
+                        txn_id: None,
+                    })
+                    .await
+                    .expect("send attachment");
+                assert!(matches!(res, EngineResponse::MessageQueued { .. }));
+                if started.elapsed() >= min_window {
+                    break;
+                }
+            }
         })
         .await;
 

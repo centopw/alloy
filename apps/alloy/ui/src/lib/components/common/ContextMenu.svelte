@@ -956,9 +956,9 @@
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2)
       calc(var(--alloy-spacing-scale-2) + var(--alloy-safe-area-bottom));
     border: 0;
-    border-radius: var(--alloy-radii-xl) var(--alloy-radii-xl) 0 0;
+    border-radius: var(--alloy-radii-lg) var(--alloy-radii-lg) 0 0;
     box-shadow: var(--alloy-elevation-lg);
-    animation: alloy-action-sheet-up var(--alloy-motion-duration-normal) ease-out backwards;
+    animation: alloy-action-sheet-up var(--alloy-motion-duration-normal) var(--alloy-motion-easing-enter, ease-out) backwards;
   }
   /* A drilled submenu replaces the sheet's content in place rather than sliding up again. */
   .context-menu.sheet.drilled {
@@ -1017,9 +1017,9 @@
       calc(var(--alloy-spacing-scale-3) + var(--alloy-safe-area-bottom));
     background: var(--alloy-color-surface-panel);
     border-top: 1px solid var(--alloy-color-border-subtle);
-    border-radius: var(--alloy-radii-xl) var(--alloy-radii-xl) 0 0;
+    border-radius: var(--alloy-radii-lg) var(--alloy-radii-lg) 0 0;
     box-shadow: var(--alloy-elevation-lg);
-    animation: alloy-action-sheet-up var(--alloy-motion-duration-normal) ease-out backwards;
+    animation: alloy-action-sheet-up var(--alloy-motion-duration-normal) var(--alloy-motion-easing-enter, ease-out) backwards;
   }
   .bar-button {
     display: flex;

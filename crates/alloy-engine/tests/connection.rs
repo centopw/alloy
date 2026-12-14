@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -39,6 +39,10 @@ const WAIT: Duration = Duration::from_secs(5);
 struct ScriptState {
     restore_outcomes: Mutex<VecDeque<Result<(), ConnectorError>>>,
     start_outcomes: Mutex<VecDeque<Result<(), ConnectorError>>>,
+    pre_start_events: Mutex<Vec<ConnectorEvent>>,
+    gate_next_start: AtomicBool,
+    start_entered: Arc<tokio::sync::Notify>,
+    start_release: Arc<tokio::sync::Notify>,
     created: AtomicUsize,
     restore_calls: AtomicUsize,
     start_calls: AtomicUsize,
@@ -94,6 +98,22 @@ impl Connector for ScriptedConnector {
 
     async fn start(&self, events: Sender<ConnectorEvent>) -> Result<(), ConnectorError> {
         self.state.start_calls.fetch_add(1, Ordering::SeqCst);
+        if self.state.gate_next_start.swap(false, Ordering::SeqCst) {
+            self.state.start_entered.notify_one();
+            self.state.start_release.notified().await;
+        }
+        let burst: Vec<ConnectorEvent> = {
+            let mut guard = self.state.pre_start_events.lock().unwrap();
+            std::mem::take(&mut *guard)
+        };
+        for event in burst {
+            events
+                .send(event)
+                .await
+                .map_err(|_| ConnectorError::Network {
+                    message: "event receiver closed during start".to_string(),
+                })?;
+        }
         let scripted = self.state.start_outcomes.lock().unwrap().pop_front();
         if let Some(Err(err)) = scripted {
             return Err(err);
@@ -1016,6 +1036,657 @@ async fn a_failed_in_place_reconnect_is_removed_and_retried() {
         StoreAccountState::Active,
         "a transient failure keeps the account active for the retry"
     );
+
+    engine.stop().await;
+}
+
+/// A wake reconnect that queued behind the account's lifecycle lock must not resurrect the account
+/// if the runtime was removed (`stop_all` / logout) before the lock was released.
+#[tokio::test]
+async fn wake_watcher_does_not_resurrect_account_removed_while_queued_on_lifecycle() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+    let (factory, state) = ScriptedFactory::new();
+    let store = Store::open_in_memory(KEY).expect("open store");
+    let account_id = seed_active_account(&store, true).await;
+
+    let wall_ms = Arc::new(AtomicU64::new(1_700_000_000_000));
+    let clock_ref = wall_ms.clone();
+
+    let ctx =
+        EngineContext::with_store(store, dir.path().to_path_buf(), secrets, Arc::new(factory));
+    ctx.accounts
+        .set_retry_policy(RetryPolicy {
+            initial_backoff: Duration::from_secs(60),
+            max_backoff: Duration::from_secs(300),
+            poll_interval: Duration::from_millis(10),
+            wall_jump_threshold: Duration::from_secs(5),
+            wall_clock: Arc::new(move || {
+                SystemTime::UNIX_EPOCH + Duration::from_millis(clock_ref.load(Ordering::SeqCst))
+            }),
+        })
+        .await;
+    let engine = AppEngine::new(ctx);
+    let mut events = engine.sink().subscribe();
+
+    engine.start().await.expect("start engine");
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::ConnectionStatus {
+                account_id: id,
+                status: ConnectionStatus::Connected,
+            } if id.0 == account_id
+        )
+    })
+    .await;
+
+    // Put the account in reconnect backoff so the wake watcher targets it.
+    let fake = state.last_fake().expect("running fake connector");
+    fake.emit_event(ConnectorEvent::Connection {
+        state: ConnectionState::Offline {
+            reason: "socket closed".to_string(),
+            attempt: Some(4),
+            next_retry_millis: Some(60_000),
+        },
+    })
+    .await
+    .expect("emit offline");
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::ConnectionStatus {
+                account_id: id,
+                status: ConnectionStatus::Reconnecting { attempt: 4, .. },
+            } if id.0 == account_id
+        )
+    })
+    .await;
+
+    let starts_before = state.start_calls.load(Ordering::SeqCst);
+
+    // Hold the account's lifecycle lock, queue a wall-clock jump, then remove the runtime while
+    // keeping the store row `Active` (as happens during `stop_all`).
+    let guard = engine.context().accounts.lock_lifecycle(&account_id).await;
+    wall_ms.fetch_add(120_000, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    engine.context().accounts.remove(&account_id).await;
+    drop(guard);
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(
+        engine.context().accounts.get(&account_id).await.is_none(),
+        "wake watcher must never recreate a runtime removed while it waited on the lifecycle lock"
+    );
+    assert_eq!(
+        state.start_calls.load(Ordering::SeqCst),
+        starts_before,
+        "removed runtime must not trigger a fresh connector start"
+    );
+
+    engine.stop().await;
+}
+
+/// A wake reconnect that queued behind the account's lifecycle lock must not restart the connector
+/// a second time if the account already recovered to `Connected` before the lock was released.
+#[tokio::test]
+async fn wake_watcher_skips_account_that_recovered_while_queued_on_lifecycle() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+    let (factory, state) = ScriptedFactory::new();
+    let store = Store::open_in_memory(KEY).expect("open store");
+    let account_id = seed_active_account(&store, true).await;
+
+    let wall_ms = Arc::new(AtomicU64::new(1_700_000_000_000));
+    let clock_ref = wall_ms.clone();
+
+    let ctx =
+        EngineContext::with_store(store, dir.path().to_path_buf(), secrets, Arc::new(factory));
+    ctx.accounts
+        .set_retry_policy(RetryPolicy {
+            initial_backoff: Duration::from_secs(60),
+            max_backoff: Duration::from_secs(300),
+            poll_interval: Duration::from_millis(10),
+            wall_jump_threshold: Duration::from_secs(5),
+            wall_clock: Arc::new(move || {
+                SystemTime::UNIX_EPOCH + Duration::from_millis(clock_ref.load(Ordering::SeqCst))
+            }),
+        })
+        .await;
+    let engine = AppEngine::new(ctx);
+    let mut events = engine.sink().subscribe();
+
+    engine.start().await.expect("start engine");
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::ConnectionStatus {
+                account_id: id,
+                status: ConnectionStatus::Connected,
+            } if id.0 == account_id
+        )
+    })
+    .await;
+
+    let fake = state.last_fake().expect("running fake connector");
+    fake.emit_event(ConnectorEvent::Connection {
+        state: ConnectionState::Offline {
+            reason: "socket closed".to_string(),
+            attempt: Some(4),
+            next_retry_millis: Some(60_000),
+        },
+    })
+    .await
+    .expect("emit offline");
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::ConnectionStatus {
+                account_id: id,
+                status: ConnectionStatus::Reconnecting { attempt: 4, .. },
+            } if id.0 == account_id
+        )
+    })
+    .await;
+
+    let starts_before = state.start_calls.load(Ordering::SeqCst);
+
+    // Hold the lifecycle lock (as a concurrent UI reconnect would), queue the wake jump, then
+    // recover the account to `Connected` before releasing the lock.
+    let guard = engine.context().accounts.lock_lifecycle(&account_id).await;
+    wall_ms.fetch_add(120_000, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    fake.emit_event(ConnectorEvent::Connection {
+        state: ConnectionState::Online,
+    })
+    .await
+    .expect("emit online");
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::ConnectionStatus {
+                account_id: id,
+                status: ConnectionStatus::Connected,
+            } if id.0 == account_id
+        )
+    })
+    .await;
+    drop(guard);
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(
+        state.start_calls.load(Ordering::SeqCst),
+        starts_before,
+        "wake watcher must not restart a connector that already recovered while queued"
+    );
+
+    engine.stop().await;
+}
+
+/// Proves Suspect 4 (CONN-10): a live account sitting in a long reconnect backoff must wake and
+/// reconnect promptly when the wall clock jumps forward (system sleep/wake), not only accounts
+/// parked in `run_startup_retry`.
+#[tokio::test]
+async fn running_account_in_reconnect_backoff_wakes_immediately_on_wall_clock_jump() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+    let (factory, state) = ScriptedFactory::new();
+    let store = Store::open_in_memory(KEY).expect("open store");
+    let account_id = seed_active_account(&store, true).await;
+
+    let wall_ms = Arc::new(AtomicU64::new(1_700_000_000_000));
+    let clock_ref = wall_ms.clone();
+
+    let ctx =
+        EngineContext::with_store(store, dir.path().to_path_buf(), secrets, Arc::new(factory));
+    ctx.accounts
+        .set_retry_policy(RetryPolicy {
+            initial_backoff: Duration::from_secs(60),
+            max_backoff: Duration::from_secs(300),
+            poll_interval: Duration::from_millis(10),
+            wall_jump_threshold: Duration::from_secs(5),
+            wall_clock: Arc::new(move || {
+                SystemTime::UNIX_EPOCH + Duration::from_millis(clock_ref.load(Ordering::SeqCst))
+            }),
+        })
+        .await;
+    let engine = AppEngine::new(ctx);
+    let mut events = engine.sink().subscribe();
+
+    engine.start().await.expect("start engine");
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::ConnectionStatus {
+                account_id: id,
+                status: ConnectionStatus::Connected,
+            } if id.0 == account_id
+        )
+    })
+    .await;
+
+    // Simulate the live connector dropping into a 5-minute reconnect backoff before sleep.
+    let fake = state.last_fake().expect("running fake connector");
+    fake.emit_event(ConnectorEvent::Connection {
+        state: ConnectionState::Offline {
+            reason: "socket closed".to_string(),
+            attempt: Some(8),
+            next_retry_millis: Some(300_000),
+        },
+    })
+    .await
+    .expect("emit offline");
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::ConnectionStatus {
+                account_id: id,
+                status: ConnectionStatus::Reconnecting { attempt: 8, .. },
+            } if id.0 == account_id
+        )
+    })
+    .await;
+
+    let starts_before = state.start_calls.load(Ordering::SeqCst);
+
+    // Simulate laptop wake: wall clock jumps forward by 120 seconds.
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    wall_ms.fetch_add(120_000, Ordering::SeqCst);
+
+    // The engine must nudge the offline live runtime to reconnect promptly.
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        wait_for(&mut events, |event| {
+            matches!(
+                event,
+                EngineEvent::ConnectionStatus {
+                    account_id: id,
+                    status: ConnectionStatus::Connected,
+                } if id.0 == account_id
+            )
+        }),
+    )
+    .await
+    .expect("wall-clock jump must wake a running account stuck in reconnect backoff");
+    assert!(
+        state.start_calls.load(Ordering::SeqCst) > starts_before,
+        "wake handler must restart the offline connector"
+    );
+
+    engine.stop().await;
+}
+
+/// Healthy live connections must not be torn down on a wall-clock jump (sleep/wake or NTP step).
+#[tokio::test]
+async fn healthy_connected_account_is_not_reconnected_on_wall_clock_jump() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+    let (factory, state) = ScriptedFactory::new();
+    let store = Store::open_in_memory(KEY).expect("open store");
+    let account_id = seed_active_account(&store, true).await;
+
+    let wall_ms = Arc::new(AtomicU64::new(1_700_000_000_000));
+    let clock_ref = wall_ms.clone();
+
+    let ctx =
+        EngineContext::with_store(store, dir.path().to_path_buf(), secrets, Arc::new(factory));
+    ctx.accounts
+        .set_retry_policy(RetryPolicy {
+            initial_backoff: Duration::from_secs(60),
+            max_backoff: Duration::from_secs(300),
+            poll_interval: Duration::from_millis(10),
+            wall_jump_threshold: Duration::from_secs(5),
+            wall_clock: Arc::new(move || {
+                SystemTime::UNIX_EPOCH + Duration::from_millis(clock_ref.load(Ordering::SeqCst))
+            }),
+        })
+        .await;
+    let engine = AppEngine::new(ctx);
+    let mut events = engine.sink().subscribe();
+
+    engine.start().await.expect("start engine");
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::ConnectionStatus {
+                account_id: id,
+                status: ConnectionStatus::Connected,
+            } if id.0 == account_id
+        )
+    })
+    .await;
+
+    let starts_before = state.start_calls.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    wall_ms.fetch_add(120_000, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    assert_eq!(
+        state.start_calls.load(Ordering::SeqCst),
+        starts_before,
+        "a wall-clock jump must not reconnect an account that is already Connected"
+    );
+
+    engine.stop().await;
+}
+
+/// A connector that stops retrying emits `ConnectionState::Disconnected`, which clears any
+/// previous `Reconnecting` countdown to `ConnectionStatus::Disconnected` and keeps the account
+/// active for an explicit reconnect.
+#[tokio::test]
+async fn disconnected_connector_event_clears_reconnecting_status_without_countdown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+    let (factory, state) = ScriptedFactory::new();
+    let store = Store::open_in_memory(KEY).expect("open store");
+    let account_id = seed_active_account(&store, true).await;
+
+    let ctx =
+        EngineContext::with_store(store, dir.path().to_path_buf(), secrets, Arc::new(factory));
+    let engine = AppEngine::new(ctx);
+    let mut events = engine.sink().subscribe();
+
+    engine.start().await.expect("start engine");
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::ConnectionStatus {
+                account_id: id,
+                status: ConnectionStatus::Connected,
+            } if id.0 == account_id
+        )
+    })
+    .await;
+
+    let fake = state.last_fake().expect("running fake connector");
+    fake.emit_event(ConnectorEvent::Connection {
+        state: ConnectionState::Offline {
+            reason: "restarting".to_string(),
+            attempt: Some(2),
+            next_retry_millis: Some(4_000),
+        },
+    })
+    .await
+    .expect("emit offline");
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::ConnectionStatus {
+                account_id: id,
+                status: ConnectionStatus::Reconnecting { attempt: 2, .. },
+            } if id.0 == account_id
+        )
+    })
+    .await;
+
+    fake.emit_event(ConnectorEvent::Connection {
+        state: ConnectionState::Disconnected {
+            reason: "protocol error".to_string(),
+        },
+    })
+    .await
+    .expect("emit disconnected");
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::ConnectionStatus {
+                account_id: id,
+                status: ConnectionStatus::Disconnected,
+            } if id.0 == account_id
+        )
+    })
+    .await;
+
+    assert_eq!(
+        engine
+            .context()
+            .accounts
+            .connection_status(&account_id)
+            .await,
+        Some(ConnectionStatus::Disconnected)
+    );
+    let stored = engine
+        .context()
+        .store
+        .get_account(&account_id)
+        .await
+        .expect("get account")
+        .expect("account exists");
+    assert_eq!(stored.state, StoreAccountState::Active);
+
+    engine.stop().await;
+}
+
+/// Proves Finding 4: a connector (such as Messenger emitting its initial inbox table) that sends
+/// more than 512 events before `Connector::start` returns must not deadlock startup, all emitted
+/// events must be retained on success, and a failing `start` after a burst must clean up without
+/// leaking events or tasks.
+#[tokio::test]
+async fn connector_sending_over_512_events_during_start_completes_and_retains_events() {
+    let make_burst = |prefix: &str, count: usize| -> Vec<ConnectorEvent> {
+        (0..count)
+            .map(|i| ConnectorEvent::ChatUpserted {
+                chat: RemoteChat {
+                    remote_chat_id: format!("{prefix}-{i}"),
+                    kind: alloy_connector::ChatKind::Direct,
+                    title: format!("Chat {i}"),
+                    avatar: None,
+                    is_archived: false,
+                    is_pinned: false,
+                    pin_order: None,
+                    is_muted: false,
+                    is_forum: false,
+                    parent_remote_chat_id: None,
+                    unread_count: 0,
+                    last_activity_at: 1_700_000_000_000 + i as i64,
+                },
+            })
+            .collect()
+    };
+
+    // Part A: >512 events before start returns Ok(()) -> start completes and all events are stored.
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+        let (factory, state) = ScriptedFactory::new();
+        let store = Store::open_in_memory(KEY).expect("open store");
+        let account_id = seed_active_account(&store, true).await;
+
+        *state.pre_start_events.lock().unwrap() = make_burst("burst", 600);
+
+        let ctx =
+            EngineContext::with_store(store, dir.path().to_path_buf(), secrets, Arc::new(factory));
+        let engine = AppEngine::new(ctx);
+
+        tokio::time::timeout(Duration::from_secs(3), engine.start())
+            .await
+            .expect("start must not deadlock when connector emits >512 events before returning")
+            .expect("start engine");
+
+        // Wait until the actor has applied all 600 startup chats into the store.
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let first = engine
+                .context()
+                .store
+                .find_chat(&account_id, "burst-0")
+                .await
+                .expect("find first");
+            let last = engine
+                .context()
+                .store
+                .find_chat(&account_id, "burst-599")
+                .await
+                .expect("find last");
+            if first.is_some() && last.is_some() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "expected all 600 startup events to be retained and applied"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let chats = engine
+            .context()
+            .store
+            .list_chats(Some(account_id.clone()), false, 1000)
+            .await
+            .expect("list chats");
+        let burst_count = chats
+            .iter()
+            .filter(|c| c.remote_chat_id.starts_with("burst-"))
+            .count();
+        assert_eq!(burst_count, 600, "every startup event must be retained");
+
+        engine.stop().await;
+    }
+
+    // Part B: >512 events before start returns Err(Network) -> does not deadlock and cleans up
+    // without storing the failed start's events or leaving a runtime registered.
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+        let (factory, state) = ScriptedFactory::new();
+        let store = Store::open_in_memory(KEY).expect("open store");
+        let account_id = seed_active_account(&store, true).await;
+
+        *state.pre_start_events.lock().unwrap() = make_burst("failed-burst", 600);
+        state.push_start(Err(ConnectorError::Network {
+            message: "connect failed after initial table".to_string(),
+        }));
+
+        let ctx =
+            EngineContext::with_store(store, dir.path().to_path_buf(), secrets, Arc::new(factory));
+        ctx.accounts
+            .set_retry_policy(RetryPolicy {
+                initial_backoff: Duration::from_secs(60),
+                max_backoff: Duration::from_secs(300),
+                poll_interval: Duration::from_millis(50),
+                wall_jump_threshold: Duration::from_secs(5),
+                wall_clock: Arc::new(SystemTime::now),
+            })
+            .await;
+        let engine = AppEngine::new(ctx);
+
+        tokio::time::timeout(Duration::from_secs(3), engine.start())
+            .await
+            .expect("failing start after >512 events must not deadlock")
+            .expect("engine start classifies per-account failure");
+
+        assert!(
+            engine.context().accounts.get(&account_id).await.is_none(),
+            "failed start must not register a runtime"
+        );
+        let chats = engine
+            .context()
+            .store
+            .list_chats(Some(account_id.clone()), false, 1000)
+            .await
+            .expect("list chats");
+        assert!(
+            chats.is_empty(),
+            "events buffered before a failed start must be discarded on cleanup"
+        );
+
+        engine.stop().await;
+    }
+}
+
+/// Proves Finding 8: a repeated `AppEngine::start()` while the wake watcher is midway through a
+/// gated `stop() + start()` reconnect must keep the active watcher alive instead of aborting the
+/// in-flight reconnect and leaving the still-registered runtime down.
+#[tokio::test]
+async fn repeated_engine_start_during_gated_wake_reconnect_does_not_abort_wake() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+    let (factory, state) = ScriptedFactory::new();
+    let store = Store::open_in_memory(KEY).expect("open store");
+    let account_id = seed_active_account(&store, true).await;
+
+    let wall_ms = Arc::new(AtomicU64::new(1_700_000_000_000));
+    let clock_ref = wall_ms.clone();
+
+    let ctx =
+        EngineContext::with_store(store, dir.path().to_path_buf(), secrets, Arc::new(factory));
+    ctx.accounts
+        .set_retry_policy(RetryPolicy {
+            initial_backoff: Duration::from_secs(60),
+            max_backoff: Duration::from_secs(300),
+            poll_interval: Duration::from_millis(10),
+            wall_jump_threshold: Duration::from_secs(5),
+            wall_clock: Arc::new(move || {
+                SystemTime::UNIX_EPOCH + Duration::from_millis(clock_ref.load(Ordering::SeqCst))
+            }),
+        })
+        .await;
+    let engine = Arc::new(AppEngine::new(ctx));
+    let mut events = engine.sink().subscribe();
+
+    engine.start().await.expect("initial start");
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::ConnectionStatus {
+                account_id: id,
+                status: ConnectionStatus::Connected,
+            } if id.0 == account_id
+        )
+    })
+    .await;
+
+    // Move the account into reconnect backoff so a wall-clock jump triggers wake reconnect.
+    let fake = state.last_fake().expect("running fake connector");
+    fake.emit_event(ConnectorEvent::Connection {
+        state: ConnectionState::Offline {
+            reason: "socket closed".to_string(),
+            attempt: Some(4),
+            next_retry_millis: Some(60_000),
+        },
+    })
+    .await
+    .expect("emit offline");
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::ConnectionStatus {
+                account_id: id,
+                status: ConnectionStatus::Reconnecting { attempt: 4, .. },
+            } if id.0 == account_id
+        )
+    })
+    .await;
+
+    // Gate the wake reconnect inside `connector.start()` (after `connector.stop()` already ran).
+    state.gate_next_start.store(true, Ordering::SeqCst);
+    wall_ms.fetch_add(120_000, Ordering::SeqCst);
+    tokio::time::timeout(WAIT, state.start_entered.notified())
+        .await
+        .expect("wake reconnect must reach gated connector.start()");
+
+    // Trigger a repeated AppEngine::start() while the wake reconnect is midway through stop+start.
+    let engine2 = Arc::clone(&engine);
+    let second_start = tokio::spawn(async move { engine2.start().await });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    // Release the gated start and verify the wake reconnect completes cleanly to Connected.
+    state.start_release.notify_one();
+    tokio::time::timeout(WAIT, second_start)
+        .await
+        .expect("second start finishes")
+        .expect("join second start")
+        .expect("second start succeeds");
+
+    wait_for(&mut events, |event| {
+        matches!(
+            event,
+            EngineEvent::ConnectionStatus {
+                account_id: id,
+                status: ConnectionStatus::Connected,
+            } if id.0 == account_id
+        )
+    })
+    .await;
 
     engine.stop().await;
 }

@@ -97,9 +97,9 @@
 <div class="telegram-app">
   <p class="hint">
     {t('telegram-app-hint')}
-    <button type="button" class="link" onclick={() => void openExternal(appUrl)}>
+    <Button variant="link" onclick={() => void openExternal(appUrl)}>
       {t('telegram-app-open')}
-    </button>
+    </Button>
   </p>
   <p class="state" aria-live="polite">{stateLabel()}</p>
 
@@ -168,24 +168,6 @@
   .state {
     color: var(--alloy-color-text-primary);
     font-weight: var(--alloy-typography-weight-medium);
-  }
-  .link {
-    display: inline;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--alloy-color-accent-primary);
-    font: inherit;
-    font-size: var(--alloy-font-size-preview);
-    text-decoration: underline;
-    cursor: pointer;
-  }
-  .link:hover {
-    color: var(--alloy-color-text-link);
-  }
-  .link:focus-visible {
-    outline: 2px solid var(--alloy-color-accent-primary);
-    outline-offset: 2px;
   }
   form {
     display: flex;

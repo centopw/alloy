@@ -7,7 +7,7 @@
    * lightbox keeps the picture inside the app: one surface, one close control, and the download
    * path the message already owns.
    */
-  import Icon from '$lib/icons/Icon.svelte';
+  import { IconButton } from '$lib/components/common';
   import { Download, X } from '$lib/icons';
   import { t } from '$lib/i18n';
   import { pushBack } from '$lib/platform/backstack';
@@ -384,26 +384,27 @@
   </div>
   <div class="controls">
     {#if ondownload}
-      <button
-        type="button"
-        class="control"
-        aria-label={t('media-download', { name: alt })}
-        data-tooltip={t('media-view-download')}
+      <IconButton
+        icon={Download}
+        size="lg"
+        shape="circle"
+        variant="surface"
+        ariaLabel={t('media-download', { name: alt })}
+        tooltip={t('media-view-download')}
         onclick={() => ondownload?.()}
-      >
-        <Icon icon={Download} size={20} />
-      </button>
+      />
     {/if}
-    <button
-      type="button"
-      class="control close"
-      bind:this={closeEl}
-      aria-label={t('common-close')}
-      data-tooltip={t('common-close')}
+    <IconButton
+      icon={X}
+      size="lg"
+      shape="circle"
+      variant="surface"
+      class="close"
+      bind:el={closeEl}
+      ariaLabel={t('common-close')}
+      tooltip={t('common-close')}
       onclick={onclose}
-    >
-      <Icon icon={X} size={20} />
-    </button>
+    />
   </div>
 </div>
 
@@ -485,32 +486,9 @@
   :global(:root[data-reduced-motion='true']) img {
     transition: none;
   }
-  .control {
-    display: inline-grid;
-    place-items: center;
-    width: 40px;
-    height: 40px;
-    padding: 0;
-    border: 1px solid var(--alloy-color-border-hairline);
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-surface-elevated);
-    color: var(--alloy-color-text-primary);
-    cursor: pointer;
-  }
-  .control:hover {
-    background: var(--alloy-color-surface-hover);
-  }
-  .control:focus-visible {
-    outline: 2px solid var(--alloy-color-accent-primary);
-    outline-offset: 2px;
-  }
   @media (max-width: 899px) {
     .lightbox {
       padding: var(--alloy-spacing-scale-2);
-    }
-    .control {
-      width: 44px;
-      height: 44px;
     }
     img {
       max-height: 80vh;

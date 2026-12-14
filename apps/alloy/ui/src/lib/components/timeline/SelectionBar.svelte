@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Icon from '$lib/icons/Icon.svelte';
+  import { IconButton } from '$lib/components/common';
   import { Copy, Forward, Trash2, X } from '$lib/icons';
   import { pushBack } from '$lib/platform/backstack';
   import { forwardStore } from '$lib/stores/forward.svelte';
@@ -47,19 +47,38 @@
 <svelte:window onkeydown={onKey} />
 
 <header class="bar" aria-label={t('selection-bar-selected-messages')}>
-  <button type="button" class="tool" aria-label={t('selection-bar-cancel-selection')} data-tooltip={t('common-cancel')} onclick={() => timelineStore.endSelect()}>
-    <Icon icon={X} size={20} />
-  </button>
+  <IconButton
+    icon={X}
+    size="lg"
+    ariaLabel={t('selection-bar-cancel-selection')}
+    tooltip={t('common-cancel')}
+    onclick={() => timelineStore.endSelect()}
+  />
   <h2 class="count" aria-live="polite">{count} {t('selection-bar-selected')}</h2>
-  <button type="button" class="tool" aria-label={t('selection-bar-copy-selected-messages')} data-tooltip={t('common-copy')} disabled={!copyable} onclick={copy}>
-    <Icon icon={Copy} size={20} />
-  </button>
-  <button type="button" class="tool" aria-label={t('selection-bar-forward-selected-messages')} data-tooltip={t('selection-bar-forward')} onclick={forward}>
-    <Icon icon={Forward} size={20} />
-  </button>
-  <button type="button" class="tool danger" aria-label={t('selection-bar-delete-selected-messages')} data-tooltip={t('common-delete')} disabled={!canDelete} onclick={remove}>
-    <Icon icon={Trash2} size={20} />
-  </button>
+  <IconButton
+    icon={Copy}
+    size="lg"
+    ariaLabel={t('selection-bar-copy-selected-messages')}
+    tooltip={t('common-copy')}
+    disabled={!copyable}
+    onclick={copy}
+  />
+  <IconButton
+    icon={Forward}
+    size="lg"
+    ariaLabel={t('selection-bar-forward-selected-messages')}
+    tooltip={t('selection-bar-forward')}
+    onclick={forward}
+  />
+  <IconButton
+    icon={Trash2}
+    size="lg"
+    variant="danger"
+    ariaLabel={t('selection-bar-delete-selected-messages')}
+    tooltip={t('common-delete')}
+    disabled={!canDelete}
+    onclick={remove}
+  />
 </header>
 
 <style>
@@ -77,34 +96,5 @@
     margin: 0;
     font-size: var(--alloy-typography-size-base);
     font-weight: var(--alloy-typography-weight-semibold);
-  }
-  .tool {
-    display: grid;
-    place-items: center;
-    width: 40px;
-    height: 40px;
-    border: 0;
-    border-radius: var(--alloy-radii-md);
-    background: transparent;
-    color: var(--alloy-color-text-secondary);
-    cursor: pointer;
-  }
-  .tool:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-  .tool.danger:not(:disabled) {
-    color: var(--alloy-color-status-error);
-  }
-  @media (hover: hover) {
-    .tool:not(:disabled):hover {
-      background: var(--alloy-color-surface-subtle);
-    }
-  }
-  @media (max-width: 899px) {
-    .tool {
-      width: 44px;
-      height: 44px;
-    }
   }
 </style>

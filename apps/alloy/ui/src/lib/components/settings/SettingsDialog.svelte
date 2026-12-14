@@ -14,6 +14,7 @@
   } from '$lib/icons';
   import { pushBack } from '$lib/platform/backstack';
   import { handleModalTabKey } from '$lib/platform/focusTrap';
+  import { portal } from '$lib/platform/portal';
   import { session } from '$lib/stores/session.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import {
@@ -25,6 +26,7 @@
     type SettingsSectionId,
   } from '$lib/platform/capabilities';
   import { cachedImport } from '$lib/platform/lazyComponent';
+  import { IconButton } from '../common';
   import SettingGroup from './controls/SettingGroup.svelte';
 
   const loadAccount = cachedImport(() => import('./sections/Account.svelte'));
@@ -211,6 +213,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="backdrop"
+    use:portal
     onclick={(e) => {
       if (e.target === e.currentTarget) onclose();
     }}
@@ -227,9 +230,13 @@
       <nav class="nav" aria-labelledby="settings-title">
         <header class="nav-header">
           <h2 id="settings-title" class="nav-title">{t('common-settings')}</h2>
-          <button type="button" class="nav-close" aria-label={t('settings-dialog-close-settings')} onclick={onclose}>
-            <Icon icon={X} size={20} />
-          </button>
+          <IconButton
+            class="nav-close"
+            icon={X}
+            shape="circle"
+            ariaLabel={t('settings-dialog-close-settings')}
+            onclick={onclose}
+          />
         </header>
 
         {#each navGroups as group (group.label)}
@@ -255,13 +262,20 @@
 
       <div class="content" role="region" aria-labelledby="settings-section-title">
         <header class="header">
-          <button type="button" class="back" aria-label={t('settings-dialog-back-to-settings')} onclick={() => (mobileView = 'nav')}>
-            <Icon icon={ChevronLeft} size={20} />
-          </button>
+          <IconButton
+            class="back"
+            icon={ChevronLeft}
+            shape="circle"
+            ariaLabel={t('settings-dialog-back-to-settings')}
+            onclick={() => (mobileView = 'nav')}
+          />
           <h2 id="settings-section-title" class="header-title">{sectionLabel}</h2>
-          <button type="button" class="close" aria-label={t('settings-dialog-close-settings')} onclick={onclose}>
-            <Icon icon={X} size={20} />
-          </button>
+          <IconButton
+            class="close"
+            icon={X}
+            ariaLabel={t('settings-dialog-close-settings')}
+            onclick={onclose}
+          />
         </header>
 
         <div class="scroll">
@@ -455,35 +469,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .nav-item:focus-visible,
-  .nav-close:focus-visible,
-  .close:focus-visible,
-  .back:focus-visible {
+  .nav-item:focus-visible {
     outline: 2px solid var(--alloy-color-accent-primary);
     outline-offset: 2px;
-  }
-  .nav-close,
-  .close,
-  .back {
-    transition:
-      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
-      color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
-      transform var(--alloy-motion-duration-instant) var(--alloy-motion-easing-ease);
-  }
-  @media (hover: hover) {
-    .nav-close:hover,
-    .close:hover,
-    .back:hover {
-      background: var(--alloy-color-surface-subtle);
-      color: var(--alloy-color-text-primary);
-    }
-  }
-  .nav-close:active,
-  .close:active,
-  .back:active {
-    background: var(--alloy-color-surface-hover);
-    color: var(--alloy-color-text-primary);
-    transform: scale(0.95);
   }
   .content {
     display: flex;
@@ -517,25 +505,6 @@
     text-overflow: ellipsis;
     color: var(--alloy-color-text-primary);
   }
-  .close {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--alloy-radii-md);
-    background: transparent;
-    color: var(--alloy-color-text-secondary);
-    cursor: pointer;
-  }
-  @media (pointer: coarse) {
-    .close {
-      width: var(--alloy-touch-target);
-      height: var(--alloy-touch-target);
-    }
-  }
   .scroll {
     flex: 1;
     min-height: 0;
@@ -544,12 +513,12 @@
     -webkit-overflow-scrolling: touch;
     touch-action: pan-y;
   }
-  .back {
+  .header :global(.back),
+  .nav-header :global(.nav-close) {
     display: none;
   }
   .nav-icon,
-  .nav-chevron,
-  .nav-close {
+  .nav-chevron {
     display: none;
   }
   @media (max-width: 899px) {
@@ -578,19 +547,8 @@
       min-height: 56px;
       padding: 0 var(--alloy-spacing-scale-2) 0 var(--alloy-layout-gutter);
     }
-    .nav-close {
+    .nav-header :global(.nav-close) {
       display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-      width: 44px;
-      height: 44px;
-      padding: 0;
-      border: 0;
-      border-radius: var(--alloy-radii-full);
-      background: transparent;
-      color: var(--alloy-color-text-secondary);
-      cursor: pointer;
     }
     .group:first-of-type .group-label {
       padding-top: var(--alloy-spacing-scale-4);
@@ -626,25 +584,15 @@
     .panel[data-view='content'] .nav {
       display: none;
     }
-    .back {
+    .header :global(.back) {
       display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-      width: 44px;
-      height: 44px;
-      padding: 0;
-      border: 0;
-      border-radius: var(--alloy-radii-full);
-      background: transparent;
       color: var(--alloy-color-text-primary);
-      cursor: pointer;
     }
     .header {
       min-height: 56px;
       padding: 0 var(--alloy-spacing-scale-2) 0 var(--alloy-spacing-scale-4);
     }
-    .close {
+    .header :global(.close) {
       display: none;
     }
     .scroll {

@@ -25,9 +25,24 @@ use crate::support::now_ms;
 pub async fn run(
     ctx: EngineContext,
     runtime: Arc<AccountRuntime>,
+    events: mpsc::Receiver<ConnectorEvent>,
+) {
+    run_with_initial(ctx, runtime, Vec::new(), events).await;
+}
+
+/// Applies events buffered during `Connector::start` in arrival order, then drains `events`.
+pub(crate) async fn run_with_initial(
+    ctx: EngineContext,
+    runtime: Arc<AccountRuntime>,
+    initial: Vec<ConnectorEvent>,
     mut events: mpsc::Receiver<ConnectorEvent>,
 ) {
     let mut typing: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for event in initial {
+        if let Err(err) = apply(&ctx, &runtime, event, &mut typing).await {
+            tracing::warn!(account = %runtime.account_id, error = %err.message, "connector event was not applied");
+        }
+    }
     while let Some(event) = events.recv().await {
         if let Err(err) = apply(&ctx, &runtime, event, &mut typing).await {
             tracing::warn!(account = %runtime.account_id, error = %err.message, "connector event was not applied");
@@ -231,7 +246,7 @@ async fn apply_connection(
     // the warning marks the start of an outage: one blip is one notice, and a return to Online
     // arms the next one.
     let (notify, reason) = match &state {
-        ConnectionState::Offline { reason, .. } => {
+        ConnectionState::Offline { reason, .. } | ConnectionState::Disconnected { reason } => {
             (runtime.mark_connection_lost(), Some(reason.clone()))
         }
         _ => {

@@ -254,12 +254,12 @@
         {:else}
           <p class="notice">
             {t('onboarding-unofficial-notice')}
-            <button type="button" class="link" onclick={() => void openExternal(TELEGRAM_TERMS)}>
+            <Button variant="link" onclick={() => void openExternal(TELEGRAM_TERMS)}>
               {t('onboarding-unofficial-telegram')}
-            </button>
-            <button type="button" class="link" onclick={() => void openExternal(MESSENGER_LOCKS)}>
+            </Button>
+            <Button variant="link" onclick={() => void openExternal(MESSENGER_LOCKS)}>
               {t('onboarding-unofficial-messenger')}
-            </button>
+            </Button>
           </p>
 
           {#if networksError || session.error || session.loginError}
@@ -505,30 +505,6 @@
     font-size: var(--alloy-font-size-preview);
     line-height: var(--alloy-typography-line-height-normal, 1.45);
   }
-  .link {
-    display: inline;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--alloy-color-accent-primary);
-    font: inherit;
-    text-decoration: underline;
-    cursor: pointer;
-    touch-action: manipulation;
-  }
-  @media (hover: hover) {
-    .link:hover {
-      color: var(--alloy-color-text-link);
-    }
-  }
-  .link:active {
-    color: var(--alloy-color-text-link);
-    opacity: 0.75;
-  }
-  .link:focus-visible {
-    outline: 2px solid var(--alloy-color-accent-primary);
-    outline-offset: 2px;
-  }
   .networks {
     list-style: none;
     margin: 0;
@@ -656,18 +632,12 @@
   }
 
   @media (max-width: 899px), (pointer: coarse) {
-    .panel-close,
-    .link {
+    .panel-close {
       min-height: var(--alloy-touch-target, 44px);
+      min-width: var(--alloy-touch-target, 44px);
       display: inline-flex;
       align-items: center;
-    }
-    .panel-close {
-      min-width: var(--alloy-touch-target, 44px);
       justify-content: center;
-    }
-    .link {
-      text-align: start;
     }
     .network,
     .actions :global(.alloy-button) {

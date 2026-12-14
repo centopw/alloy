@@ -247,6 +247,13 @@ fn every_frame_variant_round_trips() {
         },
         Frame::Event {
             event: ConnectorEvent::Connection {
+                state: ConnectionState::Disconnected {
+                    reason: "cannot resume session".to_string(),
+                },
+            },
+        },
+        Frame::Event {
+            event: ConnectorEvent::Connection {
                 state: ConnectionState::NeedsRelogin,
             },
         },

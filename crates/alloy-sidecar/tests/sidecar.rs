@@ -7,6 +7,7 @@
 //! Run with `cargo test -p alloy-sidecar --features fake-sidecar`.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use alloy_connector::fake::{FAKE_CHAT_DIRECT, FAKE_CHAT_GROUP, FAKE_CODE, FAKE_USER_ID};
@@ -673,8 +674,8 @@ fn recorded_pid(pid_file: &Path) -> u32 {
 
 #[cfg(unix)]
 fn process_alive(pid: u32) -> bool {
-    std::process::Command::new("ps")
-        .arg("-p")
+    std::process::Command::new("/bin/kill")
+        .arg("-0")
         .arg(pid.to_string())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -740,7 +741,7 @@ async fn a_failed_replay_after_a_crash_is_retried_and_reported() {
     let connector = SidecarConnector::spawn(config(
         directory.path(),
         &[
-            ("ALLOY_FAKE_SIDECAR_CRASH_AFTER", "4"),
+            ("ALLOY_FAKE_SIDECAR_CRASH_AFTER", "5"),
             ("ALLOY_FAKE_SIDECAR_RESTORE_FAIL_TIMES", "1"),
             ("ALLOY_FAKE_SIDECAR_RESTORE_FAIL_KIND", "network"),
             (
@@ -757,6 +758,8 @@ async fn a_failed_replay_after_a_crash_is_retried_and_reported() {
     connector.start(sender).await.expect("start");
     wait_for_online(&mut events).await;
 
+    // Requests 1..=5 on process 1 are login(3), start(1), list_chats(1); request 6 crashes it.
+    let _ = connector.list_chats(None, 10).await.expect("list_chats");
     connector
         .send(outgoing("txn-crash", "lost to the crash"))
         .await
@@ -764,6 +767,7 @@ async fn a_failed_replay_after_a_crash_is_retried_and_reported() {
 
     // Attempt 1 is the relaunch; attempt 2 is the retry of the failed replay on that process.
     let mut retries = Vec::new();
+    let mut checked_unready_send = false;
     loop {
         match next_event(&mut events).await {
             ConnectorEvent::Connection {
@@ -773,13 +777,33 @@ async fn a_failed_replay_after_a_crash_is_retried_and_reported() {
                         next_retry_millis,
                         ..
                     },
-            } => retries.push((attempt, next_retry_millis)),
+            } => {
+                retries.push((attempt, next_retry_millis));
+                // While attempt 2 is sleeping after a failed restore, the child process is alive
+                // without a restored session: a concurrent data call must fail as retryable
+                // `Network`, never reaching the un-restored sidecar and returning `Unauthorized`.
+                if attempt == 2 && !checked_unready_send {
+                    checked_unready_send = true;
+                    let error = connector
+                        .send(outgoing("txn-during-replay-backoff", "too early"))
+                        .await
+                        .expect_err("data call during un-restored replay backoff must fail");
+                    assert!(
+                        matches!(error, ConnectorError::Network { .. }),
+                        "un-restored process must block data calls with Network, got {error:?}"
+                    );
+                }
+            }
             ConnectorEvent::Connection {
                 state: ConnectionState::Online,
             } => break,
             _ => {}
         }
     }
+    assert!(
+        checked_unready_send,
+        "test must exercise a send while attempt 2 waits to replay restore"
+    );
     assert_eq!(
         retries,
         vec![(1, Some(1_000)), (2, Some(2_000))],
@@ -798,6 +822,74 @@ async fn a_failed_replay_after_a_crash_is_retried_and_reported() {
         .await
         .expect("the retried replay restored the session");
     assert_eq!(page.items.len(), 6);
+    let ack = connector
+        .send(outgoing("txn-after-replay-resumed", "resumed"))
+        .await
+        .expect("send succeeds once replay restores the session");
+    assert_eq!(ack.txn_id, "txn-after-replay-resumed");
+    connector.stop().await.expect("stop");
+}
+
+/// On manual reconnect (`stop` + `start`), if the fresh process's `restore` fails transiently,
+/// data calls must be blocked with retryable `Network` (never reaching the un-restored process and
+/// returning `Unauthorized`), and a subsequent `start` must retry `restore` and recover.
+#[tokio::test]
+async fn manual_reconnect_blocks_data_calls_until_restore_succeeds() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let count = directory.path().join("restore-failures");
+    let count_path = count.to_str().expect("a UTF-8 temp path").to_string();
+    let connector = SidecarConnector::spawn(config(
+        directory.path(),
+        &[
+            ("ALLOY_FAKE_SIDECAR_RESTORE_FAIL_TIMES", "1"),
+            ("ALLOY_FAKE_SIDECAR_RESTORE_FAIL_KIND", "network"),
+            (
+                "ALLOY_FAKE_SIDECAR_RESTORE_FAIL_COUNT_FILE",
+                count_path.as_str(),
+            ),
+        ],
+    ))
+    .await
+    .expect("spawn");
+    login(&connector).await;
+    connector.stop().await.expect("stop");
+
+    // Manual reconnect brings up a new process whose first `restore` fails with `Network`.
+    let (sender1, _events1) = channel(64);
+    let err = connector
+        .start(sender1)
+        .await
+        .expect_err("first manual reconnect fails restore");
+    assert!(
+        matches!(err, ConnectorError::Network { .. }),
+        "expected Network error from failed restore, got {err:?}"
+    );
+
+    // The process is running, but its session is not restored: a send must get `Network`, not
+    // `Unauthorized`.
+    let send_err = connector
+        .send(outgoing("txn-before-manual-restore", "blocked"))
+        .await
+        .expect_err("send before manual reconnect restore succeeds must fail");
+    assert!(
+        matches!(send_err, ConnectorError::Network { .. }),
+        "expected Network while session is un-restored, got {send_err:?}"
+    );
+
+    // A second `start` retries `restore` on the live process, marks it ready, and resumes.
+    let (sender2, mut events2) = channel(64);
+    connector
+        .start(sender2)
+        .await
+        .expect("second manual reconnect restores and starts");
+    wait_for_online(&mut events2).await;
+
+    let ack = connector
+        .send(outgoing("txn-after-manual-restore", "delivered"))
+        .await
+        .expect("send succeeds after manual reconnect restore completes");
+    assert_eq!(ack.txn_id, "txn-after-manual-restore");
+
     connector.stop().await.expect("stop");
 }
 
@@ -891,6 +983,474 @@ async fn a_write_the_sidecar_never_reads_times_out_and_disconnects() {
     );
 
     wait_for_relaunch(&pids, 2).await;
+    connector.stop().await.expect("stop");
+}
+
+/// Proves Suspect 1A: when the rolling restart budget is spent, the supervisor reports the real
+/// cooldown retry delay (`next_retry_millis` > normal attempt-1 backoff, with `CRASHED_REPEATEDLY`
+/// reason) and recovers once the window frees a slot instead of giving up permanently.
+#[tokio::test]
+async fn exhausted_restart_budget_schedules_cooldown_retry_instead_of_giving_up() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let mut settings = config(directory.path(), &[("ALLOY_FAKE_SIDECAR_CRASH_AFTER", "4")]);
+    settings.max_restarts = 1;
+    // Longer than normal attempt-1 backoff (1 s) so the cooldown path is genuinely exercised after
+    // crash #1 claims its slot at launch time.
+    settings.restart_window = Duration::from_secs(4);
+    let connector = SidecarConnector::spawn(settings).await.expect("spawn");
+    login(&connector).await;
+
+    let (sender, mut events) = channel(128);
+    connector.start(sender).await.expect("start");
+    wait_for_online(&mut events).await;
+
+    // Crash #1 (request 5 on process 1): sleeps 1 s, claims the single slot at launch, recovers.
+    let _ = connector.send(outgoing("txn-crash-1", "first crash")).await;
+    wait_for_online(&mut events).await;
+
+    // Process 2 already handled `restore` (1) and `start` (2). Three more requests trigger crash #2.
+    let _ = connector.list_chats(None, 10).await;
+    let _ = connector.list_chats(None, 10).await;
+    let _ = connector
+        .send(outgoing("txn-crash-2", "second crash"))
+        .await;
+
+    // After the immediate transport-closed Offline report, the restart loop must report the
+    // rolling-window cooldown (`reason == "sidecar crashed repeatedly"`, `next_retry_millis > 1000`)
+    // and then recover to Online once the 4 s window frees the slot.
+    let mut cooldown_ms = None;
+    loop {
+        match next_event(&mut events).await {
+            ConnectorEvent::Connection {
+                state:
+                    ConnectionState::Offline {
+                        reason,
+                        attempt,
+                        next_retry_millis,
+                    },
+            } => {
+                if reason == "sidecar crashed repeatedly" {
+                    let ms = next_retry_millis.unwrap_or_else(|| {
+                        panic!(
+                            "restart loop gave up on exhausted budget with no scheduled retry \
+                             (attempt={attempt:?}, next_retry_millis=None)"
+                        )
+                    });
+                    cooldown_ms = Some(ms);
+                }
+            }
+            ConnectorEvent::Connection {
+                state: ConnectionState::Online,
+            } => break,
+            _ => {}
+        }
+    }
+    let cooldown_ms = cooldown_ms.expect(
+        "exhausted restart budget must report 'sidecar crashed repeatedly' with a cooldown delay",
+    );
+    assert!(
+        cooldown_ms > 1_000,
+        "cooldown wait ({cooldown_ms} ms) must exceed normal attempt-1 backoff (1000 ms)"
+    );
+
+    let page = connector
+        .list_chats(None, 10)
+        .await
+        .expect("the sidecar recovered after the cooldown window");
+    assert_eq!(page.items.len(), 6);
+
+    connector.stop().await.expect("stop");
+}
+
+/// When automatic restarts are explicitly disabled (`max_restarts == 0`), a crash must report
+/// `ConnectionState::Disconnected` without a retry countdown.
+#[tokio::test]
+async fn max_restarts_zero_reports_disconnected_without_countdown() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let mut settings = config(directory.path(), &[("ALLOY_FAKE_SIDECAR_CRASH_AFTER", "4")]);
+    settings.max_restarts = 0;
+    let connector = SidecarConnector::spawn(settings).await.expect("spawn");
+    login(&connector).await;
+
+    let (sender, mut events) = channel(128);
+    connector.start(sender).await.expect("start");
+    wait_for_online(&mut events).await;
+
+    let _ = connector.send(outgoing("txn-crash", "no restarts")).await;
+
+    let state = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(ConnectorEvent::Connection { state }) = events.recv().await {
+                return state;
+            }
+        }
+    })
+    .await
+    .expect("crash with max_restarts=0 must emit a connection state");
+    assert!(
+        matches!(state, ConnectionState::Disconnected { .. }),
+        "expected Disconnected without countdown when restarts are disabled, got {state:?}"
+    );
+
+    connector.stop().await.expect("stop");
+}
+
+/// Proves Suspect 1B: a non-retryable `replay` failure stops the restart loop, so it must clear
+/// the previous `Offline { attempt, next_retry_millis }` countdown by emitting `Disconnected`.
+#[tokio::test]
+async fn non_retryable_replay_error_clears_countdown_instead_of_stopping_silently() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let count = directory.path().join("restore-failures");
+    let count_path = count.to_str().expect("a UTF-8 temp path").to_string();
+    let connector = SidecarConnector::spawn(config(
+        directory.path(),
+        &[
+            ("ALLOY_FAKE_SIDECAR_CRASH_AFTER", "4"),
+            ("ALLOY_FAKE_SIDECAR_RESTORE_FAIL_TIMES", "10"),
+            ("ALLOY_FAKE_SIDECAR_RESTORE_FAIL_KIND", "protocol"),
+            (
+                "ALLOY_FAKE_SIDECAR_RESTORE_FAIL_COUNT_FILE",
+                count_path.as_str(),
+            ),
+        ],
+    ))
+    .await
+    .expect("spawn");
+    login(&connector).await;
+
+    let (sender, mut events) = channel(128);
+    connector.start(sender).await.expect("start");
+    wait_for_online(&mut events).await;
+
+    let _ = connector
+        .send(outgoing("txn-crash", "lost to the crash"))
+        .await;
+
+    // Wait for the restart loop's first scheduled attempt report (carries next_retry_millis).
+    loop {
+        if let ConnectorEvent::Connection {
+            state:
+                ConnectionState::Offline {
+                    attempt: Some(1),
+                    next_retry_millis: Some(_),
+                    ..
+                },
+        } = next_event(&mut events).await
+        {
+            break;
+        }
+    }
+
+    // Once replay fails non-retryably (after the 1 s backoff), the host must emit `Disconnected`
+    // to clear the countdown instead of returning silently.
+    let follow_up = tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            if let Some(ConnectorEvent::Connection { state }) = events.recv().await {
+                return state;
+            }
+        }
+    })
+    .await
+    .expect("non-retryable replay failure must emit a follow-up state to clear the countdown");
+    assert!(
+        matches!(follow_up, ConnectionState::Disconnected { .. }),
+        "expected Disconnected after non-retryable replay failure, got {follow_up:?}"
+    );
+
+    connector.stop().await.expect("stop");
+}
+
+/// Proves Suspect 1C: an explicit stop+start (reconnect) while `restart_loop` is sleeping in
+/// backoff must cancel the old `restart_loop` so it does not replay `restore`/`start` onto the
+/// already live replacement process.
+#[tokio::test]
+async fn reconnect_during_restart_backoff_cancels_the_old_restart_loop() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let connector = SidecarConnector::spawn(config(
+        directory.path(),
+        &[("ALLOY_FAKE_SIDECAR_CRASH_AFTER", "4")],
+    ))
+    .await
+    .expect("spawn");
+    login(&connector).await;
+
+    let (sender, mut events) = channel(128);
+    connector.start(sender).await.expect("start");
+    wait_for_online(&mut events).await;
+
+    // Crash the sidecar and wait until the old restart_loop is sleeping in its 1 s backoff.
+    let _ = connector.send(outgoing("txn-crash", "crash")).await;
+    loop {
+        if let ConnectorEvent::Connection {
+            state:
+                ConnectionState::Offline {
+                    attempt: Some(1),
+                    next_retry_millis: Some(_),
+                    ..
+                },
+        } = next_event(&mut events).await
+        {
+            break;
+        }
+    }
+
+    // Reconnect immediately (same sequence as AccountRuntime::reconnect: stop + start).
+    connector.stop().await.expect("stop");
+    let (sender2, mut events2) = channel(128);
+    connector.start(sender2).await.expect("restart");
+    wait_for_online(&mut events2).await;
+
+    // Wait past the old restart_loop's 1 s backoff: it must NOT wake up and replay start().
+    let spurious = tokio::time::timeout(Duration::from_millis(1_600), async {
+        while let Some(event) = events2.recv().await {
+            if matches!(
+                event,
+                ConnectorEvent::Connection {
+                    state: ConnectionState::Connecting,
+                }
+            ) {
+                return Some(event);
+            }
+        }
+        None
+    })
+    .await;
+    assert!(
+        spurious.is_err(),
+        "the old restart_loop woke up after reconnect and replayed start: {spurious:?}"
+    );
+
+    connector.stop().await.expect("stop");
+}
+
+/// Waits until a test-gate marker file appears.
+async fn wait_for_file(path: &Path) {
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    while !path.exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {}",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Proves Finding 2: data calls (`send` and unit calls like `mark_read`) are blocked with
+/// `ConnectorError::Network` throughout both startup (even after `restore` succeeded while `start`
+/// is still initializing E2EE) and teardown (`stop` in flight), while `stop` itself still works.
+#[tokio::test]
+async fn data_calls_are_blocked_during_paused_startup_and_teardown() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let hold_dir = directory.path().join("hold");
+    std::fs::create_dir_all(&hold_dir).expect("create hold dir");
+    let hold_path = hold_dir.to_str().expect("UTF-8 temp path").to_string();
+
+    let connector = Arc::new(
+        SidecarConnector::spawn(config(
+            directory.path(),
+            &[("ALLOY_FAKE_SIDECAR_HOLD_DIR", hold_path.as_str())],
+        ))
+        .await
+        .expect("spawn"),
+    );
+    login(connector.as_ref()).await;
+    connector.stop().await.expect("initial stop");
+
+    // Pause `start` (after `restore` has already completed on the fresh process).
+    std::fs::write(hold_dir.join("start.hold"), "1").expect("arm start hold");
+    let (sender, mut events) = channel(128);
+    let start_conn = Arc::clone(&connector);
+    let start_task = tokio::spawn(async move { start_conn.start(sender).await });
+    wait_for_file(&hold_dir.join("start.entered")).await;
+
+    let send_err = connector
+        .send(outgoing("txn-during-start", "blocked"))
+        .await
+        .expect_err("send during paused start must fail");
+    assert!(
+        matches!(send_err, ConnectorError::Network { .. }),
+        "expected Network during paused startup, got {send_err:?}"
+    );
+    let unit_err = connector
+        .mark_read(FAKE_CHAT_DIRECT, "msg-1")
+        .await
+        .expect_err("unit call during paused start must fail");
+    assert!(
+        matches!(unit_err, ConnectorError::Network { .. }),
+        "expected Network for mark_read during paused startup, got {unit_err:?}"
+    );
+
+    // Release `start`: data calls resume once startup finishes.
+    std::fs::write(hold_dir.join("start.release"), "1").expect("release start");
+    start_task
+        .await
+        .expect("join start")
+        .expect("start succeeds after release");
+    wait_for_online(&mut events).await;
+
+    let ack = connector
+        .send(outgoing("txn-after-start", "delivered"))
+        .await
+        .expect("send succeeds after start finishes");
+    assert_eq!(ack.txn_id, "txn-after-start");
+    connector
+        .mark_read(FAKE_CHAT_DIRECT, &ack.remote_msg_id)
+        .await
+        .expect("mark_read succeeds after start finishes");
+
+    // Pause `stop`: data calls must be blocked immediately while `stop` itself completes.
+    std::fs::write(hold_dir.join("stop.hold"), "1").expect("arm stop hold");
+    let stop_conn = Arc::clone(&connector);
+    let stop_task = tokio::spawn(async move { stop_conn.stop().await });
+    wait_for_file(&hold_dir.join("stop.entered")).await;
+
+    let send_err = connector
+        .send(outgoing("txn-during-stop", "blocked"))
+        .await
+        .expect_err("send during paused stop must fail");
+    assert!(
+        matches!(send_err, ConnectorError::Network { .. }),
+        "expected Network during paused teardown, got {send_err:?}"
+    );
+    let unit_err = connector
+        .mark_read(FAKE_CHAT_DIRECT, &ack.remote_msg_id)
+        .await
+        .expect_err("unit call during paused stop must fail");
+    assert!(
+        matches!(unit_err, ConnectorError::Network { .. }),
+        "expected Network for mark_read during paused teardown, got {unit_err:?}"
+    );
+
+    std::fs::write(hold_dir.join("stop.release"), "1").expect("release stop");
+    stop_task
+        .await
+        .expect("join stop")
+        .expect("stop itself succeeds");
+}
+
+/// Proves Finding 2 (stale epoch across delayed `describe_exit`): when a dying sidecar lingers
+/// inside `describe_exit(child).await` while `stop` + `start` installs a fresh channel and
+/// reaches `Online`, the stale `disconnect()` must not deliver `Offline`/`Disconnected` to the
+/// new channel.
+#[tokio::test]
+async fn delayed_disconnect_exit_does_not_deliver_stale_state_to_new_channel() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let connector = Arc::new(
+        SidecarConnector::spawn(config(
+            directory.path(),
+            &[
+                ("ALLOY_FAKE_SIDECAR_LINGER_EXIT_AFTER", "4"),
+                ("ALLOY_FAKE_SIDECAR_LINGER_EXIT_MS", "500"),
+            ],
+        ))
+        .await
+        .expect("spawn"),
+    );
+    login(connector.as_ref()).await;
+
+    let (sender1, mut events1) = channel(128);
+    connector.start(sender1).await.expect("start 1");
+    wait_for_online(&mut events1).await;
+
+    // Trigger request 5: sidecar emits a duplicate `hello` (so `read_loop` enters `disconnect()`
+    // and parks in `describe_exit(child).await`) and lingers 500 ms before exiting.
+    let trigger_conn = Arc::clone(&connector);
+    let trigger =
+        tokio::spawn(async move { trigger_conn.send(outgoing("txn-linger", "trigger")).await });
+    // Give the sidecar + read_loop a moment to enter `describe_exit(child).await`.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // Stop and restart onto a fresh event channel while the old child is still exiting.
+    connector.stop().await.expect("stop");
+    let (sender2, mut events2) = channel(128);
+    connector.start(sender2).await.expect("start 2");
+    wait_for_online(&mut events2).await;
+
+    // Wait past the old child's 500 ms linger: no stale Offline/Disconnected may appear on events2.
+    let stale = tokio::time::timeout(Duration::from_millis(800), async {
+        while let Some(event) = events2.recv().await {
+            if matches!(
+                event,
+                ConnectorEvent::Connection {
+                    state: ConnectionState::Offline { .. } | ConnectionState::Disconnected { .. }
+                }
+            ) {
+                return Some(event);
+            }
+        }
+        None
+    })
+    .await;
+    assert!(
+        stale.is_err(),
+        "delayed describe_exit delivered stale connection state to the new channel: {stale:?}"
+    );
+
+    let _ = trigger.await;
+    connector.stop().await.expect("final stop");
+}
+
+/// Proves Finding 7: when `replay()` fails with `ConnectorError::RateLimited { retry_after_ms }`,
+/// `restart_loop` reports and actually serves `max(backoff, retry_after_ms)` instead of ignoring
+/// `retry_after_ms`.
+#[tokio::test]
+async fn rate_limited_replay_honors_retry_after_ms_floor() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let count = directory.path().join("restore-failures");
+    let count_path = count.to_str().expect("UTF-8 temp path").to_string();
+    let connector = SidecarConnector::spawn(config(
+        directory.path(),
+        &[
+            ("ALLOY_FAKE_SIDECAR_CRASH_AFTER", "4"),
+            ("ALLOY_FAKE_SIDECAR_RESTORE_FAIL_TIMES", "1"),
+            ("ALLOY_FAKE_SIDECAR_RESTORE_FAIL_KIND", "rate_limited"),
+            ("ALLOY_FAKE_SIDECAR_RESTORE_RETRY_AFTER_MS", "3200"),
+            (
+                "ALLOY_FAKE_SIDECAR_RESTORE_FAIL_COUNT_FILE",
+                count_path.as_str(),
+            ),
+        ],
+    ))
+    .await
+    .expect("spawn");
+    login(&connector).await;
+
+    let (sender, mut events) = channel(128);
+    connector.start(sender).await.expect("start");
+    wait_for_online(&mut events).await;
+
+    let _ = connector
+        .send(outgoing("txn-crash-rate-limit", "trigger"))
+        .await;
+
+    // Wait for attempt 2 Offline (scheduled right after attempt 1's `restore` returned
+    // RateLimited { retry_after_ms: 3200 }, which exceeds attempt 2's normal 2000 ms backoff).
+    let (attempt2_ms, attempt2_at) = loop {
+        if let ConnectorEvent::Connection {
+            state:
+                ConnectionState::Offline {
+                    attempt: Some(2),
+                    next_retry_millis: Some(ms),
+                    ..
+                },
+        } = next_event(&mut events).await
+        {
+            break (ms, tokio::time::Instant::now());
+        }
+    };
+    assert!(
+        attempt2_ms >= 3_200,
+        "attempt 2 must honor RateLimited.retry_after_ms (3200 ms), got {attempt2_ms} ms"
+    );
+
+    wait_for_online(&mut events).await;
+    let served = attempt2_at.elapsed();
+    assert!(
+        served >= Duration::from_millis(3_000),
+        "restart_loop must actually serve the rate-limit delay (>=3000 ms), served {served:?}"
+    );
+
     connector.stop().await.expect("stop");
 }
 

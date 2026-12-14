@@ -57,7 +57,11 @@ const OFFLINE_RETRY_ENV: &str = "ALLOY_FAKE_SIDECAR_OFFLINE_RETRY_MS";
 const RESTORE_FAIL_TIMES_ENV: &str = "ALLOY_FAKE_SIDECAR_RESTORE_FAIL_TIMES";
 const RESTORE_FAIL_KIND_ENV: &str = "ALLOY_FAKE_SIDECAR_RESTORE_FAIL_KIND";
 const RESTORE_FAIL_COUNT_ENV: &str = "ALLOY_FAKE_SIDECAR_RESTORE_FAIL_COUNT_FILE";
+const RESTORE_RETRY_AFTER_ENV: &str = "ALLOY_FAKE_SIDECAR_RESTORE_RETRY_AFTER_MS";
 const STDIN_MODE_ENV: &str = "ALLOY_FAKE_SIDECAR_STDIN_MODE";
+const HOLD_DIR_ENV: &str = "ALLOY_FAKE_SIDECAR_HOLD_DIR";
+const LINGER_EXIT_AFTER_ENV: &str = "ALLOY_FAKE_SIDECAR_LINGER_EXIT_AFTER";
+const LINGER_EXIT_MS_ENV: &str = "ALLOY_FAKE_SIDECAR_LINGER_EXIT_MS";
 
 /// How many `restore` calls to answer with an injected failure, with the kind to answer with and
 /// the file that counts them across restarts.
@@ -120,6 +124,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let stdin_break: Option<u64> = env::var(STDIN_MODE_ENV)
         .ok()
         .and_then(|value| parse_stdin_break(&value));
+    let hold_dir: Option<PathBuf> = env::var(HOLD_DIR_ENV).ok().map(PathBuf::from);
+    let linger_exit_after: Option<u64> = env::var(LINGER_EXIT_AFTER_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse().ok());
+    let linger_exit_ms: u64 = env::var(LINGER_EXIT_MS_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(400);
 
     let writer: Writer = Arc::new(Mutex::new(BufWriter::new(tokio::io::stdout())));
     write_frame(
@@ -170,12 +182,31 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("fake-sidecar: simulated crash on request {requests}");
             std::process::exit(CRASH_EXIT_CODE);
         }
+        if linger_exit_after.is_some_and(|limit| requests > limit) {
+            // Trigger `disconnect(Failure::Protocol)` immediately while lingering alive so the
+            // host's `describe_exit(child).await` stays parked across a concurrent stop/start.
+            let _ = write_frame(
+                &writer,
+                &Frame::Hello {
+                    protocol_version,
+                    network: connector.network(),
+                    capabilities: connector.capabilities(),
+                },
+            )
+            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(linger_exit_ms)).await;
+            std::process::exit(CRASH_EXIT_CODE);
+        }
 
         let connector = Arc::clone(&connector);
         let events = event_sender.clone();
         let writer = Arc::clone(&writer);
         let restore_failure = restore_failure.clone();
+        let hold_dir = hold_dir.clone();
         tokio::spawn(async move {
+            if let Some(dir) = hold_dir.as_deref() {
+                maybe_hold_method(dir, &method).await;
+            }
             let dispatched = dispatch(
                 &connector,
                 &method,
@@ -220,7 +251,13 @@ fn restore_failure() -> Option<Arc<Mutex<RestoreFailure>>> {
     let kind = match env::var(RESTORE_FAIL_KIND_ENV).as_deref() {
         Ok("unauthorized") => ConnectorError::Unauthorized,
         Ok("rate_limited") => ConnectorError::RateLimited {
-            retry_after_ms: 250,
+            retry_after_ms: env::var(RESTORE_RETRY_AFTER_ENV)
+                .ok()
+                .and_then(|value| value.trim().parse().ok())
+                .unwrap_or(250),
+        },
+        Ok("protocol") => ConnectorError::Protocol {
+            message: "simulated protocol failure".to_string(),
         },
         _ => ConnectorError::Network {
             message: "simulated restore failure".to_string(),
@@ -246,6 +283,19 @@ fn parse_stdin_break(value: &str) -> Option<u64> {
 /// Stops reading requests for the rest of the process's life, without closing stdin.
 async fn break_stdin() {
     std::future::pending::<()>().await;
+}
+
+/// If `<dir>/<method>.hold` exists, signals entry via `<dir>/<method>.entered` and waits until
+/// `<dir>/<method>.release` appears so tests can deterministically run calls mid-RPC.
+async fn maybe_hold_method(dir: &std::path::Path, method: &str) {
+    if !dir.join(format!("{method}.hold")).exists() {
+        return;
+    }
+    let _ = std::fs::write(dir.join(format!("{method}.entered")), "1");
+    let release = dir.join(format!("{method}.release"));
+    while !release.exists() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 }
 
 /// Writes one frame under the shared writer lock.

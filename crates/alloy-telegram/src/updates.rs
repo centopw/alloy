@@ -39,6 +39,10 @@ pub(crate) const PING_INTERVAL: Duration = Duration::from_secs(30);
 pub(crate) const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the session checkpoint is checked and flushed when dirty.
 pub(crate) const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(60);
+/// Upper bound on immediately-ready updates drained before a single checkpoint or rebuild so a
+/// continuous burst cannot starve `Flush` or `Rebuild`; hitting it skips syncing so undelivered
+/// updates stay replayable.
+const MAX_DRAIN_PER_SYNC: usize = 4096;
 
 /// Control messages sent from [`crate::TelegramConnector`] to a running update pump.
 pub(crate) enum PumpCommand {
@@ -47,6 +51,11 @@ pub(crate) enum PumpCommand {
     /// Re-verify liveness and emit `ConnectionState::Online` once verified (used when a fresh sink
     /// is attached to an already-running pump).
     VerifyLiveness,
+    /// Treat the current pool as stalled and rebuild it on the normal retry schedule.
+    ///
+    /// Sent when a request timed out: the pump owns the stream and the schedule, so it is the one
+    /// that must replace the pool instead of the caller tearing its stream down.
+    Rebuild(String),
 }
 
 /// Outcome of a single lightweight liveness probe (`Ping`).
@@ -54,7 +63,11 @@ pub(crate) enum PumpCommand {
 pub(crate) enum ProbeOutcome {
     Ok,
     DeadSession,
+    /// No pong within the timeout: the socket is dead, rebuild the pool.
     TimedOut,
+    /// The pool is gone (`InvocationError::Dropped`), so a rebuild is the only way forward.
+    PoolGone(String),
+    /// Transport failure that leaves the pool usable: retry on the same one.
     Failed(String),
 }
 
@@ -62,7 +75,10 @@ pub(crate) enum ProbeOutcome {
 pub(crate) enum StreamItem {
     Update(Box<Update>),
     DeadSession,
+    /// Transport failure that leaves the pool usable: retry on the same one.
     Error(String),
+    /// The pool is gone (`InvocationError::Dropped`): only a rebuilt pool can read again.
+    PoolGone(String),
 }
 
 /// Timing knobs for the update pump, injectable for deterministic unit tests.
@@ -113,6 +129,9 @@ impl LivenessProber for LiveProber {
         match tokio::time::timeout(timeout, self.client.invoke(&request)).await {
             Ok(Ok(_pong)) => ProbeOutcome::Ok,
             Ok(Err(error)) if error::is_dead_session(&error) => ProbeOutcome::DeadSession,
+            Ok(Err(error)) if error::is_pool_gone(&error) => {
+                ProbeOutcome::PoolGone(error.to_string())
+            }
             Ok(Err(error)) => ProbeOutcome::Failed(error.to_string()),
             Err(_) => ProbeOutcome::TimedOut,
         }
@@ -133,6 +152,7 @@ impl UpdateSource for LiveUpdateSource {
         match self.stream.next().await {
             Ok(update) => StreamItem::Update(Box::new(update)),
             Err(error) if error::is_dead_session(&error) => StreamItem::DeadSession,
+            Err(error) if error::is_pool_gone(&error) => StreamItem::PoolGone(error.to_string()),
             Err(error) => StreamItem::Error(error.to_string()),
         }
     }
@@ -182,9 +202,28 @@ pub(crate) async fn run(
 enum LoopAction {
     Stream(StreamItem),
     ProbeFailed(ProbeOutcome),
+    /// The connector reported a stalled pool; rebuild it like any other transport failure.
+    Rebuild(String),
     Checkpoint,
     Flush(oneshot::Sender<()>),
     Stopped,
+}
+
+/// Why the pump reports `Offline`, and whether the pool must be rebuilt before retrying.
+///
+/// `None` means the action is not a transport failure.
+fn transport_failure(action: &LoopAction) -> Option<(String, bool)> {
+    Some(match action {
+        LoopAction::Stream(StreamItem::Error(reason)) => (reason.clone(), false),
+        LoopAction::Stream(StreamItem::PoolGone(reason)) => (reason.clone(), true),
+        LoopAction::ProbeFailed(ProbeOutcome::TimedOut) => {
+            ("telegram ping timed out".to_string(), true)
+        }
+        LoopAction::ProbeFailed(ProbeOutcome::PoolGone(reason)) => (reason.clone(), true),
+        LoopAction::ProbeFailed(ProbeOutcome::Failed(reason)) => (reason.clone(), false),
+        LoopAction::Rebuild(reason) => (reason.clone(), true),
+        _ => return None,
+    })
 }
 
 /// Core update-pump state machine, shared by production and unit tests.
@@ -209,9 +248,12 @@ pub(crate) async fn run_with_driver<S: UpdateSource>(
         timing.checkpoint_interval,
     );
     checkpoint_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut pending_item: Option<StreamItem> = None;
 
     loop {
-        let action = {
+        let action = if let Some(item) = pending_item.take() {
+            LoopAction::Stream(item)
+        } else {
             let mut next_fut = std::pin::pin!(source.next_update());
             loop {
                 if !online && active_probe.is_none() {
@@ -266,6 +308,9 @@ pub(crate) async fn run_with_driver<S: UpdateSource>(
                                 online = false;
                                 active_probe = None;
                             }
+                            Some(PumpCommand::Rebuild(reason)) => {
+                                break LoopAction::Rebuild(reason);
+                            }
                             None => break LoopAction::Stopped,
                         }
                     }
@@ -273,39 +318,9 @@ pub(crate) async fn run_with_driver<S: UpdateSource>(
             }
         };
 
-        match action {
-            LoopAction::Stream(StreamItem::Update(update)) => {
-                failures = 0;
-                if !online {
-                    online = true;
-                    active_probe = None;
-                    shared
-                        .emit(ConnectorEvent::Connection {
-                            state: ConnectionState::Online,
-                        })
-                        .await;
-                }
-                ping_sleep
-                    .as_mut()
-                    .reset(Instant::now() + timing.ping_interval);
-                shared.mark_dirty();
-                handle(&shared, *update).await;
-                if shared.checkpoint_due() {
-                    checkpoint(&shared, &source).await;
-                }
-            }
-            LoopAction::Stream(StreamItem::DeadSession)
-            | LoopAction::ProbeFailed(ProbeOutcome::DeadSession) => {
-                debug!("telegram session is dead");
-                shared
-                    .emit(ConnectorEvent::Connection {
-                        state: ConnectionState::NeedsRelogin,
-                    })
-                    .await;
-                return;
-            }
-            LoopAction::Stream(StreamItem::Error(reason)) => {
-                warn!(error = %reason, "telegram update stream failed; retrying");
+        match transport_failure(&action) {
+            Some((reason, rebuild_pool)) => {
+                warn!(error = %reason, rebuild_pool, "telegram connection failed; retrying");
                 online = false;
                 active_probe = None;
                 failures = failures.saturating_add(1);
@@ -319,78 +334,164 @@ pub(crate) async fn run_with_driver<S: UpdateSource>(
                         },
                     })
                     .await;
-                if !sleep_or_command(retry_in, &mut commands, &shared, &source).await {
-                    return;
-                }
-            }
-            LoopAction::ProbeFailed(outcome) => {
-                let (timed_out, reason) = match outcome {
-                    ProbeOutcome::TimedOut => (true, "telegram ping timed out".to_string()),
-                    ProbeOutcome::Failed(reason) => (false, reason),
-                    ProbeOutcome::Ok | ProbeOutcome::DeadSession => unreachable!(),
-                };
-                warn!(error = %reason, timed_out, "telegram liveness probe failed; retrying");
-                // Best-effort sync before potentially dropping the old stream.
-                let _ = source.sync_checkpoint().await;
-                online = false;
-                active_probe = None;
-                failures = failures.saturating_add(1);
-                let retry_in = retry_delay_in(failures, timing.backoff_start, timing.backoff_max);
-                shared
-                    .emit(ConnectorEvent::Connection {
-                        state: ConnectionState::Offline {
-                            reason,
-                            attempt: Some(failures),
-                            next_retry_millis: Some(retry_in.as_millis() as u64),
-                        },
-                    })
-                    .await;
-                if timed_out {
+                // Serve the reported delay first: the host counts down this one, and the rebuild
+                // happens after it, not inside it. A stalled-pool report that arrives meanwhile
+                // forces the rebuild but never shortens the delay.
+                let rebuild_pool =
+                    match sleep_or_command(retry_in, &mut commands, &shared, &mut source).await {
+                        SleepOutcome::Retry => rebuild_pool,
+                        SleepOutcome::Rebuild => true,
+                        SleepOutcome::DeadSession => {
+                            debug!("telegram session is dead");
+                            shared
+                                .emit(ConnectorEvent::Connection {
+                                    state: ConnectionState::NeedsRelogin,
+                                })
+                                .await;
+                            return;
+                        }
+                        SleepOutcome::Stop => return,
+                    };
+                if rebuild_pool {
+                    // Deliver any updates already buffered in the stream before persisting
+                    // end-of-batch message-box state and dropping the old stream.
+                    let drain = drain_ready_updates(&shared, &mut source, None).await;
+                    if drain.complete {
+                        // Best-effort snapshot of the update state before the stream goes away.
+                        let _ = source.sync_checkpoint().await;
+                    }
+                    if matches!(drain.trailing, Some(StreamItem::DeadSession)) {
+                        debug!("telegram session is dead");
+                        shared
+                            .emit(ConnectorEvent::Connection {
+                                state: ConnectionState::NeedsRelogin,
+                            })
+                            .await;
+                        return;
+                    }
+                    // Creating a stream is local (it loads the stored update state), so a rebuild
+                    // fails only for internal reasons: the pool was stopped or already replaced
+                    // under the pump. That is not a reason to stop either: the pump keeps the
+                    // countdown it just reported, probes again after it, and a later rebuild
+                    // succeeds once it is the one replacing the pool.
                     match source.rebuild().await {
                         Ok(new_prober) => prober = new_prober,
                         Err(error) => {
-                            debug!(error = %error, "stopping pump after pool rebuild failed");
-                            return;
+                            warn!(error = %error, "telegram pool rebuild failed; retrying");
                         }
                     }
                 }
-                if !sleep_or_command(retry_in, &mut commands, &shared, &source).await {
+            }
+            None => match action {
+                LoopAction::Stream(StreamItem::Update(update)) => {
+                    failures = 0;
+                    if !online {
+                        online = true;
+                        active_probe = None;
+                        shared
+                            .emit(ConnectorEvent::Connection {
+                                state: ConnectionState::Online,
+                            })
+                            .await;
+                    }
+                    ping_sleep
+                        .as_mut()
+                        .reset(Instant::now() + timing.ping_interval);
+                    shared.mark_dirty();
+                    handle(&shared, *update).await;
+                    if shared.checkpoint_due() {
+                        let drain = checkpoint(&shared, &mut source, Some(&mut online)).await;
+                        if drain.drained > 0 {
+                            ping_sleep
+                                .as_mut()
+                                .reset(Instant::now() + timing.ping_interval);
+                        }
+                        pending_item = drain.trailing;
+                    }
+                }
+                LoopAction::Stream(StreamItem::DeadSession)
+                | LoopAction::ProbeFailed(ProbeOutcome::DeadSession) => {
+                    debug!("telegram session is dead");
+                    shared
+                        .emit(ConnectorEvent::Connection {
+                            state: ConnectionState::NeedsRelogin,
+                        })
+                        .await;
                     return;
                 }
-            }
-            LoopAction::Checkpoint => {
-                checkpoint(&shared, &source).await;
-            }
-            LoopAction::Flush(reply) => {
-                checkpoint(&shared, &source).await;
-                let _ = reply.send(());
-            }
-            LoopAction::Stopped => return,
+                LoopAction::Checkpoint => {
+                    let drain = checkpoint(&shared, &mut source, Some(&mut online)).await;
+                    if drain.drained > 0 {
+                        failures = 0;
+                        active_probe = None;
+                        ping_sleep
+                            .as_mut()
+                            .reset(Instant::now() + timing.ping_interval);
+                    }
+                    pending_item = drain.trailing;
+                }
+                LoopAction::Flush(reply) => {
+                    let drain = checkpoint(&shared, &mut source, Some(&mut online)).await;
+                    if drain.drained > 0 {
+                        failures = 0;
+                        active_probe = None;
+                        ping_sleep
+                            .as_mut()
+                            .reset(Instant::now() + timing.ping_interval);
+                    }
+                    pending_item = drain.trailing;
+                    let _ = reply.send(());
+                }
+                LoopAction::Stopped => return,
+                _ => unreachable!("transport failures are handled before this match"),
+            },
         }
     }
 }
 
+/// How a retry backoff ends: the delay elapsed, the connector reported a stalled pool, the
+/// session died while draining for a flush, or the pool was stopped.
+enum SleepOutcome {
+    Retry,
+    Rebuild,
+    DeadSession,
+    Stop,
+}
+
 /// Sleeps for `delay` during retry backoff while remaining responsive to `Flush` / shutdown.
 ///
-/// Returns `false` if the command channel closed (meaning the pool was stopped).
+/// Returns [`SleepOutcome::Stop`] if the command channel closed (meaning the pool was stopped). A
+/// stalled-pool report does not cut the delay short: it is remembered and turns the outcome into
+/// [`SleepOutcome::Rebuild`] once the delay has been served.
 async fn sleep_or_command<S: UpdateSource>(
     delay: Duration,
     commands: &mut mpsc::Receiver<PumpCommand>,
     shared: &Shared,
-    source: &S,
-) -> bool {
+    source: &mut S,
+) -> SleepOutcome {
     let timer = sleep(delay);
     tokio::pin!(timer);
+    let mut rebuild_requested = false;
     loop {
         tokio::select! {
-            () = &mut timer => return true,
+            () = &mut timer => {
+                return if rebuild_requested {
+                    SleepOutcome::Rebuild
+                } else {
+                    SleepOutcome::Retry
+                };
+            }
             command = commands.recv() => match command {
                 Some(PumpCommand::Flush(reply)) => {
-                    checkpoint(shared, source).await;
+                    let drain = checkpoint(shared, source, None).await;
                     let _ = reply.send(());
+                    if matches!(drain.trailing, Some(StreamItem::DeadSession)) {
+                        return SleepOutcome::DeadSession;
+                    }
                 }
-                Some(PumpCommand::VerifyLiveness) => return true,
-                None => return false,
+                Some(PumpCommand::VerifyLiveness) => return SleepOutcome::Retry,
+                Some(PumpCommand::Rebuild(_)) => rebuild_requested = true,
+                None => return SleepOutcome::Stop,
             },
         }
     }
@@ -437,8 +538,93 @@ fn retry_delay(failures: u32) -> Duration {
     retry_delay_in(failures, BACKOFF_START, BACKOFF_MAX)
 }
 
+/// Polls `fut` once with a no-op waker, returning `Some` only if it resolves immediately without
+/// waiting on network I/O or timers.
+fn poll_ready_once<F: Future>(fut: F) -> Option<F::Output> {
+    let mut fut = std::pin::pin!(fut);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match fut.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(output) => Some(output),
+        std::task::Poll::Pending => None,
+    }
+}
+
+/// Result of draining immediately-ready updates from an [`UpdateSource`].
+struct DrainOutcome {
+    /// True once no buffered ready update remains, so syncing update state will not advance past
+    /// an undelivered item.
+    complete: bool,
+    /// Number of buffered updates delivered during this drain.
+    drained: usize,
+    /// Non-update stream item encountered once ready updates were exhausted.
+    trailing: Option<StreamItem>,
+}
+
+/// Delivers every update already buffered inside `source` without awaiting new network batches and
+/// without nested checkpoints.
+///
+/// grammers' `UpdateStream` buffers a batch whose `MessageBox` state has already advanced to the
+/// end of the batch, so every ready item must be handled before `sync_checkpoint()` persists it.
+async fn drain_ready_updates<S: UpdateSource>(
+    shared: &Shared,
+    source: &mut S,
+    mut online: Option<&mut bool>,
+) -> DrainOutcome {
+    let mut drained = 0usize;
+    for _ in 0..MAX_DRAIN_PER_SYNC {
+        match poll_ready_once(source.next_update()) {
+            Some(StreamItem::Update(update)) => {
+                drained += 1;
+                if let Some(is_online) = online.as_deref_mut()
+                    && !*is_online
+                {
+                    *is_online = true;
+                    shared
+                        .emit(ConnectorEvent::Connection {
+                            state: ConnectionState::Online,
+                        })
+                        .await;
+                }
+                shared.mark_dirty();
+                handle(shared, *update).await;
+            }
+            Some(other) => {
+                return DrainOutcome {
+                    complete: true,
+                    drained,
+                    trailing: Some(other),
+                };
+            }
+            None => {
+                return DrainOutcome {
+                    complete: true,
+                    drained,
+                    trailing: None,
+                };
+            }
+        }
+    }
+    DrainOutcome {
+        complete: false,
+        drained,
+        trailing: None,
+    }
+}
+
 /// Persists the update-state checkpoint so a restart resumes near the same point.
-async fn checkpoint<S: UpdateSource>(shared: &Shared, source: &S) {
+async fn checkpoint<S: UpdateSource>(
+    shared: &Shared,
+    source: &mut S,
+    online: Option<&mut bool>,
+) -> DrainOutcome {
+    let drain = drain_ready_updates(shared, source, online).await;
+    if !drain.complete {
+        warn!(
+            limit = MAX_DRAIN_PER_SYNC,
+            "skipping telegram update-state checkpoint while buffered updates remain"
+        );
+        return drain;
+    }
     match source.sync_checkpoint().await {
         Ok(()) => {
             shared.mark_checkpoint();
@@ -448,6 +634,7 @@ async fn checkpoint<S: UpdateSource>(shared: &Shared, source: &S) {
         }
         Err(error) => warn!(error = %error, "cannot persist the telegram update state"),
     }
+    drain
 }
 
 async fn handle(shared: &Shared, update: Update) {
@@ -978,6 +1165,21 @@ mod tests {
         prober: ScriptedProber,
         sync_calls: Arc<std::sync::atomic::AtomicUsize>,
         rebuild_calls: Arc<std::sync::atomic::AtomicUsize>,
+        /// How many upcoming `rebuild` calls fail, as one does while another caller is replacing
+        /// the pool under the pump (`"pool already replaced"`).
+        rebuild_failures: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl ScriptedSource {
+        fn new(stream_rx: mpsc::Receiver<StreamItem>, prober: ScriptedProber) -> Self {
+            Self {
+                stream_rx,
+                prober,
+                sync_calls: Arc::default(),
+                rebuild_calls: Arc::default(),
+                rebuild_failures: Arc::default(),
+            }
+        }
     }
 
     impl UpdateSource for ScriptedSource {
@@ -999,6 +1201,17 @@ mod tests {
         async fn rebuild(&mut self) -> Result<Self::Prober, String> {
             self.rebuild_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let failing = self
+                .rebuild_failures
+                .try_update(
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                    |remaining| remaining.checked_sub(1),
+                )
+                .is_ok();
+            if failing {
+                return Err("pool already replaced".to_string());
+            }
             Ok(self.prober.clone())
         }
     }
@@ -1018,12 +1231,7 @@ mod tests {
         let (stream_tx, stream_rx) = mpsc::channel(8);
         let (cmd_tx, cmd_rx) = mpsc::channel(8);
         let prober = ScriptedProber::new([ProbeOutcome::Ok, ProbeOutcome::Ok], ProbeOutcome::Ok);
-        let source = ScriptedSource {
-            stream_rx,
-            prober: prober.clone(),
-            sync_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            rebuild_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        };
+        let source = ScriptedSource::new(stream_rx, prober.clone());
         let timing = PumpTiming {
             backoff_start: Duration::from_millis(10),
             backoff_max: Duration::from_millis(40),
@@ -1095,12 +1303,7 @@ mod tests {
             ],
             ProbeOutcome::Ok,
         );
-        let source = ScriptedSource {
-            stream_rx,
-            prober: prober.clone(),
-            sync_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            rebuild_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        };
+        let source = ScriptedSource::new(stream_rx, prober.clone());
         let timing = PumpTiming {
             backoff_start: Duration::from_millis(10),
             backoff_max: Duration::from_millis(40),
@@ -1153,12 +1356,8 @@ mod tests {
             [ProbeOutcome::Ok, ProbeOutcome::TimedOut, ProbeOutcome::Ok],
             ProbeOutcome::Ok,
         );
-        let source = ScriptedSource {
-            stream_rx,
-            prober: prober.clone(),
-            sync_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            rebuild_calls: Arc::clone(&rebuild_calls),
-        };
+        let mut source = ScriptedSource::new(stream_rx, prober.clone());
+        source.rebuild_calls = Arc::clone(&rebuild_calls);
         let timing = PumpTiming {
             backoff_start: Duration::from_millis(10),
             backoff_max: Duration::from_millis(40),
@@ -1214,6 +1413,69 @@ mod tests {
         let _ = task.await;
     }
 
+    /// A pong timeout rebuilds the pool, and that rebuild can fail because another caller replaced
+    /// the pool first. The pump must survive the failed rebuild, report the countdown it really
+    /// honours, and return to `Online` by itself once a probe succeeds again.
+    #[tokio::test]
+    async fn failed_pool_rebuild_keeps_the_pump_retrying_until_recovery() {
+        let (shared, mut events) = test_shared();
+        let (_stream_tx, stream_rx) = mpsc::channel(8);
+        let (cmd_tx, cmd_rx) = mpsc::channel(8);
+        let rebuild_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let prober =
+            ScriptedProber::new([ProbeOutcome::TimedOut, ProbeOutcome::Ok], ProbeOutcome::Ok);
+        let mut source = ScriptedSource::new(stream_rx, prober.clone());
+        source.rebuild_calls = Arc::clone(&rebuild_calls);
+        // The rebuild that follows the pong timeout fails once, as a replaced pool does.
+        source.rebuild_failures = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+        let timing = PumpTiming {
+            backoff_start: Duration::from_millis(10),
+            backoff_max: Duration::from_millis(20),
+            ping_interval: Duration::from_secs(60),
+            pong_timeout: Duration::from_millis(15),
+            checkpoint_interval: Duration::from_secs(60),
+        };
+
+        let task = tokio::spawn(run_with_driver(shared, source, prober, cmd_rx, timing));
+
+        let offline = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .expect("offline event")
+            .expect("open");
+        assert!(
+            matches!(
+                offline,
+                ConnectorEvent::Connection {
+                    state: ConnectionState::Offline {
+                        attempt: Some(1),
+                        next_retry_millis: Some(retry_millis),
+                        ..
+                    }
+                } if retry_millis > 0
+            ),
+            "expected Offline with a retry delay the pump serves, got {offline:?}"
+        );
+
+        let online = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .expect("the pump must keep retrying after a failed pool rebuild")
+            .expect("open");
+        assert_eq!(
+            online,
+            ConnectorEvent::Connection {
+                state: ConnectionState::Online,
+            }
+        );
+        assert_eq!(
+            rebuild_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the retry after the failed rebuild must not rebuild again on its own"
+        );
+
+        drop(cmd_tx);
+        let _ = task.await;
+    }
+
     #[tokio::test]
     async fn dirty_check_timer_flushes_session_when_updates_are_quiet() {
         let (shared, mut events) = test_shared();
@@ -1221,12 +1483,8 @@ mod tests {
         let (cmd_tx, cmd_rx) = mpsc::channel(8);
         let sync_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let prober = ScriptedProber::new([ProbeOutcome::Ok], ProbeOutcome::Ok);
-        let source = ScriptedSource {
-            stream_rx,
-            prober: prober.clone(),
-            sync_calls: Arc::clone(&sync_calls),
-            rebuild_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        };
+        let mut source = ScriptedSource::new(stream_rx, prober.clone());
+        source.sync_calls = Arc::clone(&sync_calls);
         let timing = PumpTiming {
             backoff_start: Duration::from_millis(10),
             backoff_max: Duration::from_millis(40),
@@ -1285,5 +1543,288 @@ mod tests {
 
         drop(cmd_tx);
         let _ = task.await;
+    }
+
+    fn read_marker_update(user_id: i64, max_id: i32) -> StreamItem {
+        let raw = tl::enums::Update::ReadHistoryInbox(tl::types::UpdateReadHistoryInbox {
+            folder_id: None,
+            peer: tl::enums::Peer::User(tl::types::PeerUser { user_id }),
+            top_msg_id: None,
+            max_id,
+            still_unread_count: 0,
+            pts: max_id,
+            pts_count: 1,
+        });
+        let state = grammers_session::updates::State {
+            date: 0,
+            seq: 0,
+            message_box: None,
+        };
+        StreamItem::Update(Box::new(Update::Raw(grammers_client::update::Raw {
+            raw,
+            state,
+        })))
+    }
+
+    /// Models grammers' `UpdateStream`: a single fetch populates an in-memory batch while the
+    /// underlying message box has already advanced to the end of the batch, and `rebuild()`
+    /// replaces the stream (discarding any undelivered buffered items).
+    struct BufferedBatchSource {
+        buffered: Arc<std::sync::Mutex<VecDeque<StreamItem>>>,
+        notify: Arc<tokio::sync::Notify>,
+        prober: ScriptedProber,
+        sync_while_buffered: Arc<std::sync::atomic::AtomicUsize>,
+        rebuild_calls: Arc<std::sync::atomic::AtomicUsize>,
+        drop_buffer_on_rebuild: bool,
+    }
+
+    impl UpdateSource for BufferedBatchSource {
+        type Prober = ScriptedProber;
+
+        async fn next_update(&mut self) -> StreamItem {
+            loop {
+                if let Some(item) = self.buffered.lock().expect("lock buffer").pop_front() {
+                    return item;
+                }
+                self.notify.notified().await;
+            }
+        }
+
+        async fn sync_checkpoint(&self) -> Result<(), String> {
+            let remaining = self.buffered.lock().expect("lock buffer").len();
+            if remaining > 0 {
+                self.sync_while_buffered
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(())
+        }
+
+        async fn rebuild(&mut self) -> Result<Self::Prober, String> {
+            self.rebuild_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.drop_buffer_on_rebuild {
+                self.buffered.lock().expect("lock buffer").clear();
+            }
+            Ok(self.prober.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn due_checkpoint_drains_buffered_updates_before_syncing() {
+        let (shared, mut events) = test_shared();
+        let (cmd_tx, cmd_rx) = mpsc::channel(8);
+        let prober = ScriptedProber::new([ProbeOutcome::Ok], ProbeOutcome::Ok);
+        let buffered = Arc::new(std::sync::Mutex::new(VecDeque::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let sync_while_buffered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = BufferedBatchSource {
+            buffered: Arc::clone(&buffered),
+            notify: Arc::clone(&notify),
+            prober: prober.clone(),
+            sync_while_buffered: Arc::clone(&sync_while_buffered),
+            rebuild_calls: Arc::default(),
+            drop_buffer_on_rebuild: true,
+        };
+        let timing = PumpTiming {
+            backoff_start: Duration::from_millis(10),
+            backoff_max: Duration::from_millis(40),
+            ping_interval: Duration::from_secs(60),
+            pong_timeout: Duration::from_millis(50),
+            checkpoint_interval: Duration::from_secs(60),
+        };
+
+        let task = tokio::spawn(run_with_driver(shared, source, prober, cmd_rx, timing));
+
+        let online = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .expect("online")
+            .expect("open");
+        assert_eq!(
+            online,
+            ConnectorEvent::Connection {
+                state: ConnectionState::Online,
+            }
+        );
+
+        // Two updates arrive in the same buffered batch while `checkpoint_due()` is true.
+        {
+            let mut guard = buffered.lock().expect("lock buffer");
+            guard.push_back(read_marker_update(42, 101));
+            guard.push_back(read_marker_update(42, 102));
+        }
+        notify.notify_one();
+
+        let ev1 = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .expect("first update")
+            .expect("open");
+        let ev2 = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .expect("second update before checkpoint")
+            .expect("open");
+        let ev3 = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .expect("session checkpoint")
+            .expect("open");
+
+        assert!(
+            matches!(ev1, ConnectorEvent::ReadMarker { ref up_to_remote_msg_id, .. } if up_to_remote_msg_id == "101"),
+            "expected first buffered update, got {ev1:?}"
+        );
+        assert!(
+            matches!(ev2, ConnectorEvent::ReadMarker { ref up_to_remote_msg_id, .. } if up_to_remote_msg_id == "102"),
+            "second buffered update must be delivered before checkpoint persists end-of-batch state, got {ev2:?}"
+        );
+        assert!(
+            matches!(ev3, ConnectorEvent::SessionUpdated { .. }),
+            "expected SessionUpdated after both buffered updates, got {ev3:?}"
+        );
+        assert_eq!(
+            sync_while_buffered.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "sync_checkpoint must not run while buffered updates remain undelivered"
+        );
+
+        drop(cmd_tx);
+        let _ = task.await;
+    }
+
+    #[tokio::test]
+    async fn rebuild_and_flush_commands_drain_buffered_updates_before_sync() {
+        // Test both Flush and Rebuild arriving immediately after the first of two buffered
+        // updates. Use a capacity-1 sink so we can deterministically queue the command while the
+        // pump is blocked emitting the first update and the second is still buffered.
+        for is_rebuild in [false, true] {
+            for round in 0..8 {
+                let connector =
+                    crate::TelegramConnector::new(crate::TelegramConfig::new(1, "0".repeat(32)));
+                let shared = Arc::clone(connector.shared());
+                shared.mark_checkpoint();
+                let (sink_tx, mut events) = mpsc::channel(1);
+                shared.set_sink(Some(sink_tx));
+
+                let (cmd_tx, cmd_rx) = mpsc::channel(8);
+                let prober =
+                    ScriptedProber::new([ProbeOutcome::Ok, ProbeOutcome::Ok], ProbeOutcome::Ok);
+                let buffered = Arc::new(std::sync::Mutex::new(VecDeque::new()));
+                let notify = Arc::new(tokio::sync::Notify::new());
+                let sync_while_buffered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let rebuild_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let source = BufferedBatchSource {
+                    buffered: Arc::clone(&buffered),
+                    notify: Arc::clone(&notify),
+                    prober: prober.clone(),
+                    sync_while_buffered: Arc::clone(&sync_while_buffered),
+                    rebuild_calls: Arc::clone(&rebuild_calls),
+                    drop_buffer_on_rebuild: true,
+                };
+                let timing = PumpTiming {
+                    backoff_start: Duration::from_millis(5),
+                    backoff_max: Duration::from_millis(10),
+                    ping_interval: Duration::from_secs(60),
+                    pong_timeout: Duration::from_millis(50),
+                    checkpoint_interval: Duration::from_secs(60),
+                };
+
+                let task = tokio::spawn(run_with_driver(shared, source, prober, cmd_rx, timing));
+
+                // Wait for initial probe to fill the capacity-1 channel with `Online`, then push
+                // two buffered updates and wake the pump so update 1 blocks in `shared.emit`.
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                {
+                    let mut guard = buffered.lock().expect("lock buffer");
+                    guard.push_back(read_marker_update(42, 201));
+                    guard.push_back(read_marker_update(42, 202));
+                }
+                notify.notify_one();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+
+                // Queue the command while update 1 is blocked emitting and update 2 is buffered.
+                let flush_rx = if is_rebuild {
+                    cmd_tx
+                        .send(PumpCommand::Rebuild("stalled".to_string()))
+                        .await
+                        .expect("send rebuild");
+                    None
+                } else {
+                    let (reply_tx, reply_rx) = oneshot::channel();
+                    cmd_tx
+                        .send(PumpCommand::Flush(reply_tx))
+                        .await
+                        .expect("send flush");
+                    Some(reply_rx)
+                };
+
+                let mut seen = Vec::new();
+                if let Some(reply_rx) = flush_rx {
+                    let mut reply_rx = Some(reply_rx);
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    loop {
+                        if reply_rx.is_none()
+                            && seen.iter().any(|id| id == "201")
+                            && seen.iter().any(|id| id == "202")
+                        {
+                            break;
+                        }
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        assert!(
+                            !remaining.is_zero(),
+                            "flush round {round}: timed out waiting for both updates; seen={seen:?}"
+                        );
+                        tokio::select! {
+                            ev = tokio::time::timeout(remaining, events.recv()) => {
+                                if let Ok(Some(ConnectorEvent::ReadMarker { up_to_remote_msg_id, .. })) = ev {
+                                    seen.push(up_to_remote_msg_id);
+                                }
+                            }
+                            _ = async { reply_rx.as_mut().unwrap().await }, if reply_rx.is_some() => {
+                                reply_rx = None;
+                            }
+                        }
+                    }
+                } else {
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while rebuild_calls.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        assert!(
+                            !remaining.is_zero(),
+                            "rebuild round {round}: timed out waiting for rebuild; seen={seen:?}"
+                        );
+                        if let Ok(Some(ConnectorEvent::ReadMarker {
+                            up_to_remote_msg_id,
+                            ..
+                        })) =
+                            tokio::time::timeout(Duration::from_millis(20), events.recv()).await
+                        {
+                            seen.push(up_to_remote_msg_id);
+                        }
+                    }
+                    // Drain any already-emitted events from the channel.
+                    while let Ok(ev) = events.try_recv() {
+                        if let ConnectorEvent::ReadMarker {
+                            up_to_remote_msg_id,
+                            ..
+                        } = ev
+                        {
+                            seen.push(up_to_remote_msg_id);
+                        }
+                    }
+                }
+
+                assert_eq!(
+                    seen,
+                    vec!["201".to_string(), "202".to_string()],
+                    "is_rebuild={is_rebuild} round={round}: second buffered update was dropped"
+                );
+                assert_eq!(
+                    sync_while_buffered.load(std::sync::atomic::Ordering::SeqCst),
+                    0,
+                    "is_rebuild={is_rebuild} round={round}: sync_checkpoint ran with buffered updates still undelivered"
+                );
+
+                drop(cmd_tx);
+                let _ = task.await;
+            }
+        }
     }
 }

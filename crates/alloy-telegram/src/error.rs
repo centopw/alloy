@@ -52,6 +52,16 @@ pub(crate) fn is_dead_session(error: &InvocationError) -> bool {
     matches!(error, InvocationError::Rpc(rpc) if is_session_dead(rpc))
 }
 
+/// Whether the failure says the connection pool itself is gone.
+///
+/// grammers answers `Dropped` when its `SenderPoolRunner` is no longer running (or when the updates
+/// channel closed), and then every later request on that pool fails the same way immediately. Only a
+/// rebuilt pool can serve another request, so this is the one transport failure that must rebuild
+/// instead of retrying in place.
+pub(crate) fn is_pool_gone(error: &InvocationError) -> bool {
+    matches!(error, InvocationError::Dropped(_))
+}
+
 /// Maps a failed request on an established session.
 pub(crate) fn map_invocation(error: InvocationError) -> ConnectorError {
     match error {

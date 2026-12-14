@@ -2,7 +2,7 @@
   import type { Component, Snippet } from 'svelte';
   import { Icon } from '$lib/icons';
 
-  export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
+  export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'link';
 
   interface Props {
     variant?: ButtonVariant;
@@ -126,6 +126,27 @@
     color: var(--alloy-danger-text);
     border-color: transparent;
   }
+  .variant-link {
+    display: inline;
+    height: auto;
+    padding: 0;
+    border: 0;
+    border-radius: var(--alloy-radii-sm);
+    background-color: transparent;
+    color: var(--alloy-color-text-link);
+    font-size: inherit;
+    font-weight: inherit;
+    line-height: inherit;
+    white-space: normal;
+    text-align: start;
+    text-decoration: none;
+    touch-action: manipulation;
+  }
+  .variant-link:active:not(:disabled) {
+    transform: none;
+    text-decoration: underline;
+    opacity: 0.75;
+  }
   @media (hover: hover) {
     .variant-primary:not(:disabled):hover {
       background-color: var(--alloy-color-accent-hover);
@@ -139,12 +160,24 @@
     .variant-danger:not(:disabled):hover {
       filter: brightness(0.9);
     }
+    .variant-link:not(:disabled):hover {
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
   }
   /* Touch: every button is a full-size target, whatever its desktop size. */
   @media (max-width: 899px) {
     .alloy-button {
       min-height: 44px;
       min-width: 44px;
+    }
+  }
+  @media (max-width: 899px), (pointer: coarse) {
+    .alloy-button.variant-link {
+      display: inline-flex;
+      align-items: center;
+      min-height: var(--alloy-touch-target, 44px);
+      min-width: 0;
     }
   }
   .alloy-button:focus-visible {

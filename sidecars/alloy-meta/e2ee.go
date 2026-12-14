@@ -121,9 +121,10 @@ func decodeE2EEMediaRef(ref string) (*e2eeMediaRef, error) {
 // e2eeClientWait bounds how long a data call waits for the E2EE socket before failing.
 const e2eeClientWait = 10 * time.Second
 
-// e2eeClient returns the connected WhatsApp client. A socket that is still starting or
-// reconnecting is a retryable network error, not NotSupported: NotSupported is fatal for the
-// host's outbox row, so a startup outage would otherwise fail encrypted sends for good.
+// e2eeClient returns the connected WhatsApp client. A socket that is still starting, reconnecting,
+// or being torn down by stop() is a retryable network error, not NotSupported: NotSupported is
+// fatal for the host's outbox row, so a startup outage or reconnect teardown would otherwise fail
+// encrypted sends for good.
 func (m *Messenger) e2eeClient() (*whatsmeow.Client, *WireError) {
 	wait := m.e2eeClientWait
 	if wait <= 0 {
@@ -134,17 +135,42 @@ func (m *Messenger) e2eeClient() (*whatsmeow.Client, *WireError) {
 		m.e2eeMu.Lock()
 		client := m.e2ee
 		pending := m.e2eePending
+		e2eeLoggedOut := m.e2eeLoggedOut
 		m.e2eeMu.Unlock()
+		if e2eeLoggedOut {
+			return nil, errUnauthorized()
+		}
 		if client != nil && client.IsConnected() {
 			return client, nil
 		}
-		if !pending && client == nil {
+		m.mu.Lock()
+		runCtx := m.ctx
+		started := m.started
+		loggedOut := m.loggedOut
+		m.mu.Unlock()
+		if loggedOut {
+			return nil, errUnauthorized()
+		}
+		if runCtx != nil && runCtx.Err() != nil {
+			return nil, errNetwork("the e2ee client is not connected")
+		}
+		if !pending && !started && client == nil {
 			return nil, errNotSupported("e2ee")
 		}
 		if time.Now().After(deadline) {
 			return nil, errNetwork("the e2ee client is not connected yet")
 		}
-		time.Sleep(100 * time.Millisecond)
+		if runCtx != nil {
+			timer := time.NewTimer(100 * time.Millisecond)
+			select {
+			case <-runCtx.Done():
+				timer.Stop()
+				return nil, errNetwork("the e2ee client is not connected")
+			case <-timer.C:
+			}
+		} else {
+			time.Sleep(100 * time.Millisecond)
+		}
 	}
 }
 
@@ -242,14 +268,15 @@ func (m *Messenger) startE2EE(ctx context.Context) error {
 	m.e2eeMu.Lock()
 	m.e2ee = e2ee
 	m.e2eeLoggedOut = false
-	m.e2eePending = false
 	m.deviceStore = container
 	m.device = device
 	m.e2eeMu.Unlock()
 
-	if err := e2ee.Connect(); err != nil {
+	if err := e2eeConnectSocket(e2ee); err != nil {
 		// Drop the half-built client so the supervisor's next attempt builds a fresh one; leaving
-		// it in place would make startE2EE report success on its own leftovers.
+		// it in place would make startE2EE report success on its own leftovers. Keep e2eePending
+		// set across transient Connect failures so encrypted sends stay retryable (network) while
+		// the supervisor backs off.
 		m.e2eeMu.Lock()
 		if m.e2ee == e2ee {
 			m.e2ee = nil
@@ -257,12 +284,27 @@ func (m *Messenger) startE2EE(ctx context.Context) error {
 			m.device = nil
 		}
 		m.e2eeMu.Unlock()
-		e2ee.Disconnect()
+		e2eeDisconnectSocket(e2ee)
 		_ = container.Close()
 		return fmt.Errorf("connect e2ee socket: %w", err)
 	}
+	m.e2eeMu.Lock()
+	if m.e2ee == e2ee {
+		m.e2eePending = false
+	}
+	m.e2eeMu.Unlock()
 	return nil
 }
+
+// e2eeDisconnectSocket, e2eeConnectSocket, e2eeIsConnected, and e2eeAfterFunc wrap the
+// whatsmeow socket and timer operations so unit tests can exercise disconnect/reconnect paths
+// without opening a live WhatsApp socket.
+var (
+	e2eeDisconnectSocket = func(client *whatsmeow.Client) { client.Disconnect() }
+	e2eeConnectSocket    = func(client *whatsmeow.Client) error { return client.Connect() }
+	e2eeIsConnected      = func(client *whatsmeow.Client) bool { return client.IsConnected() }
+	e2eeAfterFunc        = time.AfterFunc
+)
 
 // configureE2EEClient wires a prepared client to this connector. scheduleE2EEReconnect is the
 // only reconnect owner: whatsmeow's own auto-reconnect would race it with a second Connect() and
@@ -288,6 +330,7 @@ func (m *Messenger) handleE2EEEvent(raw any) bool {
 		m.log.Debug().Msg("E2EE socket connected")
 		m.e2eeMu.Lock()
 		m.e2eeAttempts = 0
+		m.e2eeMinRetryAt = time.Time{}
 		client := m.e2ee
 		m.e2eeMu.Unlock()
 		if client != nil {
@@ -299,20 +342,77 @@ func (m *Messenger) handleE2EEEvent(raw any) bool {
 	case *events.Disconnected:
 		m.scheduleE2EEReconnect("socket closed")
 	case *events.LoggedOut:
-		m.log.Warn().Msg("E2EE session logged out; encrypted chats need a fresh login")
-		m.e2eeMu.Lock()
-		m.e2eeLoggedOut = true
-		m.e2eeMu.Unlock()
-		m.cancelE2EERetry()
-		// Without this the host never learns that the encrypted side needs re-authentication:
-		// every later E2EE send would just retry against a dead identity.
-		m.emit(NewConnectionEvent(stateNeedsRelogin()))
+		m.handleE2EELoggedOut()
 	case *events.ConnectFailure:
-		m.scheduleE2EEReconnect(evt.Reason.String())
+		if evt.Reason.IsLoggedOut() {
+			m.handleE2EELoggedOut()
+			return true
+		}
+		// ConnectFailure is a PermanentDisconnect: whatsmeow calls expectDisconnect() before
+		// dispatching it and the peer may not have closed the socket yet, so tear it down before
+		// arming the retry just like the other retryable PermanentDisconnect events.
+		m.recoverStalledE2EE(evt.Reason.String())
+	case *events.KeepAliveTimeout:
+		// whatsmeow forces its own reconnect once keepalives have failed for KeepAliveMaxFailTime,
+		// but only while EnableAutoReconnect is set, and this connector turns that off so its one
+		// retry owner never races the library. A peer that stops answering without closing the
+		// socket (sleep/wake, a wifi flap, a NAT timeout) then emits no Disconnected at all, so
+		// this deadline is the only sign the socket is dead; give up on it here.
+		if time.Since(evt.LastSuccess) >= whatsmeow.KeepAliveMaxFailTime {
+			m.log.Warn().Int("errors", evt.ErrorCount).
+				Dur("since_last_pong", time.Since(evt.LastSuccess)).
+				Msg("E2EE socket stopped answering keepalives; reconnecting")
+			m.recoverStalledE2EE("keepalive timed out")
+		}
+	case events.PermanentDisconnect:
+		// whatsmeow does not retry this class on its own, and it calls expectDisconnect() before
+		// emitting it, so no Disconnected event follows either — and the event fires BEFORE the
+		// peer closes the socket. Tear the socket down immediately just like a wedged keepalive so
+		// a delayed peer close cannot leave IsConnected()==true when the retry timer fires and
+		// consume the only timer. LoggedOut was handled above; it is the one member a retry cannot
+		// fix. TemporaryBan carries an Expire duration that must act as a minimum retry delay.
+		minWait := time.Duration(0)
+		if ban, ok := evt.(*events.TemporaryBan); ok && ban.Expire > 0 {
+			minWait = ban.Expire
+		}
+		m.log.Warn().Str("reason", evt.PermanentDisconnectDescription()).
+			Dur("min_wait", minWait).
+			Msg("E2EE socket hit a permanent disconnect; tearing down and retrying")
+		m.recoverStalledE2EEWithMinWait(evt.PermanentDisconnectDescription(), minWait)
 	default:
 		_ = evt
 	}
 	return true
+}
+
+// handleE2EELoggedOut marks the E2EE session logged out, cancels retries, and notifies the host.
+func (m *Messenger) handleE2EELoggedOut() {
+	m.log.Warn().Msg("E2EE session logged out; encrypted chats need a fresh login")
+	m.e2eeMu.Lock()
+	m.e2eeLoggedOut = true
+	m.e2eeMu.Unlock()
+	m.cancelE2EERetry()
+	// Without this the host never learns that the encrypted side needs re-authentication:
+	// every later E2EE send would just retry against a dead identity.
+	m.emit(NewConnectionEvent(stateNeedsRelogin()))
+}
+
+// recoverStalledE2EE tears down an E2EE socket the server stopped answering and arms the retry.
+// Disconnecting first marks the teardown expected, so whatsmeow emits no second event and the armed
+// retry is the only reconnect in flight.
+func (m *Messenger) recoverStalledE2EE(reason string) {
+	m.recoverStalledE2EEWithMinWait(reason, 0)
+}
+
+func (m *Messenger) recoverStalledE2EEWithMinWait(reason string, minWait time.Duration) {
+	m.e2eeMu.Lock()
+	client := m.e2ee
+	m.e2eeMu.Unlock()
+	if client == nil {
+		return
+	}
+	e2eeDisconnectSocket(client)
+	m.scheduleE2EEReconnectWithMinWait(reason, minWait)
 }
 
 // e2eeBackoffLimit caps the wait between E2EE reconnect attempts. A socket that stays down is
@@ -410,6 +510,10 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 // keeps exactly one timer and a socket that keeps failing backs off instead of spinning. It warns
 // once per outage and drops to debug for the repeats.
 func (m *Messenger) scheduleE2EEReconnect(reason string) {
+	m.scheduleE2EEReconnectWithMinWait(reason, 0)
+}
+
+func (m *Messenger) scheduleE2EEReconnectWithMinWait(reason string, minWait time.Duration) {
 	ctx := m.backgroundCtx()
 	if ctx == nil || ctx.Err() != nil {
 		return
@@ -420,18 +524,36 @@ func (m *Messenger) scheduleE2EEReconnect(reason string) {
 		m.e2eeMu.Unlock()
 		return
 	}
-	m.e2eeAttempts++
-	attempt := m.e2eeAttempts
+	now := time.Now()
+	if minWait > 0 {
+		if floor := now.Add(minWait); floor.After(m.e2eeMinRetryAt) {
+			m.e2eeMinRetryAt = floor
+		}
+	}
+	attempt := m.e2eeAttempts + 1
+	wait := e2eeJitteredBackoff(attempt)
+	target := now.Add(wait)
+	if m.e2eeMinRetryAt.After(target) {
+		target = m.e2eeMinRetryAt
+		wait = target.Sub(now)
+	}
+	if m.e2eeRetry != nil && !target.After(m.e2eeRetryAt) {
+		// An already-armed retry fires at or after this schedule (for example a TemporaryBan
+		// cooldown); keep it so ordinary backoff never retries earlier than the ban floor.
+		m.e2eeMu.Unlock()
+		return
+	}
+	m.e2eeAttempts = attempt
 	if m.e2eeRetry != nil {
 		m.e2eeRetry.Stop()
 	}
-	wait := e2eeJitteredBackoff(attempt)
 	var timer *time.Timer
-	timer = time.AfterFunc(wait, func() {
+	timer = e2eeAfterFunc(wait, func() {
 		m.e2eeMu.Lock()
 		current := m.e2eeRetry == timer
 		if current {
 			m.e2eeRetry = nil
+			m.e2eeRetryAt = time.Time{}
 		}
 		m.e2eeMu.Unlock()
 		if !current {
@@ -441,6 +563,7 @@ func (m *Messenger) scheduleE2EEReconnect(reason string) {
 		m.reconnectE2EE(ctx, attempt)
 	})
 	m.e2eeRetry = timer
+	m.e2eeRetryAt = target
 	m.e2eeMu.Unlock()
 
 	event := m.log.Debug()
@@ -464,6 +587,8 @@ func (m *Messenger) cancelE2EERetryLocked() {
 		m.e2eeRetry.Stop()
 		m.e2eeRetry = nil
 	}
+	m.e2eeRetryAt = time.Time{}
+	m.e2eeMinRetryAt = time.Time{}
 	m.e2eeAttempts = 0
 }
 
@@ -483,23 +608,24 @@ func (m *Messenger) reconnectE2EE(ctx context.Context, attempt int) {
 	m.e2eeBusy = true
 	m.e2eeMu.Unlock()
 
-	if client.IsConnected() {
+	if e2eeIsConnected(client) {
 		// whatsmeow reconnected on its own while the timer ran.
 		m.e2eeMu.Lock()
 		m.e2eeBusy = false
 		m.e2eeAttempts = 0
+		m.e2eeMinRetryAt = time.Time{}
 		m.e2eeMu.Unlock()
 		return
 	}
 
-	err := client.Connect()
+	err := e2eeConnectSocket(client)
 
 	m.e2eeMu.Lock()
 	m.e2eeBusy = false
 	m.e2eeMu.Unlock()
 
 	switch {
-	case err == nil && client.IsConnected():
+	case err == nil && e2eeIsConnected(client):
 		return
 	case errors.Is(err, whatsmeow.ErrAlreadyConnected):
 		return
