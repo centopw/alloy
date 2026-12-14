@@ -10,6 +10,11 @@ on:
         type: boolean
         default: false
 
+# Serialize scheduled and manual runs so they do not contend on the rolling nightly prerelease or caches.
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -21,6 +26,7 @@ jobs:
   gate:
     name: Anything new to build?
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       run: ${{ steps.decide.outputs.run }}
     steps:
@@ -40,6 +46,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.run == 'true'
     name: Build Nightly Desktop (${{ matrix.platform }})
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -188,6 +195,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
