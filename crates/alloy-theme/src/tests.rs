@@ -710,3 +710,115 @@ fn test_avatar_initials_clear_aa_for_any_possible_fill() {
         );
     }
 }
+
+#[test]
+fn test_resolve_accepts_valid_override_keys() {
+    let resolver = ThemeResolver::new();
+    let mut theme = alloy_dark();
+    theme.id = "valid-overrides".into();
+    theme.extends = Some("alloy-dark".into());
+    let mut overrides = std::collections::BTreeMap::new();
+    overrides.insert("color.accent.primary".into(), "#38bdf8".into());
+    overrides.insert("custom.panel_gap".into(), "12px".into());
+    overrides.insert("spacing.item-gap_2".into(), "8px".into());
+    theme.overrides = Some(overrides);
+
+    let resolved = resolver
+        .resolve(&theme)
+        .expect("valid override keys must resolve");
+    assert_eq!(resolved.get("color.accent.primary"), Some("#38bdf8"));
+    assert_eq!(resolved.get("custom.panel_gap"), Some("12px"));
+    assert_eq!(resolved.get("spacing.item-gap_2"), Some("8px"));
+}
+
+#[test]
+fn test_resolve_rejects_invalid_override_keys() {
+    let resolver = ThemeResolver::new();
+    let too_long = "a".repeat(crate::MAX_TOKEN_KEY_LEN + 1);
+    let invalid_keys = [
+        "",
+        "color:red",
+        "custom;token",
+        "custom{token}",
+        "custom}token",
+        "custom token",
+        "custom\ttoken",
+        "custom\ntoken",
+        "custom\"token",
+        "custom'token",
+        "custom\\token",
+        "custom(token)",
+        "custom\x00token",
+        "Custom.Token",
+        "custom.tökën",
+        too_long.as_str(),
+    ];
+
+    for bad_key in invalid_keys {
+        let mut theme = alloy_dark();
+        theme.id = "bad-override-key".into();
+        theme.extends = Some("alloy-dark".into());
+        let mut overrides = std::collections::BTreeMap::new();
+        overrides.insert(bad_key.to_string(), "12px".into());
+        theme.overrides = Some(overrides);
+
+        let err = resolver
+            .resolve(&theme)
+            .expect_err(&format!("key {bad_key:?} must be rejected"));
+        assert!(
+            matches!(err, crate::ThemeError::Validation(_)),
+            "key {bad_key:?} should return ThemeError::Validation, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn test_to_css_vars_never_emits_invalid_property_names_or_unsafe_values() {
+    let mut tokens = std::collections::BTreeMap::new();
+    tokens.insert("color.surface.canvas".into(), "#17191c".into());
+    tokens.insert("custom.panel_gap".into(), "12px".into());
+    // Directly injected malformed keys and unsafe values bypassing ThemeResolver::resolve
+    tokens.insert("x:0;}body{display:none}/*".into(), "0".into());
+    tokens.insert("bad key".into(), "1px".into());
+    tokens.insert("bad\"quote".into(), "1px".into());
+    tokens.insert("bad\nline".into(), "1px".into());
+    tokens.insert(
+        "custom.unsafe_semicolon".into(),
+        "1px; } body { color: red; }".into(),
+    );
+    tokens.insert(
+        "custom.unsafe_url".into(),
+        "url(https://evil.example/a.css)".into(),
+    );
+
+    let resolved = crate::ResolvedTheme {
+        id: "direct-test".into(),
+        name: "Direct Test".into(),
+        mode: ThemeMode::Dark,
+        tokens,
+        contrast_report: crate::ContrastReport::new(),
+    };
+
+    let css = resolved.to_css_vars();
+    assert!(css.contains("  --alloy-color-surface-canvas: #17191c;\n"));
+    assert!(css.contains("  --alloy-custom-panel-gap: 12px;\n"));
+
+    for line in css.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed == ":root {" || trimmed == "}" {
+            continue;
+        }
+        let (prop, val) = trimmed
+            .split_once(':')
+            .expect("declaration line must have colon");
+        assert!(
+            crate::is_valid_css_var_name(prop),
+            "emitted property name {prop:?} is outside ^--alloy-[a-z0-9-]+$"
+        );
+        let val = val.trim().trim_end_matches(';');
+        assert!(
+            crate::is_safe_css_value(val),
+            "emitted value {val:?} is unsafe"
+        );
+    }
+}
