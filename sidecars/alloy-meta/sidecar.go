@@ -65,6 +65,8 @@ const inboxTimeout = requestTimeout
 // msgMeta indexes one observed message so later table rows (edits, reactions, receipts) and
 // RPC calls can be resolved back to their chat and sender without a database.
 type msgMeta struct {
+	id          string
+	heapIndex   int
 	ThreadKey   int64
 	ChatID      string
 	SenderID    int64
@@ -126,6 +128,8 @@ type Messenger struct {
 	e2eeThreads      map[string]*threadInfo
 	threadsExhausted bool
 	messages         map[string]*msgMeta
+	msgHeap          msgMinHeap
+	messagesByThread map[int64][]*msgMeta
 	txns             map[string]string
 	// pinned is the ordered pinned-chat list, top first, by remote chat id. messagix exposes no
 	// pin API, so the list lives on this device: see chats.go and pins.json in dataDir.
@@ -178,17 +182,18 @@ func newMessenger(log zerolog.Logger, out *writer, cfg settings) *Messenger {
 		}
 	}
 	return &Messenger{
-		log:         log,
-		out:         out,
-		dataDir:     dataDir,
-		settings:    cfg,
-		threads:     make(map[int64]*threadInfo),
-		contacts:    make(map[int64]contactInfo),
-		members:     make(map[int64]map[int64]bool),
-		e2eeThreads: make(map[string]*threadInfo),
-		messages:    make(map[string]*msgMeta),
-		txns:        make(map[string]string),
-		ctx:         context.Background(),
+		log:              log,
+		out:              out,
+		dataDir:          dataDir,
+		settings:         cfg,
+		threads:          make(map[int64]*threadInfo),
+		contacts:         make(map[int64]contactInfo),
+		members:          make(map[int64]map[int64]bool),
+		e2eeThreads:      make(map[string]*threadInfo),
+		messages:         make(map[string]*msgMeta),
+		messagesByThread: make(map[int64][]*msgMeta),
+		txns:             make(map[string]string),
+		ctx:              context.Background(),
 	}
 }
 
@@ -555,6 +560,8 @@ func (m *Messenger) logout(ctx context.Context) {
 	m.pendingLogin = false
 	m.loggedOut = true
 	m.messages = make(map[string]*msgMeta)
+	m.msgHeap = nil
+	m.messagesByThread = make(map[int64][]*msgMeta)
 	m.threads = make(map[int64]*threadInfo)
 	m.contacts = make(map[int64]contactInfo)
 	m.members = make(map[int64]map[int64]bool)

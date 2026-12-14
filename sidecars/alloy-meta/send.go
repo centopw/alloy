@@ -310,7 +310,7 @@ func (m *Messenger) deleteMessage(ctx context.Context, params json.RawMessage) (
 		return nil, mapMetaError(err)
 	}
 	m.mu.Lock()
-	delete(m.messages, p.RemoteMsgID)
+	m.forgetMessageLocked(p.RemoteMsgID)
 	m.mu.Unlock()
 	return nil, nil
 }

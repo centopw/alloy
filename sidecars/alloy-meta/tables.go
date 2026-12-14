@@ -1,6 +1,8 @@
 package main
 
 import (
+	"container/heap"
+	"sort"
 	"strconv"
 	"time"
 
@@ -182,38 +184,139 @@ func (m *Messenger) messageFromRowLocked(row *table.LSInsertMessage, refs map[st
 	return msg, meta
 }
 
+// msgMinHeap orders indexed messages by TimestampMs ascending so capacity eviction pops the
+// oldest entry in O(log N).
+type msgMinHeap []*msgMeta
+
+func (h msgMinHeap) Len() int { return len(h) }
+
+func (h msgMinHeap) Less(i, j int) bool {
+	return h[i].TimestampMs < h[j].TimestampMs
+}
+
+func (h msgMinHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].heapIndex = i
+	h[j].heapIndex = j
+}
+
+func (h *msgMinHeap) Push(x any) {
+	meta := x.(*msgMeta)
+	meta.heapIndex = len(*h)
+	*h = append(*h, meta)
+}
+
+func (h *msgMinHeap) Pop() any {
+	old := *h
+	n := len(old)
+	meta := old[n-1]
+	old[n-1] = nil
+	meta.heapIndex = -1
+	*h = old[:n-1]
+	return meta
+}
+
+func (m *Messenger) insertThreadMessageLocked(meta *msgMeta) {
+	if meta.ThreadKey < 0 {
+		return
+	}
+	if m.messagesByThread == nil {
+		m.messagesByThread = make(map[int64][]*msgMeta)
+	}
+	list := m.messagesByThread[meta.ThreadKey]
+	if n := len(list); n == 0 || list[n-1].TimestampMs <= meta.TimestampMs {
+		m.messagesByThread[meta.ThreadKey] = append(list, meta)
+		return
+	}
+	idx := sort.Search(len(list), func(i int) bool {
+		return list[i].TimestampMs > meta.TimestampMs
+	})
+	list = append(list, nil)
+	copy(list[idx+1:], list[idx:])
+	list[idx] = meta
+	m.messagesByThread[meta.ThreadKey] = list
+}
+
+func (m *Messenger) removeThreadMessageLocked(meta *msgMeta) {
+	if meta.ThreadKey < 0 {
+		return
+	}
+	list := m.messagesByThread[meta.ThreadKey]
+	if len(list) == 0 {
+		return
+	}
+	idx := sort.Search(len(list), func(i int) bool {
+		return list[i].TimestampMs >= meta.TimestampMs
+	})
+	for idx < len(list) && list[idx].TimestampMs == meta.TimestampMs {
+		if list[idx] == meta {
+			copy(list[idx:], list[idx+1:])
+			list[len(list)-1] = nil
+			list = list[:len(list)-1]
+			if len(list) == 0 {
+				delete(m.messagesByThread, meta.ThreadKey)
+			} else {
+				m.messagesByThread[meta.ThreadKey] = list
+			}
+			return
+		}
+		idx++
+	}
+}
+
+// forgetMessageLocked removes a message from the primary map, eviction heap, and per-thread index.
+func (m *Messenger) forgetMessageLocked(id string) {
+	meta := m.messages[id]
+	if meta == nil {
+		return
+	}
+	delete(m.messages, id)
+	if meta.heapIndex >= 0 && meta.heapIndex < len(m.msgHeap) && m.msgHeap[meta.heapIndex] == meta {
+		heap.Remove(&m.msgHeap, meta.heapIndex)
+	}
+	m.removeThreadMessageLocked(meta)
+}
+
 // rememberMessageLocked records a message so edits, reactions and receipts can resolve it.
 func (m *Messenger) rememberMessageLocked(id string, meta *msgMeta) {
 	if id == "" || meta == nil {
 		return
 	}
+	if _, exists := m.messages[id]; exists {
+		m.forgetMessageLocked(id)
+	}
+	meta.id = id
 	m.messages[id] = meta
-	if len(m.messages) > maxIndexedMessages {
-		var oldestID string
-		var oldest int64 = 1<<63 - 1
-		for key, candidate := range m.messages {
-			if candidate.TimestampMs < oldest {
-				oldest = candidate.TimestampMs
-				oldestID = key
-			}
-		}
-		delete(m.messages, oldestID)
+	heap.Push(&m.msgHeap, meta)
+	m.insertThreadMessageLocked(meta)
+	for len(m.messages) > maxIndexedMessages && len(m.msgHeap) > 0 {
+		oldest := heap.Pop(&m.msgHeap).(*msgMeta)
+		delete(m.messages, oldest.id)
+		m.removeThreadMessageLocked(oldest)
 	}
 }
 
 // newestMessageAtOrBeforeLocked finds the newest indexed message id in a thread at or before a
 // timestamp, which is how Messenger read receipts identify their target.
 func (m *Messenger) newestMessageAtOrBeforeLocked(threadKey int64, ts int64) string {
-	var bestID string
-	var bestTS int64 = -1
-	for id, meta := range m.messages {
-		if meta.ThreadKey != threadKey || meta.TimestampMs > ts || meta.TimestampMs < bestTS {
-			continue
-		}
-		bestTS = meta.TimestampMs
-		bestID = id
+	if threadKey < 0 || ts < 0 {
+		return ""
 	}
-	return bestID
+	list := m.messagesByThread[threadKey]
+	if len(list) == 0 {
+		return ""
+	}
+	idx := sort.Search(len(list), func(i int) bool {
+		return list[i].TimestampMs > ts
+	})
+	if idx == 0 {
+		return ""
+	}
+	candidate := list[idx-1]
+	if candidate.TimestampMs < 0 {
+		return ""
+	}
+	return candidate.id
 }
 
 // messageEventsLocked turns message-bearing rows into events. mu must be held.
@@ -341,6 +444,6 @@ func (m *Messenger) deletedLocked(threadKey int64, msgID string) any {
 		}
 		return nil
 	}
-	delete(m.messages, msgID)
+	m.forgetMessageLocked(msgID)
 	return NewMessageDeletedEvent(thread.chatID(), msgID)
 }
