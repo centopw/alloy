@@ -791,13 +791,13 @@
     width: 40px;
     height: 40px;
     border-radius: var(--alloy-radii-full);
-    border: 1px solid var(--alloy-glass-rim);
-    background: var(--alloy-glass-fill-strong);
+    border: 1px solid var(--alloy-color-border-hairline);
+    background: var(--alloy-color-surface-elevated);
     color: var(--alloy-color-text-primary);
     display: grid;
     place-items: center;
     cursor: pointer;
-    box-shadow: var(--alloy-glass-shadow-soft);
+    box-shadow: var(--alloy-elevation-md);
     animation: alloy-fab-in var(--alloy-motion-duration-fast) var(--alloy-motion-easing-spring, ease-out) backwards;
   }
   @keyframes alloy-fab-in {

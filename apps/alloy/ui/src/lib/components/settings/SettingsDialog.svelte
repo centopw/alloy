@@ -349,10 +349,10 @@
     max-height: 760px;
     margin: auto;
     overflow: hidden;
-    background: var(--alloy-glass-fill-strong);
-    border: 1px solid var(--alloy-glass-rim);
-    border-radius: var(--alloy-glass-radius-shell);
-    box-shadow: var(--alloy-glass-shadow);
+    background: var(--alloy-color-surface-elevated);
+    border: 1px solid var(--alloy-color-border-hairline);
+    border-radius: var(--alloy-radii-xl);
+    box-shadow: var(--alloy-elevation-lg);
     outline: none;
   }
   .nav {
@@ -368,7 +368,7 @@
     -webkit-overflow-scrolling: touch;
     touch-action: pan-y;
     background: color-mix(in srgb, var(--alloy-color-surface-panel) 42%, transparent);
-    border-right: 1px solid var(--alloy-glass-rim);
+    border-right: 1px solid var(--alloy-color-border-hairline);
   }
   .nav-header {
     display: flex;
@@ -419,7 +419,7 @@
     margin: 0;
     padding: var(--alloy-spacing-scale-2);
     border: 1px solid transparent;
-    border-radius: var(--alloy-glass-radius-control);
+    border-radius: var(--alloy-radii-md);
     background: transparent;
     font: inherit;
     font-size: var(--alloy-font-size-row);
@@ -433,12 +433,12 @@
   }
   @media (hover: hover) {
     .nav-item:hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-subtle);
       color: var(--alloy-color-text-primary);
     }
   }
   .nav-item:active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
     color: var(--alloy-color-text-primary);
     transform: scale(0.99);
   }
@@ -447,7 +447,6 @@
     background: color-mix(in srgb, var(--alloy-color-accent-primary) 14%, transparent);
     color: var(--alloy-color-text-primary);
     font-weight: var(--alloy-typography-weight-medium);
-    box-shadow: var(--alloy-glass-highlight);
   }
   .nav-label {
     flex: 1;
@@ -475,14 +474,14 @@
     .nav-close:hover,
     .close:hover,
     .back:hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-subtle);
       color: var(--alloy-color-text-primary);
     }
   }
   .nav-close:active,
   .close:active,
   .back:active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
     color: var(--alloy-color-text-primary);
     transform: scale(0.95);
   }
@@ -572,7 +571,7 @@
       width: 100%;
       gap: 0;
       padding: 0 0 calc(var(--alloy-spacing-scale-4) + var(--alloy-safe-area-bottom));
-      background: var(--alloy-glass-sheen), var(--alloy-glass-fill);
+      background: var(--alloy-color-surface-panel);
       border-right: 0;
     }
     .nav-header {

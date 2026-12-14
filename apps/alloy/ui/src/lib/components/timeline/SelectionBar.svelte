@@ -69,7 +69,7 @@
     gap: var(--alloy-spacing-scale-1);
     min-height: var(--alloy-layout-header-height);
     padding: 0 var(--alloy-spacing-scale-3);
-    border-bottom: 1px solid var(--alloy-glass-rim);
+    border-bottom: 1px solid var(--alloy-color-border-hairline);
     background: transparent;
   }
   .count {
@@ -98,7 +98,7 @@
   }
   @media (hover: hover) {
     .tool:not(:disabled):hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-subtle);
     }
   }
   @media (max-width: 899px) {

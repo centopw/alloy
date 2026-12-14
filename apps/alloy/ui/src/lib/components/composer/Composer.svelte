@@ -914,7 +914,7 @@
   /* Dropping a file lights the field so the destination is obvious before the drop lands. */
   .composer.dropped .field {
     border-color: var(--alloy-color-accent-primary);
-    background: var(--alloy-glass-sheen), var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
   }
   .staged-hint {
     color: var(--alloy-color-text-muted);
@@ -927,8 +927,8 @@
     gap: var(--alloy-spacing-scale-2);
     margin-bottom: var(--alloy-spacing-scale-2);
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
-    background: var(--alloy-glass-fill-strong);
-    border: 1px solid var(--alloy-glass-rim);
+    background: var(--alloy-color-surface-elevated);
+    border: 1px solid var(--alloy-color-border-hairline);
     border-radius: var(--alloy-radii-2xl);
   }
   .picture {
@@ -994,8 +994,8 @@
     justify-content: space-between;
     gap: var(--alloy-spacing-scale-3);
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
-    background: var(--alloy-glass-fill-strong);
-    border: 1px solid var(--alloy-glass-rim);
+    background: var(--alloy-color-surface-elevated);
+    border: 1px solid var(--alloy-color-border-hairline);
     border-bottom: 0;
     border-radius: var(--alloy-radii-2xl) var(--alloy-radii-2xl) 0 0;
     color: var(--alloy-color-text-muted);
@@ -1123,7 +1123,7 @@
   }
   @media (hover: hover) {
     .round:hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-subtle);
       color: var(--alloy-color-text-primary);
     }
   }

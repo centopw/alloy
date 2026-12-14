@@ -115,8 +115,8 @@ pub fn alloy_light() -> Theme {
                 }),
                 size: Some(FontSizeTokens {
                     xs: Some("12px".into()),
-                    sm: Some("14px".into()),
-                    base: Some("15px".into()),
+                    sm: Some("13px".into()),
+                    base: Some("14px".into()),
                     lg: Some("16px".into()),
                     xl: Some("20px".into()),
                     xxl: Some("28px".into()),
@@ -318,8 +318,8 @@ pub fn alloy_dark() -> Theme {
                 }),
                 size: Some(FontSizeTokens {
                     xs: Some("12px".into()),
-                    sm: Some("14px".into()),
-                    base: Some("15px".into()),
+                    sm: Some("13px".into()),
+                    base: Some("14px".into()),
                     lg: Some("16px".into()),
                     xl: Some("20px".into()),
                     xxl: Some("28px".into()),

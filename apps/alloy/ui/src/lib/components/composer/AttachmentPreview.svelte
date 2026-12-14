@@ -210,7 +210,7 @@
     min-height: 180px;
     border-radius: var(--alloy-radii-xl);
     overflow: hidden;
-    background: var(--alloy-glass-control);
+    background: var(--alloy-color-surface-subtle);
   }
   .preview img,
   .preview video {
@@ -273,7 +273,7 @@
     place-items: center;
   }
   .round:hover {
-    background: var(--alloy-glass-control);
+    background: var(--alloy-color-surface-subtle);
   }
   .round:disabled {
     opacity: 0.4;

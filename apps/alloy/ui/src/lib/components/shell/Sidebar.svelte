@@ -1022,11 +1022,11 @@
   }
   @media (hover: hover) {
     .network:not([aria-pressed='true']):hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-subtle);
     }
   }
   .network:not([aria-pressed='true']):active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
   }
   .network[aria-pressed='true'] {
     background: var(--alloy-color-accent-subtle);
@@ -1111,7 +1111,7 @@
     padding: 0 var(--alloy-spacing-scale-2);
     border: 1px solid var(--alloy-chat-rim);
     border-radius: var(--alloy-radii-lg);
-    background: var(--alloy-glass-control);
+    background: var(--alloy-color-surface-subtle);
     color: var(--alloy-color-text-muted);
     transition:
       border-color var(--alloy-motion-duration-fast) ease,
@@ -1119,13 +1119,13 @@
   }
   @media (hover: hover) {
     .search:hover {
-      border-color: var(--alloy-glass-rim-strong);
-      background: var(--alloy-glass-control-hover);
+      border-color: var(--alloy-color-border-prominent);
+      background: var(--alloy-color-surface-hover);
     }
   }
   .search:focus-within {
     border-color: color-mix(in srgb, var(--alloy-color-accent-primary) 55%, transparent);
-    background: var(--alloy-glass-fill-strong);
+    background: var(--alloy-color-surface-elevated);
     outline: 2px solid color-mix(in srgb, var(--alloy-color-accent-primary) 18%, transparent);
     outline-offset: 0;
   }
@@ -1148,7 +1148,7 @@
   .search kbd {
     flex: none;
     padding: 3px 5px; /* token-audit: kbd chip inset, set by the 10px meta text */
-    border: 1px solid var(--alloy-glass-rim);
+    border: 1px solid var(--alloy-color-border-hairline);
     border-radius: var(--alloy-radii-sm);
     background: color-mix(in srgb, var(--alloy-color-text-primary) 4%, transparent);
     font-family: inherit;
@@ -1168,7 +1168,7 @@
     padding: 0;
     border: 1px solid var(--alloy-chat-rim);
     border-radius: var(--alloy-radii-md);
-    background: var(--alloy-glass-control);
+    background: var(--alloy-color-surface-subtle);
     color: var(--alloy-color-text-secondary);
     cursor: pointer;
     transition:
@@ -1178,13 +1178,13 @@
   }
   @media (hover: hover) {
     .filter-open:hover {
-      border-color: var(--alloy-glass-rim-strong);
-      background: var(--alloy-glass-control-hover);
+      border-color: var(--alloy-color-border-prominent);
+      background: var(--alloy-color-surface-hover);
       color: var(--alloy-color-text-primary);
     }
   }
   .filter-open:active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
     color: var(--alloy-color-text-primary);
   }
   .filter-open.on {
@@ -1238,7 +1238,7 @@
   }
   @media (hover: hover) {
     .filter-reset:hover {
-      background: var(--alloy-glass-control-hover);
+      background: var(--alloy-color-surface-hover);
       color: var(--alloy-color-text-primary);
     }
   }
@@ -1339,7 +1339,7 @@
   .section-count {
     padding: 1px var(--alloy-spacing-scale-1);
     border-radius: var(--alloy-radii-full);
-    background: var(--alloy-glass-control);
+    background: var(--alloy-color-surface-subtle);
     font-size: var(--alloy-typography-size-xs);
     font-weight: var(--alloy-typography-weight-semibold);
     letter-spacing: 0;
@@ -1396,7 +1396,7 @@
   }
   @media (hover: hover) {
     button.row:hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-subtle);
     }
   }
   /* Selected chat row (ADR 0023): warm Copper tint (`accent.subtle`) with full-contrast Ink/Paper
@@ -1522,7 +1522,7 @@
     min-height: 44px;
     padding: var(--alloy-spacing-scale-2) var(--alloy-layout-row-pad-x);
     border: 0;
-    border-radius: var(--alloy-glass-radius-control);
+    border-radius: var(--alloy-radii-md);
     background: transparent;
     color: inherit;
     font: inherit;
@@ -1531,11 +1531,11 @@
   }
   @media (hover: hover) {
     .hit:hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-subtle);
     }
   }
   .hit:active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
   }
   .hit-meta {
     display: flex;
@@ -1613,9 +1613,9 @@
     width: 28px;
     height: 28px;
     padding: 0;
-    border: 1px solid var(--alloy-glass-rim);
+    border: 1px solid var(--alloy-color-border-hairline);
     border-radius: var(--alloy-radii-full);
-    background: var(--alloy-glass-fill-strong);
+    background: var(--alloy-color-surface-elevated);
     color: var(--alloy-color-text-secondary);
     translate: 0 -50%;
     cursor: pointer;
@@ -1667,12 +1667,12 @@
   }
   @media (hover: hover) {
     .icon:hover:not(:disabled) {
-      background: var(--alloy-glass-control-hover);
+      background: var(--alloy-color-surface-hover);
       color: var(--alloy-color-text-primary);
     }
   }
   .icon:active:not(:disabled) {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
     color: var(--alloy-color-text-primary);
   }
   .icon:disabled {

@@ -451,7 +451,7 @@
     max-width: min(92vw, 1600px);
     max-height: 86vh;
     border-radius: var(--alloy-radii-lg);
-    box-shadow: var(--alloy-glass-shadow-soft);
+    box-shadow: var(--alloy-elevation-md);
     /* The picture is content, not a control: no selection handles, no drag ghost. */
     user-select: none;
     -webkit-user-drag: none;
@@ -491,14 +491,14 @@
     width: 40px;
     height: 40px;
     padding: 0;
-    border: 1px solid var(--alloy-glass-rim);
+    border: 1px solid var(--alloy-color-border-hairline);
     border-radius: var(--alloy-radii-full);
-    background: var(--alloy-glass-fill-strong);
+    background: var(--alloy-color-surface-elevated);
     color: var(--alloy-color-text-primary);
     cursor: pointer;
   }
   .control:hover {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
   }
   .control:focus-visible {
     outline: 2px solid var(--alloy-color-accent-primary);

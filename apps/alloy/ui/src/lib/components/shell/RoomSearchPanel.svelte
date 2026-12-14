@@ -247,7 +247,7 @@
     gap: var(--alloy-spacing-scale-2);
     height: var(--alloy-layout-header-height);
     padding: 0 var(--alloy-layout-gutter);
-    border-bottom: 1px solid var(--alloy-glass-rim);
+    border-bottom: 1px solid var(--alloy-color-border-hairline);
     flex-shrink: 0;
   }
 
@@ -278,12 +278,12 @@
 
   @media (hover: hover) {
     .icon-btn:hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-subtle);
       color: var(--alloy-color-text-primary);
     }
   }
   .icon-btn:active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
     color: var(--alloy-color-text-primary);
   }
 
@@ -292,7 +292,7 @@
     flex-direction: column;
     gap: var(--alloy-spacing-scale-2);
     padding: var(--alloy-spacing-scale-3) var(--alloy-layout-gutter);
-    border-bottom: 1px solid var(--alloy-glass-rim);
+    border-bottom: 1px solid var(--alloy-color-border-hairline);
     flex-shrink: 0;
   }
 
@@ -354,16 +354,16 @@
 
   @media (hover: hover) {
     .hit:hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-subtle);
     }
   }
 
   .hit:active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
   }
 
   .hit:focus-visible {
-    background: var(--alloy-glass-control);
+    background: var(--alloy-color-surface-subtle);
   }
 
   .hit:disabled {

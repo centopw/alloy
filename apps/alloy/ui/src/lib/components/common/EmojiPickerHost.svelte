@@ -206,10 +206,10 @@
     width: 360px;
     height: min(420px, calc(100vh - 16px));
     overflow: hidden;
-    border: 1px solid var(--alloy-glass-rim);
-    border-radius: var(--alloy-glass-radius-panel);
-    background: var(--alloy-glass-fill-strong);
-    box-shadow: var(--alloy-glass-shadow);
+    border: 1px solid var(--alloy-color-border-hairline);
+    border-radius: var(--alloy-radii-xl);
+    background: var(--alloy-color-surface-elevated);
+    box-shadow: var(--alloy-elevation-lg);
   }
 
   /* Phones: dimmed scrim and a bottom sheet, below the context menu layers (109/110). */
@@ -232,11 +232,11 @@
     height: 65dvh;
     max-height: calc(100dvh - var(--alloy-safe-area-top) - var(--alloy-spacing-scale-2));
     padding-bottom: var(--alloy-safe-area-bottom);
-    border: 1px solid var(--alloy-glass-rim);
+    border: 1px solid var(--alloy-color-border-hairline);
     border-bottom: 0;
-    border-radius: var(--alloy-glass-radius-panel) var(--alloy-glass-radius-panel) 0 0;
-    background: var(--alloy-glass-fill-strong);
-    box-shadow: var(--alloy-glass-shadow);
+    border-radius: var(--alloy-radii-xl) var(--alloy-radii-xl) 0 0;
+    background: var(--alloy-color-surface-elevated);
+    box-shadow: var(--alloy-elevation-lg);
     overflow: hidden;
     transition: transform var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
       height var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);

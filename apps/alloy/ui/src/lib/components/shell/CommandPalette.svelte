@@ -287,10 +287,10 @@
     flex-direction: column;
     width: min(520px, 92vw);
     max-height: 82dvh;
-    background: var(--alloy-glass-fill-strong);
-    border: 1px solid var(--alloy-glass-rim);
-    border-radius: var(--alloy-glass-radius-shell);
-    box-shadow: var(--alloy-glass-shadow);
+    background: var(--alloy-color-surface-elevated);
+    border: 1px solid var(--alloy-color-border-hairline);
+    border-radius: var(--alloy-radii-xl);
+    box-shadow: var(--alloy-elevation-lg);
     overflow: hidden;
   }
   .bar {
@@ -299,7 +299,7 @@
     flex-shrink: 0;
     gap: var(--alloy-spacing-scale-2);
     padding-left: var(--alloy-layout-gutter);
-    border-bottom: 1px solid var(--alloy-glass-rim);
+    border-bottom: 1px solid var(--alloy-color-border-hairline);
   }
   .search-icon {
     display: inline-flex;
@@ -346,7 +346,7 @@
   .section-count {
     padding: 1px var(--alloy-spacing-scale-1);
     border-radius: var(--alloy-radii-full);
-    background: var(--alloy-glass-control);
+    background: var(--alloy-color-surface-subtle);
     font-size: var(--alloy-typography-size-xs);
     font-weight: var(--alloy-typography-weight-semibold);
     letter-spacing: 0;
@@ -427,11 +427,11 @@
   }
   .option.sel,
   .option:active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
   }
   @media (hover: hover) {
     .option:hover {
-      background: var(--alloy-glass-control-hover);
+      background: var(--alloy-color-surface-hover);
     }
   }
   .none {
@@ -446,7 +446,7 @@
     align-items: center;
     gap: var(--alloy-spacing-scale-4);
     padding: var(--alloy-spacing-scale-2) var(--alloy-layout-gutter);
-    border-top: 1px solid var(--alloy-glass-rim);
+    border-top: 1px solid var(--alloy-color-border-hairline);
     color: var(--alloy-color-text-muted);
     font-size: var(--alloy-typography-size-xs);
   }
@@ -474,12 +474,12 @@
   }
   @media (hover: hover) {
     .back:hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-subtle);
       color: var(--alloy-color-text-primary);
     }
   }
   .back:active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
     color: var(--alloy-color-text-primary);
   }
   .back:focus-visible {
