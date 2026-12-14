@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { ProgressBar } from '$lib/components/common';
-  import Icon from '$lib/icons/Icon.svelte';
+  import { IconButton, ProgressBar } from '$lib/components/common';
   import { X } from '$lib/icons';
   import { contextmenu } from '$lib/platform/contextmenu';
   import type { MenuItem } from '$lib/stores/contextmenu.svelte';
@@ -121,15 +120,13 @@
       <button type="button" class="action" onclick={() => void updatesStore.primary()}>{copy.action}</button>
     {/if}
     {#if !updatesStore.busy}
-      <button
-        type="button"
-        class="dismiss"
-        aria-label={t('update-notice-remind-me-later')}
-        data-tooltip={t('update-notice-remind-me-later')}
+      <IconButton
+        icon={X}
+        iconSize={16}
+        ariaLabel={t('update-notice-remind-me-later')}
+        tooltip={t('update-notice-remind-me-later')}
         onclick={() => updatesStore.remindLater()}
-      >
-        <Icon icon={X} size={16} />
-      </button>
+      />
     {/if}
     {#if updatesStore.phase === 'downloading'}
       <ProgressBar
@@ -213,30 +210,18 @@
     font-size: var(--alloy-typography-size-xs);
   }
 
-  .action,
-  .dismiss {
+  .action {
     flex: none;
     min-height: 36px;
+    padding: 0 var(--alloy-spacing-scale-2);
     border: 0;
     border-radius: var(--alloy-radii-md);
     background: transparent;
-    font: inherit;
-    cursor: pointer;
-  }
-
-  .action {
-    padding: 0 var(--alloy-spacing-scale-2);
     color: var(--alloy-color-text-link);
+    font: inherit;
     font-size: var(--alloy-typography-size-sm);
     font-weight: var(--alloy-typography-weight-semibold);
-  }
-
-  .dismiss {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 36px;
-    color: var(--alloy-color-text-muted);
+    cursor: pointer;
   }
 
   /* A narrow chat list cannot hold the title, the second line and a labelled action at once; the
@@ -256,25 +241,16 @@
       padding: var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-1)
         var(--alloy-layout-row-pad-x);
     }
-    .action,
-    .dismiss {
+    .action {
       min-height: 44px;
-    }
-    .dismiss {
-      min-width: 44px;
     }
     .detail {
       display: block;
     }
   }
 
-  .action:hover,
-  .dismiss:hover {
+  .action:hover {
     background: var(--alloy-color-surface-hover);
-  }
-
-  .dismiss:hover {
-    color: var(--alloy-color-text-primary);
   }
 
   .notice :global(.notice-progress) {
@@ -284,8 +260,7 @@
   }
 
   .body:focus-visible,
-  .action:focus-visible,
-  .dismiss:focus-visible {
+  .action:focus-visible {
     outline: 2px solid var(--alloy-color-accent-primary);
     outline-offset: -2px;
   }
