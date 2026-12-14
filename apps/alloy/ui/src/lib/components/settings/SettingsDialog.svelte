@@ -14,6 +14,7 @@
   } from '$lib/icons';
   import { pushBack } from '$lib/platform/backstack';
   import { handleModalTabKey } from '$lib/platform/focusTrap';
+  import { portal } from '$lib/platform/portal';
   import { session } from '$lib/stores/session.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import {
@@ -211,6 +212,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="backdrop"
+    use:portal
     onclick={(e) => {
       if (e.target === e.currentTarget) onclose();
     }}

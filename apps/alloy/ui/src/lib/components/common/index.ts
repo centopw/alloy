@@ -4,6 +4,7 @@ export { default as Toggle } from './Toggle.svelte';
 export { default as SegmentedControl } from './SegmentedControl.svelte';
 export { default as Badge } from './Badge.svelte';
 export { default as Button, type ButtonVariant } from './Button.svelte';
+export { default as BottomSheet } from './BottomSheet.svelte';
 export { default as Modal } from './Modal.svelte';
 export { default as Select, type SelectOption } from './Select.svelte';
 export { default as TextField } from './TextField.svelte';
