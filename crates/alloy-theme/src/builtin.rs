@@ -27,7 +27,7 @@ pub fn alloy_light() -> Theme {
                 text: Some(TextColors {
                     primary: Some("#17191c".into()),
                     secondary: Some("#4a4e53".into()),
-                    muted: Some("#666b70".into()),
+                    muted: Some("#62676c".into()),
                     // Copper is never ordinary text on Paper (1.90:1); links and accent text use
                     // the deep copper tone, which clears 4.5:1 on every light surface.
                     link: Some("#8a501d".into()),
@@ -91,7 +91,7 @@ pub fn alloy_light() -> Theme {
                 border: Some(BorderColors {
                     // The brand hairline (#DEDDD8).
                     subtle: Some("#deddd8".into()),
-                    prominent: Some("#cfcec8".into()),
+                    prominent: Some("#8e8d89".into()),
                     floating: Some("#deddd8".into()),
                     hairline: Some("#deddd8".into()),
                 }),
@@ -295,7 +295,7 @@ pub fn alloy_dark() -> Theme {
                 }),
                 border: Some(BorderColors {
                     subtle: Some("#2e3034".into()),
-                    prominent: Some("#3d4045".into()),
+                    prominent: Some("#747679".into()),
                     floating: Some("#36393e".into()),
                     hairline: Some("#2e3034".into()),
                 }),
@@ -436,7 +436,7 @@ pub fn alloy_amoled() -> Theme {
         }
         if let Some(border) = &mut color.border {
             border.subtle = Some("#1f2124".into());
-            border.prominent = Some("#2e3034".into());
+            border.prominent = Some("#646669".into());
             border.hairline = Some("#1f2124".into());
         }
         if let Some(bubble) = &mut color.bubble

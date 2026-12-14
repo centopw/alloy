@@ -20,7 +20,7 @@
       "text": {
         "primary": "#17191c",
         "secondary": "#4a4e53",
-        "muted": "#666b70",
+        "muted": "#62676c",
         "link": "#8a501d",
         "on_accent": "#17191c"
       },
@@ -72,7 +72,7 @@
       },
       "border": {
         "subtle": "#deddd8",
-        "prominent": "#cfcec8",
+        "prominent": "#8e8d89",
         "floating": "#deddd8",
         "hairline": "#deddd8"
       },

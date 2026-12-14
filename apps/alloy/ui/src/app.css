@@ -53,7 +53,7 @@
   --destructive-foreground: var(--alloy-danger-text);
 
   --border: var(--alloy-color-border-subtle);
-  --input: var(--alloy-color-border-subtle);
+  --input: var(--alloy-color-border-prominent);
   --ring: var(--alloy-color-accent-primary);
 
   /* Charts reuse the deterministic sender palette so a chart series matches its sender colour. */

@@ -856,6 +856,23 @@ impl ThemeResolver {
             4.5,
         );
 
+        // Resting form control borders and unchecked switch tracks are non-text UI boundaries
+        // (WCAG 2.2 SC 1.4.11): 3.0:1 against both panel and elevated surfaces.
+        c.pair(
+            "border_prominent_on_panel",
+            "color.border.prominent",
+            "color.surface.panel",
+            3.0,
+            4.5,
+        );
+        c.pair(
+            "border_prominent_on_elevated",
+            "color.border.prominent",
+            "color.surface.elevated",
+            3.0,
+            4.5,
+        );
+
         // Bubble text on its own fill.
         c.pair(
             "bubble_own_text_on_background",

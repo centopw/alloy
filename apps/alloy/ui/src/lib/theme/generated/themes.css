@@ -14,7 +14,7 @@
   --alloy-color-background: #000000;
   --alloy-color-border-floating: #36393e;
   --alloy-color-border-hairline: #1f2124;
-  --alloy-color-border-prominent: #2e3034;
+  --alloy-color-border-prominent: #646669;
   --alloy-color-border-subtle: #1f2124;
   --alloy-color-bubble-other-background: #16171a;
   --alloy-color-bubble-other-text: #f5f5f2;
@@ -123,7 +123,7 @@
   --alloy-color-background: #17191c;
   --alloy-color-border-floating: #36393e;
   --alloy-color-border-hairline: #2e3034;
-  --alloy-color-border-prominent: #3d4045;
+  --alloy-color-border-prominent: #747679;
   --alloy-color-border-subtle: #2e3034;
   --alloy-color-bubble-other-background: #222427;
   --alloy-color-bubble-other-text: #f5f5f2;
@@ -232,7 +232,7 @@
   --alloy-color-background: #f5f5f2;
   --alloy-color-border-floating: #deddd8;
   --alloy-color-border-hairline: #deddd8;
-  --alloy-color-border-prominent: #cfcec8;
+  --alloy-color-border-prominent: #8e8d89;
   --alloy-color-border-subtle: #deddd8;
   --alloy-color-bubble-other-background: #efeeea;
   --alloy-color-bubble-other-text: #17191c;
@@ -263,7 +263,7 @@
   --alloy-color-surface-panel: #ffffff;
   --alloy-color-surface-subtle: #efeeea;
   --alloy-color-text-link: #8a501d;
-  --alloy-color-text-muted: #666b70;
+  --alloy-color-text-muted: #62676c;
   --alloy-color-text-on-accent: #17191c;
   --alloy-color-text-primary: #17191c;
   --alloy-color-text-secondary: #4a4e53;
@@ -341,7 +341,7 @@
   --alloy-color-background: #11111b;
   --alloy-color-border-floating: #36393e;
   --alloy-color-border-hairline: #2e3034;
-  --alloy-color-border-prominent: #3b3d57;
+  --alloy-color-border-prominent: #6e7083;
   --alloy-color-border-subtle: #26273b;
   --alloy-color-bubble-other-background: #1e1e2e;
   --alloy-color-bubble-other-text: #cdd6f4;
@@ -450,7 +450,7 @@
   --alloy-color-background: #000000;
   --alloy-color-border-floating: #36393e;
   --alloy-color-border-hairline: #1f2124;
-  --alloy-color-border-prominent: #1e2c3a;
+  --alloy-color-border-prominent: #5d6872;
   --alloy-color-border-subtle: #111922;
   --alloy-color-bubble-other-background: #0c1218;
   --alloy-color-bubble-other-text: #f0fdfa;
@@ -559,7 +559,7 @@
   --alloy-color-background: #141521;
   --alloy-color-border-floating: #36393e;
   --alloy-color-border-hairline: #2e3034;
-  --alloy-color-border-prominent: #3b3f61;
+  --alloy-color-border-prominent: #6d708a;
   --alloy-color-border-subtle: #262940;
   --alloy-color-bubble-other-background: #202235;
   --alloy-color-bubble-other-text: #f8f8f2;
@@ -668,7 +668,7 @@
   --alloy-color-background: #0b1612;
   --alloy-color-border-floating: #36393e;
   --alloy-color-border-hairline: #2e3034;
-  --alloy-color-border-prominent: #2d4f42;
+  --alloy-color-border-prominent: #627b71;
   --alloy-color-border-subtle: #1a2f27;
   --alloy-color-bubble-other-background: #152620;
   --alloy-color-bubble-other-text: #ecfdf5;
@@ -777,7 +777,7 @@
   --alloy-color-background: #0b132b;
   --alloy-color-border-floating: #36393e;
   --alloy-color-border-hairline: #2e3034;
-  --alloy-color-border-prominent: #334155;
+  --alloy-color-border-prominent: #687281;
   --alloy-color-border-subtle: #1e293b;
   --alloy-color-bubble-other-background: #1c2541;
   --alloy-color-bubble-other-text: #f8fafc;
@@ -886,7 +886,7 @@
   --alloy-color-background: #141923;
   --alloy-color-border-floating: #36393e;
   --alloy-color-border-hairline: #2e3034;
-  --alloy-color-border-prominent: #334155;
+  --alloy-color-border-prominent: #6e7886;
   --alloy-color-border-subtle: #232c3d;
   --alloy-color-bubble-other-background: #1e2636;
   --alloy-color-bubble-other-text: #eceff4;
@@ -995,7 +995,7 @@
   --alloy-color-background: #12101b;
   --alloy-color-border-floating: #36393e;
   --alloy-color-border-hairline: #2e3034;
-  --alloy-color-border-prominent: #403d52;
+  --alloy-color-border-prominent: #726f7f;
   --alloy-color-border-subtle: #26233a;
   --alloy-color-bubble-other-background: #1f1d2e;
   --alloy-color-bubble-other-text: #e0def4;
@@ -1104,7 +1104,7 @@
   --alloy-color-background: #f5f0e6;
   --alloy-color-border-floating: #cfc3ae;
   --alloy-color-border-hairline: #deddd8;
-  --alloy-color-border-prominent: #cfc3ae;
+  --alloy-color-border-prominent: #908879;
   --alloy-color-border-subtle: #e2d9c8;
   --alloy-color-bubble-other-background: #ede7da;
   --alloy-color-bubble-other-text: #1c1917;
@@ -1213,7 +1213,7 @@
   --alloy-color-background: #13131f;
   --alloy-color-border-floating: #36393e;
   --alloy-color-border-hairline: #2e3034;
-  --alloy-color-border-prominent: #3b3e5e;
+  --alloy-color-border-prominent: #6f7188;
   --alloy-color-border-subtle: #24263b;
   --alloy-color-bubble-other-background: #1f2033;
   --alloy-color-bubble-other-text: #f8fafc;

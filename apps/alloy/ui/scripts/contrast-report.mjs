@@ -8,7 +8,7 @@
  * filter can hand to the pane.
  *
  *   node scripts/contrast-report.mjs          # markdown table on stdout
- *   node scripts/contrast-report.mjs --check  # exit 1 if secondary text drops below 4.5:1
+ *   node scripts/contrast-report.mjs --check  # exit 1 if text < 4.5:1 or control borders < 3.0:1
  *
  * The blur and saturate(140-160%) filters shift the bloom in practice; this is a bound, not a
  * screenshot. Recorded in docs/decisions/0014-contrast.md.
@@ -21,11 +21,15 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const themesDir = resolve(__dirname, '../../../../packages/themes');
 const check = process.argv.includes('--check');
 
-const THEMES = [
-  { id: 'alloy-light', label: 'Light' },
-  { id: 'alloy-dark', label: 'Dark' },
-  { id: 'alloy-amoled', label: 'AMOLED' },
-];
+const THEMES = fs
+  .readdirSync(themesDir)
+  .filter((file) => file.endsWith('.json'))
+  .sort()
+  .map((file) => {
+    const id = file.replace(/\.json$/, '');
+    const raw = JSON.parse(fs.readFileSync(resolve(themesDir, file), 'utf8'));
+    return { id, label: raw.name || id };
+  });
 
 /** @param {string} hex */
 function rgb(hex) {
@@ -131,6 +135,23 @@ for (const { id, label } of THEMES) {
 
   const rimValue = ratio(rim, chat);
   rows.push([label, 'hairline (chat-rim) on conversation', fmt(rimValue)]);
+
+  // Non-text UI control boundaries (WCAG 2.2 SC 1.4.11): border.prominent must clear 3.0:1
+  // against both surface.panel and surface.elevated.
+  const elevated = rgb(color.surface.elevated);
+  const borderProminent = rgb(color.border.prominent);
+  for (const [surfaceName, surface] of [
+    ['surface.panel', panel],
+    ['surface.elevated', elevated],
+  ]) {
+    const value = ratio(borderProminent, surface);
+    rows.push([label, `border.prominent on ${surfaceName}`, fmt(value)]);
+    if (value < 3.0) {
+      failures.push(
+        `${label}: border.prominent on ${surfaceName} is ${fmt(value)}:1 (needs 3.0:1)`,
+      );
+    }
+  }
 }
 
 console.log('| Theme | Pair | Ratio |');
@@ -143,5 +164,7 @@ if (check) {
     for (const failure of failures) console.error(`- ${failure}`);
     process.exit(1);
   }
-  console.log('\nAll secondary/muted text pairs clear 4.5:1.');
+  console.log(
+    '\nAll secondary/muted text pairs clear 4.5:1 and prominent control borders clear 3.0:1 across all themes.',
+  );
 }

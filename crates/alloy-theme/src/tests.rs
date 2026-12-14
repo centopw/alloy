@@ -510,6 +510,8 @@ fn test_extended_contrast_pairs_are_reported() {
         "text_primary_on_status_sending_bg",
         "text_primary_on_status_failed_bg",
         "text_primary_on_status_sent_bg",
+        "border_prominent_on_panel",
+        "border_prominent_on_elevated",
     ];
     for name in expected {
         assert!(
@@ -548,6 +550,28 @@ fn test_muted_text_regression_is_caught_on_every_surface() {
     assert!(
         failures.contains(&"text_muted_on_chrome_worst".to_string()),
         "the worst-case chrome pair must catch muted text too, got {:?}",
+        failures
+    );
+}
+
+#[test]
+fn test_prominent_border_regression_is_caught() {
+    let failures = light_failures(|theme| {
+        if let Some(color) = &mut theme.tokens.color
+            && let Some(border) = &mut color.border
+        {
+            // Previous alloy-light prominent border (#cfcec8) measured 1.58:1 on white panel/elevated.
+            border.prominent = Some("#cfcec8".into());
+        }
+    });
+    assert!(
+        failures.contains(&"border_prominent_on_panel".to_string()),
+        "prominent border below 3.0:1 on panel must fail, got {:?}",
+        failures
+    );
+    assert!(
+        failures.contains(&"border_prominent_on_elevated".to_string()),
+        "prominent border below 3.0:1 on elevated must fail, got {:?}",
         failures
     );
 }
