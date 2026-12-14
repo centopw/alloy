@@ -102,7 +102,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Envelope, ConnectorError> {
 /// Reads the current state of `session` into an envelope.
 pub(crate) async fn snapshot(
     session: &MemorySession,
-    peers: &PeerCache,
+    peers: PeerCache,
     myself: Option<&SelfProfile>,
     dc_ids: &BTreeSet<i32>,
 ) -> Result<Envelope, ConnectorError> {
@@ -141,7 +141,7 @@ pub(crate) async fn snapshot(
             peer_infos,
             updates_state,
         },
-        peers: peers.clone(),
+        peers,
         myself: myself.cloned(),
     })
 }
@@ -250,7 +250,7 @@ mod tests {
 
         let mut dc_ids = BTreeSet::new();
         dc_ids.insert(2);
-        let first = snapshot(&session, &peers, Some(&myself), &dc_ids)
+        let first = snapshot(&session, peers.clone(), Some(&myself), &dc_ids)
             .await
             .expect("snapshot");
         let bytes = encode(&first).expect("encode");
@@ -286,7 +286,7 @@ mod tests {
 
         let mut dc_ids = BTreeSet::new();
         dc_ids.insert(2);
-        let envelope = snapshot(&session, &PeerCache::new(), None, &dc_ids)
+        let envelope = snapshot(&session, PeerCache::new(), None, &dc_ids)
             .await
             .expect("snapshot");
 
