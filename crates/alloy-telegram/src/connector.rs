@@ -1627,8 +1627,10 @@ impl Connector for TelegramConnector {
             folder = 1;
             position = None;
         };
-        if self.shared.is_dirty_or_dc_changed()
-            && let Err(error) = self.shared.emit_session().await
+        if let Err(error) = self
+            .shared
+            .flush_session_after_list_chats_page(next_cursor.is_none())
+            .await
         {
             debug!(error = %error, "cannot emit the telegram session after listing chats");
         }
@@ -2354,10 +2356,43 @@ impl Shared {
         self.dirty.store(true, Ordering::SeqCst);
     }
 
+    /// Returns `true` if any DC auth key in `MemorySession` has changed since the last emitted
+    /// `SessionUpdated`.
+    pub(crate) fn dc_changed(&self) -> bool {
+        self.current_dc_keys() != *lock(&self.last_dc_keys)
+    }
+
     /// Returns `true` if any local session state or any DC auth key in `MemorySession` has changed
     /// since the last emitted `SessionUpdated`.
     pub(crate) fn is_dirty_or_dc_changed(&self) -> bool {
-        self.dirty.load(Ordering::SeqCst) || self.current_dc_keys() != *lock(&self.last_dc_keys)
+        self.dirty.load(Ordering::SeqCst) || self.dc_changed()
+    }
+
+    /// Returns `true` when `list_chats` should flush a session snapshot after a dialog page.
+    ///
+    /// Intermediate pages defer snapshots until the final page (`is_final_page`), a due
+    /// checkpoint ([`CHECKPOINT_INTERVAL`]), or a DC auth key change ([`Self::dc_changed`]).
+    pub(crate) fn should_emit_after_list_chats_page(&self, is_final_page: bool) -> bool {
+        let dc_changed = self.dc_changed();
+        if dc_changed {
+            return true;
+        }
+        self.dirty.load(Ordering::SeqCst) && (is_final_page || self.checkpoint_due())
+    }
+
+    /// Emits a session snapshot after a `list_chats` page if a flush condition holds.
+    ///
+    /// Skipped intermediate pages leave `dirty` set so the background update pump checkpoint
+    /// timer and [`TelegramConnector::stop`] still flush newly cached peers.
+    pub(crate) async fn flush_session_after_list_chats_page(
+        &self,
+        is_final_page: bool,
+    ) -> Result<bool, ConnectorError> {
+        if !self.should_emit_after_list_chats_page(is_final_page) {
+            return Ok(false);
+        }
+        self.emit_session().await?;
+        Ok(true)
     }
 
     fn current_dc_keys(&self) -> Vec<(i32, Option<[u8; 256]>)> {
@@ -2381,7 +2416,7 @@ impl Shared {
         let peers = self.peers_snapshot();
         let myself = self.self_profile();
         let dc_ids = lock(&self.dc_ids).clone();
-        let envelope = session::snapshot(&self.session, &peers, myself.as_ref(), &dc_ids).await?;
+        let envelope = session::snapshot(&self.session, peers, myself.as_ref(), &dc_ids).await?;
         Ok(SessionBlob::new(session::encode(&envelope)?))
     }
 
@@ -4264,5 +4299,268 @@ mod tests {
             "at most one event per 250 ms tick plus the final one, got {} over {elapsed:?}: {events:?}",
             events.len()
         );
+    }
+
+    #[tokio::test]
+    async fn list_chats_defers_intermediate_pages_and_emits_once_on_final_page() {
+        let connector = TelegramConnector::new(TelegramConfig::new(1, "0".repeat(32)));
+        let (tx, mut rx) = mpsc::channel(32);
+        connector.shared.set_sink(Some(tx));
+        connector.shared.emit_session().await.expect("initial emit");
+        let _ = rx.try_recv().expect("initial SessionUpdated");
+
+        // Intermediate pages mutate peers, skip SessionUpdated, and leave dirty set.
+        for page in 0..3 {
+            connector
+                .shared
+                .insert_peer(PeerKindTag::User, 1_000 + page, 10 + page);
+            let emitted = connector
+                .shared
+                .flush_session_after_list_chats_page(false)
+                .await
+                .expect("intermediate flush");
+            assert!(
+                !emitted,
+                "intermediate page {page} must defer session snapshot"
+            );
+            assert!(
+                connector.shared.is_dirty_or_dc_changed(),
+                "dirty must stay set after skipped intermediate page"
+            );
+            assert!(
+                rx.try_recv().is_err(),
+                "no SessionUpdated may be emitted on intermediate page {page}"
+            );
+        }
+
+        // Final page (next_cursor.is_none()) emits once with all accumulated peers.
+        connector.shared.insert_peer(PeerKindTag::User, 2_000, 99);
+        let emitted = connector
+            .shared
+            .flush_session_after_list_chats_page(true)
+            .await
+            .expect("final flush");
+        assert!(emitted, "final page must emit session snapshot");
+        assert!(
+            !connector.shared.is_dirty_or_dc_changed(),
+            "dirty must clear after final page snapshot"
+        );
+
+        let ConnectorEvent::SessionUpdated { session } =
+            rx.try_recv().expect("final SessionUpdated")
+        else {
+            panic!("expected SessionUpdated on final page");
+        };
+        assert!(rx.try_recv().is_err(), "final page must emit exactly once");
+
+        let envelope = session::decode(session.as_bytes()).expect("valid blob");
+        for expected in ["u1000", "u1001", "u1002", "u2000"] {
+            assert!(
+                envelope.peers.contains_key(expected),
+                "final snapshot must contain {expected}"
+            );
+        }
+
+        // A clean final page does not emit redundantly.
+        let emitted = connector
+            .shared
+            .flush_session_after_list_chats_page(true)
+            .await
+            .expect("clean final flush");
+        assert!(!emitted, "clean final page must not emit");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn list_chats_flushes_intermediate_page_when_checkpoint_is_due() {
+        let connector = TelegramConnector::new(TelegramConfig::new(1, "0".repeat(32)));
+        let (tx, mut rx) = mpsc::channel(32);
+        connector.shared.set_sink(Some(tx));
+        connector.shared.emit_session().await.expect("initial emit");
+        let _ = rx.try_recv().expect("initial SessionUpdated");
+
+        connector.shared.insert_peer(PeerKindTag::Channel, 42, 777);
+        *lock(&connector.shared.checkpoint) = Instant::now().checked_sub(CHECKPOINT_INTERVAL);
+        assert!(connector.shared.checkpoint_due());
+
+        let emitted = connector
+            .shared
+            .flush_session_after_list_chats_page(false)
+            .await
+            .expect("checkpoint flush");
+        assert!(emitted, "due checkpoint must flush intermediate page");
+        assert!(!connector.shared.checkpoint_due());
+        assert!(!connector.shared.is_dirty_or_dc_changed());
+
+        let ConnectorEvent::SessionUpdated { session } =
+            rx.try_recv().expect("checkpoint SessionUpdated")
+        else {
+            panic!("expected SessionUpdated when checkpoint is due");
+        };
+        let envelope = session::decode(session.as_bytes()).expect("valid blob");
+        assert!(envelope.peers.contains_key("ch42"));
+
+        // Subsequent intermediate page within CHECKPOINT_INTERVAL is deferred again.
+        connector.shared.insert_peer(PeerKindTag::Channel, 43, 888);
+        let emitted = connector
+            .shared
+            .flush_session_after_list_chats_page(false)
+            .await
+            .expect("post-checkpoint intermediate flush");
+        assert!(!emitted);
+        assert!(connector.shared.is_dirty_or_dc_changed());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn list_chats_flushes_intermediate_page_immediately_on_dc_key_change() {
+        let connector = TelegramConnector::new(TelegramConfig::new(1, "0".repeat(32)));
+        let (tx, mut rx) = mpsc::channel(32);
+        connector.shared.set_sink(Some(tx));
+        connector.shared.emit_session().await.expect("initial emit");
+        let _ = rx.try_recv().expect("initial SessionUpdated");
+        assert!(!connector.shared.dc_changed());
+
+        // Mutate a DC auth key without setting `dirty`.
+        let mut dc4 = connector
+            .shared
+            .session
+            .dc_option(4)
+            .expect("dc_option")
+            .expect("dc 4");
+        dc4.auth_key = Some([11u8; 256]);
+        connector
+            .shared
+            .session
+            .set_dc_option(&dc4)
+            .await
+            .expect("set dc4 key");
+        assert!(connector.shared.dc_changed());
+        assert!(connector.shared.is_dirty_or_dc_changed());
+
+        let emitted = connector
+            .shared
+            .flush_session_after_list_chats_page(false)
+            .await
+            .expect("dc key flush");
+        assert!(emitted, "DC key change must flush immediately");
+        assert!(!connector.shared.dc_changed());
+
+        let ConnectorEvent::SessionUpdated { session } =
+            rx.try_recv().expect("dc change SessionUpdated")
+        else {
+            panic!("expected SessionUpdated on DC key change");
+        };
+        let envelope = session::decode(session.as_bytes()).expect("valid blob");
+        let dc4_saved = envelope
+            .data
+            .dc_options
+            .iter()
+            .find(|option| option.id == 4)
+            .expect("dc 4 recorded");
+        assert_eq!(dc4_saved.auth_key, Some([11u8; 256]));
+    }
+
+    #[tokio::test]
+    async fn list_chats_50_page_sync_reduces_snapshots_and_peer_lookups_from_quadratic_to_linear() {
+        const PAGES: usize = 50;
+        const PEERS_PER_PAGE: usize = 100;
+        const TOTAL_PEERS: usize = PAGES * PEERS_PER_PAGE;
+
+        let connector = TelegramConnector::new(TelegramConfig::new(1, "0".repeat(32)));
+        let (tx, mut rx) = mpsc::channel(PAGES + 4);
+        connector.shared.set_sink(Some(tx));
+        connector.shared.emit_session().await.expect("initial emit");
+        let _ = rx.try_recv().expect("initial SessionUpdated");
+
+        for page in 0..PAGES {
+            let mut infos = Vec::with_capacity(PEERS_PER_PAGE);
+            for offset in 0..PEERS_PER_PAGE {
+                let bare_id = (page * PEERS_PER_PAGE + offset + 1) as i64;
+                let auth = bare_id * 31;
+                connector
+                    .shared
+                    .insert_peer(PeerKindTag::User, bare_id, auth);
+                infos.push(PeerInfo::User {
+                    id: bare_id,
+                    auth: Some(PeerAuth::from_hash(auth)),
+                    bot: Some(false),
+                    is_self: Some(false),
+                });
+            }
+            connector
+                .shared
+                .session
+                .cache_peers(infos)
+                .await
+                .expect("cache page peers");
+
+            let is_final_page = page + 1 == PAGES;
+            let _ = connector
+                .shared
+                .flush_session_after_list_chats_page(is_final_page)
+                .await
+                .expect("page flush");
+        }
+
+        let mut emitted_sessions = 0usize;
+        let mut total_peer_lookups = 0usize;
+        let mut last_peer_count = 0usize;
+        while let Ok(event) = rx.try_recv() {
+            if let ConnectorEvent::SessionUpdated { session } = event {
+                emitted_sessions += 1;
+                let envelope = session::decode(session.as_bytes()).expect("valid blob");
+                // Each PeerInfo in the snapshot is populated by one `session.peer(id).await`.
+                total_peer_lookups += envelope.data.peer_infos.len();
+                last_peer_count = envelope.peers.len();
+            }
+        }
+
+        let quadratic_baseline_emissions = PAGES;
+        let quadratic_baseline_peer_lookups = PAGES * (PAGES + 1) / 2 * PEERS_PER_PAGE;
+
+        assert_eq!(
+            emitted_sessions, 1,
+            "50-page sync must emit once instead of {quadratic_baseline_emissions} times"
+        );
+        assert_eq!(
+            total_peer_lookups, TOTAL_PEERS,
+            "50-page sync must perform O(P) ({TOTAL_PEERS}) peer lookups instead of O(P^2) ({quadratic_baseline_peer_lookups})"
+        );
+        assert!(total_peer_lookups < quadratic_baseline_peer_lookups);
+        assert_eq!(last_peer_count, TOTAL_PEERS);
+    }
+
+    #[tokio::test]
+    async fn stop_flushes_dirty_peers_left_by_truncated_paginated_sync() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        let (tx, mut rx) = mpsc::channel(32);
+        connector.start(tx).await.expect("start");
+        // Drain initial Connecting + SessionUpdated.
+        let _ = rx.recv().await;
+        let _ = rx.recv().await;
+
+        // Simulate a paginated sync that stops with next_cursor.is_some() (e.g. MAX_SYNC_PAGES or
+        // network error).
+        connector.shared.insert_peer(PeerKindTag::User, 9_001, 4242);
+        let emitted = connector
+            .shared
+            .flush_session_after_list_chats_page(false)
+            .await
+            .expect("truncated intermediate page");
+        assert!(!emitted);
+        assert!(connector.shared.is_dirty_or_dc_changed());
+
+        connector.stop().await.expect("stop");
+
+        let mut flushed = None;
+        while let Ok(event) = rx.try_recv() {
+            if let ConnectorEvent::SessionUpdated { session } = event {
+                flushed = Some(session);
+            }
+        }
+        let session = flushed.expect("stop() must flush deferred peers");
+        let envelope = session::decode(session.as_bytes()).expect("valid blob");
+        assert!(envelope.peers.contains_key("u9001"));
     }
 }
