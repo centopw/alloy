@@ -1,0 +1,42 @@
+name: Setup Android SDK and NDK
+description: Install Java, Android SDK platform/build-tools, and NDK, and export NDK_HOME
+
+inputs:
+  java-version:
+    description: Temurin Java version to install
+    required: false
+    default: '17'
+  platform:
+    description: Android SDK platform package name
+    required: false
+    default: android-35
+  build-tools:
+    description: Android SDK build-tools version
+    required: false
+    default: '35.0.0'
+  ndk-version:
+    description: Android NDK version
+    required: false
+    default: '27.0.12077973'
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Java ${{ inputs.java-version }}
+      uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: ${{ inputs.java-version }}
+        cache: gradle
+
+    - name: Install Android SDK packages and NDK
+      shell: bash
+      env:
+        ANDROID_PLATFORM: ${{ inputs.platform }}
+        ANDROID_BUILD_TOOLS: ${{ inputs.build-tools }}
+        ANDROID_NDK_VERSION: ${{ inputs.ndk-version }}
+      run: |
+        SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        yes | "$SDKM" --licenses > /dev/null || true
+        "$SDKM" "platforms;${ANDROID_PLATFORM}" "build-tools;${ANDROID_BUILD_TOOLS}" "ndk;${ANDROID_NDK_VERSION}"
+        echo "NDK_HOME=$ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"

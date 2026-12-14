@@ -8,8 +8,8 @@
 # minutes from scratch (measured: macOS x64 `Finished release profile in 25m 01s`).
 #
 # Rules, in order of confidence:
-#   1. Caches written by a tag run (ref refs/tags/*) can only ever be read by later runs of the
-#      same tag. They are dead weight after the release; delete them.
+#   1. Caches written by a tag run (ref refs/tags/* or refs/heads/refs/tags/*) can only ever be
+#      read by later runs of the same tag. They are dead weight after the release; delete them.
 #   2. When several entries share the same key family (the key with its trailing content hashes
 #      removed), keep the newest and delete the rest. The older entries are superseded by cargo's
 #      own fingerprinting and only consume budget.
@@ -58,7 +58,7 @@ delete = []
 for c in caches:
     ref = c.get("ref") or ""
     reason = None
-    if ref.startswith("refs/tags/"):
+    if ref.startswith(("refs/tags/", "refs/heads/refs/tags/")):
         reason = "tag-scoped cache is unreadable outside that tag"
     elif newest[family(c["key"])] != c["id"]:
         reason = "superseded by a newer cache of the same family"

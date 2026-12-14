@@ -20,6 +20,102 @@ env:
   UI_DIR: apps/alloy/ui
 
 jobs:
+  changes:
+    name: Detect Changed Subsystems
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      sidecar: ${{ steps.filter.outputs.sidecar }}
+      ui: ${{ steps.filter.outputs.ui }}
+      android: ${{ steps.filter.outputs.android }}
+      all: ${{ steps.filter.outputs.all }}
+    steps:
+      - name: Checkout repository
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          rust=false
+          sidecar=false
+          ui=false
+          android=false
+          all=false
+
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            all=true
+          else
+            if ! changed_files="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" 2>/dev/null)"; then
+              if ! changed_files="$(git diff --name-only "${BASE_SHA}..${HEAD_SHA}" 2>/dev/null)"; then
+                echo "Unable to diff PR commits; running all CI jobs."
+                all=true
+                changed_files=""
+              fi
+            fi
+
+            while IFS= read -r file; do
+              [ -n "$file" ] || continue
+              echo "changed: $file"
+              case "$file" in
+                .github/workflows/*|.github/actions/*|Cargo.toml|Cargo.lock|apps/alloy/src-tauri/tauri.conf.json)
+                  all=true
+                  ;;
+                apps/alloy/src-tauri/gen/android/*|fastlane/*)
+                  android=true
+                  ;;
+                crates/*|apps/alloy/src-tauri/*|rust-toolchain.toml|.cargo/*)
+                  rust=true
+                  android=true
+                  ;;
+                rustfmt.toml|clippy.toml|deny.toml|packages/hello-plugin/*)
+                  rust=true
+                  ;;
+                sidecars/alloy-meta/*)
+                  sidecar=true
+                  ;;
+                apps/alloy/ui/*)
+                  ui=true
+                  ;;
+                apps/alloy/package.json|apps/alloy/pnpm-lock.yaml)
+                  ui=true
+                  android=true
+                  ;;
+                packages/themes/*)
+                  rust=true
+                  ui=true
+                  ;;
+                schemas/*)
+                  rust=true
+                  sidecar=true
+                  ui=true
+                  ;;
+              esac
+            done <<< "$changed_files"
+          fi
+
+          if [ "$all" = "true" ]; then
+            rust=true
+            sidecar=true
+            ui=true
+            android=true
+          fi
+
+          {
+            echo "rust=$rust"
+            echo "sidecar=$sidecar"
+            echo "ui=$ui"
+            echo "android=$android"
+            echo "all=$all"
+          } | tee -a "$GITHUB_OUTPUT"
+
   commits:
     name: Conventional Commits
     runs-on: ubuntu-latest
@@ -41,6 +137,8 @@ jobs:
 
   fmt:
     name: Rustfmt
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -55,6 +153,8 @@ jobs:
 
   clippy-test:
     name: Clippy & Tests (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.sidecar == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -71,10 +171,7 @@ jobs:
 
       - name: Install Tauri system libraries (Linux)
         if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
-            libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf
+        uses: ./.github/actions/install-linux-tauri-deps
 
       - name: Cache cargo registry & targets
         uses: Swatinem/rust-cache@v2
@@ -82,29 +179,11 @@ jobs:
           shared-key: dev-${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Set up Go (Messenger sidecar)
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: sidecars/alloy-meta/go.mod
-          cache-dependency-path: sidecars/alloy-meta/go.sum
-
-      # The app build script copies `binaries/alloy-meta-<triple>` into the target dir and fails when
-      # it is missing, so the sidecar must exist before any workspace build.
       - name: Build the Messenger sidecar for this runner
-        shell: bash
-        run: |
-          triple=$(rustc --print host-tuple)
-          case "$triple" in
-            *windows*) goos=windows; ext=".exe" ;;
-            *darwin*) goos=darwin; ext="" ;;
-            *) goos=linux; ext="" ;;
-          esac
-          case "$triple" in
-            aarch64-*) goarch=arm64 ;;
-            *) goarch=amd64 ;;
-          esac
-          mkdir -p apps/alloy/src-tauri/binaries
-          ( cd sidecars/alloy-meta && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="-s -w" -o "../../apps/alloy/src-tauri/binaries/alloy-meta-${triple}${ext}" . )
+        uses: ./.github/actions/build-sidecar
+        with:
+          mode: desktop
+          cache: ${{ matrix.os == 'ubuntu-latest' }}
 
       # Clippy findings are platform independent here; Windows only runs the tests (its slowest leg).
       - name: Clippy (zero warnings policy)
@@ -128,6 +207,8 @@ jobs:
   # framing all live behind features, so the workspace run above never builds them.
   connector-tests:
     name: Connector contract & fake-connector engine tests
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.sidecar == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -153,6 +234,8 @@ jobs:
 
   sidecar-tests:
     name: Messenger sidecar (Go)
+    needs: changes
+    if: needs.changes.outputs.sidecar == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -174,6 +257,8 @@ jobs:
 
   cargo-deny:
     name: Cargo Deny (Licenses & Bans)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -185,6 +270,8 @@ jobs:
 
   ui:
     name: UI (Check & Build)
+    needs: changes
+    if: needs.changes.outputs.ui == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -192,20 +279,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
+      - name: Setup Node.js, pnpm, and UI dependencies
+        uses: ./.github/actions/setup-node-pnpm
         with:
-          package_json_file: ${{ env.UI_DIR }}/package.json
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: ${{ env.UI_DIR }}/pnpm-lock.yaml
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+          ui-dir: ${{ env.UI_DIR }}
 
       - name: Type check (svelte-check)
         run: pnpm check
@@ -225,6 +302,8 @@ jobs:
 
   mobile-android:
     name: Mobile Build (Android)
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -238,20 +317,9 @@ jobs:
             echo "has_android=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Setup Java 17
+      - name: Setup Java and Android SDK/NDK
         if: steps.check-android.outputs.has_android == 'true'
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 17
-          cache: gradle
-
-      - name: Install Android SDK packages and NDK
-        run: |
-          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+        uses: ./.github/actions/setup-android-sdk
 
       - name: Install Rust & Android targets
         if: steps.check-android.outputs.has_android == 'true'
@@ -259,26 +327,12 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      - name: Set up Go (Messenger sidecar)
-        if: steps.check-android.outputs.has_android == 'true'
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: sidecars/alloy-meta/go.mod
-          cache-dependency-path: sidecars/alloy-meta/go.sum
-
-      # The sidecar ships as a native library so Android extracts it and allows the app to execute it.
       - name: Build the Messenger sidecar into jniLibs
         if: steps.check-android.outputs.has_android == 'true'
-        run: |
-          mkdir -p apps/alloy/src-tauri/binaries
-          mkdir -p apps/alloy/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a
-          cd sidecars/alloy-meta
-          CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -trimpath -ldflags='-s -w' \
-            -o ../../apps/alloy/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/liballoymeta.so .
-          # The app build script copies `binaries/alloy-meta-<triple>` into the target dir and fails
-          # when it is missing, so the triple-named file must exist as well as the jniLibs copy.
-          cp ../../apps/alloy/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/liballoymeta.so \
-            ../../apps/alloy/src-tauri/binaries/alloy-meta-aarch64-linux-android
+        uses: ./.github/actions/build-sidecar
+        with:
+          mode: android
+          cache: true
 
       - name: Cache cargo registry & targets
         if: steps.check-android.outputs.has_android == 'true'
@@ -289,24 +343,49 @@ jobs:
             . -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Install pnpm
+      - name: Setup Node.js, pnpm, and UI dependencies
         if: steps.check-android.outputs.has_android == 'true'
-        uses: pnpm/action-setup@v6
+        uses: ./.github/actions/setup-node-pnpm
         with:
-          package_json_file: ${{ env.UI_DIR }}/package.json
-
-      - name: Setup Node.js 22
-        if: steps.check-android.outputs.has_android == 'true'
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-
-      - name: Install UI dependencies
-        if: steps.check-android.outputs.has_android == 'true'
-        working-directory: ${{ env.UI_DIR }}
-        run: pnpm install --frozen-lockfile
+          ui-dir: ${{ env.UI_DIR }}
 
       - name: Build Android APK (debug, arm64)
         if: steps.check-android.outputs.has_android == 'true'
         working-directory: apps/alloy
         run: pnpm tauri android build --apk --debug --target aarch64
+
+  ci-status:
+    name: CI Status
+    runs-on: ubuntu-latest
+    if: always()
+    needs:
+      - changes
+      - commits
+      - fmt
+      - clippy-test
+      - connector-tests
+      - sidecar-tests
+      - cargo-deny
+      - ui
+      - mobile-android
+    steps:
+      - name: Verify all required CI jobs succeeded or were skipped
+        env:
+          RESULTS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+
+          needs = json.loads(os.environ["RESULTS_JSON"])
+          failed = []
+          for name, info in sorted(needs.items()):
+              result = info.get("result")
+              print(f"{name}: {result}")
+              if result not in ("success", "skipped"):
+                  failed.append((name, result))
+
+          if failed:
+              for name, result in failed:
+                  print(f"::error::CI job '{name}' finished with status '{result}'")
+              sys.exit(1)
+          PY
