@@ -13,10 +13,10 @@
  *    rewrite `img, video { max-width: 100%; height: auto }` (regressing MediaView's fixed-size
  *    timeline media) and `a { color: inherit; text-decoration: inherit }` (regressing link styling
  *    in message bodies). Only `theme.css` and `utilities.css` are imported.
- * 2. Dark mode keys off the `data-theme` attribute instead of shadcn's `.dark` class. Every alloy
- *    theme resolves its own token values, so `--background` and friends already flip per theme;
- *    the variant only exists for components that ship `dark:` utilities. "Not the light theme"
- *    covers alloy-dark, alloy-amoled and any custom dark theme without enumerating them.
+ * 2. Dark mode keys off the `data-theme-mode` attribute instead of shadcn's `.dark` class. Every
+ *    alloy theme resolves its own token values, so `--background` and friends already flip per
+ *    theme; the variant only exists for components that ship `dark:` utilities. "Not light mode"
+ *    covers alloy-dark, alloy-amoled, and any custom dark theme without enumerating them.
  */
 
 @layer theme, base, components, utilities;
@@ -25,7 +25,7 @@
 @import "tailwindcss/utilities.css" layer(utilities);
 @import "tw-animate-css";
 
-@custom-variant dark (&:where(:root:not([data-theme="alloy-light"]):not([data-theme="solarized-sand"]) *));
+@custom-variant dark (&:where(:root:not([data-theme-mode="light"]) *));
 
 /* shadcn-svelte's variable contract, aliased onto alloy-theme tokens. */
 :root {

@@ -230,7 +230,7 @@
     font-family: var(--alloy-typography-font-family-mono);
   }
   .link {
-    color: var(--alloy-color-link);
+    color: var(--alloy-color-text-link);
     text-decoration: none;
   }
   .link:hover {

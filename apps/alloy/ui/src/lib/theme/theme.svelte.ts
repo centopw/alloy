@@ -2,24 +2,26 @@
  * Theme management system for Alloy.
  *
  * Features:
- * - Reactive runes store: activeTheme, density, messageStyle, followSystem
+ * - Reactive runes store: activeTheme, themeMode, density, followSystem
  * - localStorage persistence (alloy.theme.v1)
  * - System preference tracking (prefers-color-scheme, prefers-contrast, prefers-reduced-motion)
  * - Custom theme injection via loadCustomTheme(css)
- * - Automatic <html> attribute application
+ * - Automatic <html> attribute application (data-theme, data-theme-mode, data-density, data-reduced-motion)
  *
  * Usage:
- *   import { activeTheme, density, messageStyle, followSystem } from '$lib/theme/theme.svelte';
+ *   import { themeStore } from '$lib/theme/theme.svelte';
  *
  *   // In a Svelte component
  *   <script>
- *     import * as themeStore from '$lib/theme/theme.svelte';
+ *     import { themeStore } from '$lib/theme/theme.svelte';
  *
  *     $effect(() => {
- *       console.log("Current theme:", themeStore.activeTheme.current);
+ *       console.log("Current theme:", themeStore.activeTheme);
  *     });
  *   </script>
  */
+
+import themesManifest from "./generated/themes.json";
 
 export type Theme =
   | "alloy-light"
@@ -34,28 +36,25 @@ export type Theme =
   | "tokyo-sunset"
   | "alloy-amoled"
   | "cyber-amoled";
+export type ThemeMode = "light" | "dark" | "amoled";
 export type Density = "compact" | "normal" | "cozy";
-export type MessageStyle = "bubble" | "gutter";
 
-const VALID_THEMES: readonly Theme[] = [
-  "alloy-light",
-  "solarized-sand",
-  "alloy-dark",
-  "midnight-ocean",
-  "nord-frost",
-  "dracula-night",
-  "catppuccin-mocha",
-  "rose-pine",
-  "emerald-forest",
-  "tokyo-sunset",
-  "alloy-amoled",
-  "cyber-amoled",
-];
+const DEFAULT_DARK_THEME: Theme = "alloy-dark";
+const DEFAULT_LIGHT_THEME: Theme = "alloy-light";
+const DEFAULT_AMOLED_THEME: Theme = "alloy-amoled";
+
+const VALID_THEMES: readonly Theme[] = themesManifest.map((entry) => entry.id as Theme);
+const THEME_MODES: Readonly<Record<string, ThemeMode>> = Object.fromEntries(
+  themesManifest.map((entry) => [entry.id, entry.mode as ThemeMode]),
+);
 const VALID_DENSITIES: readonly Density[] = ["compact", "normal", "cozy"];
-const VALID_MESSAGE_STYLES: readonly MessageStyle[] = ["bubble", "gutter"];
 
 function isValidTheme(value: unknown): value is Theme {
-  return typeof value === "string" && (VALID_THEMES as readonly string[]).includes(value);
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(THEME_MODES, value);
+}
+
+export function getThemeMode(theme: Theme): ThemeMode {
+  return THEME_MODES[theme] ?? "dark";
 }
 
 const STORAGE_KEY = "alloy.theme.v1";
@@ -76,10 +75,11 @@ function getSystemPreferences(): SystemPreferences {
     };
   }
 
+  const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const prefersLight = !prefersDark && window.matchMedia("(prefers-color-scheme: light)").matches;
+
   return {
-    colorScheme: window.matchMedia("(prefers-color-scheme: light)").matches
-      ? "light"
-      : "dark",
+    colorScheme: prefersLight ? "light" : "dark",
     contrastPreference: window.matchMedia("(prefers-contrast: more)").matches
       ? "more"
       : window.matchMedia("(prefers-contrast: less)").matches
@@ -93,8 +93,10 @@ function getSystemPreferences(): SystemPreferences {
 // Persisted preferences
 interface StoredPreferences {
   theme?: Theme;
+  lastDarkTheme?: Theme;
+  lastLightTheme?: Theme;
+  lastAmoledTheme?: Theme;
   density?: Density;
-  messageStyle?: MessageStyle;
   followSystem?: boolean;
   prefersReducedMotion?: boolean;
 }
@@ -132,26 +134,41 @@ function saveStoredPreferences(prefs: StoredPreferences): void {
 }
 
 // Reactive state via runes
-class ThemeStore {
-  activeTheme = $state<Theme>("alloy-dark");
+export class ThemeStore {
+  activeTheme = $state<Theme>(DEFAULT_DARK_THEME);
+  lastDarkTheme = $state<Theme>(DEFAULT_DARK_THEME);
+  lastLightTheme = $state<Theme>(DEFAULT_LIGHT_THEME);
+  lastAmoledTheme = $state<Theme>(DEFAULT_AMOLED_THEME);
   density = $state<Density>("normal");
-  messageStyle = $state<MessageStyle>("bubble");
   followSystem = $state<boolean>(true);
   preferences = $state<UserPreferences>({ prefersReducedMotion: false });
   systemPreferences = $state<SystemPreferences>(getSystemPreferences());
 
+  get themeMode(): ThemeMode {
+    return getThemeMode(this.activeTheme);
+  }
+
   constructor() {
     // Load from localStorage
     const stored = loadStoredPreferences();
-    if (isValidTheme(stored.theme)) this.activeTheme = stored.theme;
+    if (isValidTheme(stored.theme)) {
+      this.activeTheme = stored.theme;
+      const storedMode = getThemeMode(stored.theme);
+      if (storedMode === "dark") this.lastDarkTheme = stored.theme;
+      else if (storedMode === "light") this.lastLightTheme = stored.theme;
+      else if (storedMode === "amoled") this.lastAmoledTheme = stored.theme;
+    }
+    if (isValidTheme(stored.lastDarkTheme) && getThemeMode(stored.lastDarkTheme) === "dark") {
+      this.lastDarkTheme = stored.lastDarkTheme;
+    }
+    if (isValidTheme(stored.lastLightTheme) && getThemeMode(stored.lastLightTheme) === "light") {
+      this.lastLightTheme = stored.lastLightTheme;
+    }
+    if (isValidTheme(stored.lastAmoledTheme) && getThemeMode(stored.lastAmoledTheme) === "amoled") {
+      this.lastAmoledTheme = stored.lastAmoledTheme;
+    }
     if (stored.density && (VALID_DENSITIES as readonly string[]).includes(stored.density)) {
       this.density = stored.density;
-    }
-    if (
-      stored.messageStyle &&
-      (VALID_MESSAGE_STYLES as readonly string[]).includes(stored.messageStyle)
-    ) {
-      this.messageStyle = stored.messageStyle;
     }
     if (typeof stored.followSystem === "boolean") this.followSystem = stored.followSystem;
     if (typeof stored.prefersReducedMotion === "boolean") {
@@ -173,17 +190,32 @@ class ThemeStore {
 
   /** The theme that satisfies the current system colour scheme. */
   private systemTheme(): Theme {
-    return this.systemPreferences.colorScheme === "light" ? "alloy-light" : "alloy-dark";
+    return this.systemPreferences.colorScheme === "light"
+      ? this.lastLightTheme
+      : this.lastDarkTheme;
   }
 
   /** Write a theme without changing the follow-system preference. */
-  private commitTheme(theme: Theme): void {
+  private commitTheme(theme: Theme, rememberMode = false): void {
     this.activeTheme = theme;
+    const mode = getThemeMode(theme);
+    if (rememberMode) {
+      if (mode === "dark") this.lastDarkTheme = theme;
+      else if (mode === "light") this.lastLightTheme = theme;
+      else if (mode === "amoled") this.lastAmoledTheme = theme;
+    }
     if (typeof document !== "undefined") {
       document.documentElement.setAttribute("data-theme", theme);
+      document.documentElement.setAttribute("data-theme-mode", mode);
     }
     const stored = loadStoredPreferences();
-    saveStoredPreferences({ ...stored, theme });
+    const nextStored: StoredPreferences = { ...stored, theme };
+    if (rememberMode) {
+      nextStored.lastDarkTheme = this.lastDarkTheme;
+      nextStored.lastLightTheme = this.lastLightTheme;
+      nextStored.lastAmoledTheme = this.lastAmoledTheme;
+    }
+    saveStoredPreferences(nextStored);
   }
 
   applyToDOM(): void {
@@ -191,8 +223,8 @@ class ThemeStore {
 
     const html = document.documentElement;
     html.setAttribute("data-theme", this.activeTheme);
+    html.setAttribute("data-theme-mode", getThemeMode(this.activeTheme));
     html.setAttribute("data-density", this.density);
-    html.setAttribute("data-message-style", this.messageStyle);
     html.setAttribute(
       "data-reduced-motion",
       String(this.preferences.prefersReducedMotion || this.systemPreferences.prefersReducedMotion),
@@ -203,23 +235,33 @@ class ThemeStore {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
 
     // Watch system color-scheme preference
-    const colorSchemeQuery = window.matchMedia("(prefers-color-scheme: light)");
-    colorSchemeQuery.addEventListener("change", (e) => {
-      this.systemPreferences.colorScheme = e.matches ? "light" : "dark";
+    const darkSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+    const lightSchemeQuery = window.matchMedia("(prefers-color-scheme: light)");
+    const updateColorScheme = () => {
+      this.systemPreferences.colorScheme = darkSchemeQuery.matches
+        ? "dark"
+        : lightSchemeQuery.matches
+          ? "light"
+          : "dark";
       if (this.followSystem) {
         this.commitTheme(this.systemTheme());
       }
-    });
+    };
+    darkSchemeQuery.addEventListener("change", updateColorScheme);
+    lightSchemeQuery.addEventListener("change", updateColorScheme);
 
     // Watch contrast preference
     const contrastMoreQuery = window.matchMedia("(prefers-contrast: more)");
     const contrastLessQuery = window.matchMedia("(prefers-contrast: less)");
-    contrastMoreQuery.addEventListener("change", () => {
-      this.systemPreferences.contrastPreference = "more";
-    });
-    contrastLessQuery.addEventListener("change", () => {
-      this.systemPreferences.contrastPreference = "less";
-    });
+    const updateContrast = () => {
+      this.systemPreferences.contrastPreference = contrastMoreQuery.matches
+        ? "more"
+        : contrastLessQuery.matches
+          ? "less"
+          : "no-preference";
+    };
+    contrastMoreQuery.addEventListener("change", updateContrast);
+    contrastLessQuery.addEventListener("change", updateContrast);
 
     // Watch reduced-motion preference
     const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -237,8 +279,16 @@ class ThemeStore {
   /** An explicit choice: it takes the theme back from the system. */
   setTheme(theme: Theme): void {
     if (!isValidTheme(theme)) return;
-    this.commitTheme(theme);
+    this.commitTheme(theme, true);
     if (this.followSystem) this.setFollowSystem(false);
+  }
+
+  setDarkMode(on: boolean): void {
+    this.setTheme(on ? this.lastDarkTheme : this.lastLightTheme);
+  }
+
+  setAmoledMode(on: boolean): void {
+    this.setTheme(on ? this.lastAmoledTheme : this.lastDarkTheme);
   }
 
   setReducedMotion(reduced: boolean): void {
@@ -262,15 +312,6 @@ class ThemeStore {
     saveStoredPreferences({ ...stored, density });
   }
 
-  setMessageStyle(style: MessageStyle): void {
-    this.messageStyle = style;
-    if (typeof document !== "undefined") {
-      document.documentElement.setAttribute("data-message-style", style);
-    }
-    const stored = loadStoredPreferences();
-    saveStoredPreferences({ ...stored, messageStyle: style });
-  }
-
   setFollowSystem(follow: boolean): void {
     this.followSystem = follow;
     // Turning the follow on takes effect at once, rather than waiting for the next OS change.
@@ -280,9 +321,8 @@ class ThemeStore {
   }
 
   cycleTheme(): void {
-    const themes: Theme[] = ["alloy-light", "alloy-dark", "alloy-amoled"];
-    const currentIndex = themes.indexOf(this.activeTheme);
-    const nextTheme = themes[(currentIndex + 1) % themes.length];
+    const currentIndex = VALID_THEMES.indexOf(this.activeTheme);
+    const nextTheme = VALID_THEMES[(currentIndex + 1) % VALID_THEMES.length];
     this.setTheme(nextTheme);
   }
 

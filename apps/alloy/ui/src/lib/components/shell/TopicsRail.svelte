@@ -4,7 +4,7 @@
   import { contextmenu } from '$lib/platform/contextmenu';
   import type { MenuItem } from '$lib/stores/contextmenu.svelte';
   import { muteRoom, unmuteRoom } from '$lib/stores/muteTimer.svelte';
-  import { Avatar, Badge } from '../common';
+  import { Avatar, Badge, EmptyState } from '../common';
   import { isRoomMuted, roomsStore, roomTitle } from '$lib/stores/rooms.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import { topicsOf } from './forumTopics';
@@ -139,7 +139,7 @@
   onkeydown={onRailKeydown}
 >
   {#if topics.length === 0}
-    <p class="empty" role="status">{t('topics-rail-empty')}</p>
+    <EmptyState compact role="status" description={t('topics-rail-empty')} />
   {:else}
     <ul class="items">
       {#each topics as topic (topic.id)}
@@ -320,14 +320,6 @@
   /* The open topic reads at full strength even when its notifications are muted. */
   .topic.current .label {
     color: var(--alloy-color-text-primary);
-  }
-  .empty {
-    margin: 0;
-    padding: var(--alloy-spacing-scale-2);
-    font-size: var(--alloy-typography-size-xs);
-    line-height: var(--alloy-typography-line-height-tight);
-    text-align: center;
-    color: var(--alloy-color-text-muted);
   }
 
   /* Phone: the same topics as a horizontal strip of chips above the header. */

@@ -16,12 +16,8 @@
   import type { Density, Theme } from '$lib/theme/theme.svelte';
 
   import { t } from '$lib/i18n';
-  const dark = $derived(
-    themeStore.activeTheme !== 'alloy-light' && themeStore.activeTheme !== 'solarized-sand',
-  );
-  const amoled = $derived(
-    themeStore.activeTheme === 'alloy-amoled' || themeStore.activeTheme === 'cyber-amoled',
-  );
+  const dark = $derived(themeStore.themeMode !== 'light');
+  const amoled = $derived(themeStore.themeMode === 'amoled');
 
   /** Chats carrying a picture of their own, named the way the room list names them. */
   const backgroundRooms = $derived(
@@ -32,10 +28,10 @@
   );
 
   function setDark(on: boolean) {
-    themeStore.setTheme(on ? (amoled ? 'alloy-amoled' : 'alloy-dark') : 'alloy-light');
+    themeStore.setDarkMode(on);
   }
   function setAmoled(on: boolean) {
-    themeStore.setTheme(on ? 'alloy-amoled' : 'alloy-dark');
+    themeStore.setAmoledMode(on);
   }
 
   const densityOptions: { value: Density; label: string }[] = [
@@ -130,12 +126,6 @@
         disabled={!dark}
         disabledReason={amoledReason}
         onchange={setAmoled}
-      />
-      <SettingSelect
-        label={t('appearance-theme')}
-        value={themeStore.activeTheme}
-        options={themeOptions}
-        onchange={(v) => themeStore.setTheme(v as Theme)}
       />
       <div class="theme-grid" role="radiogroup" aria-label={t('appearance-theme')}>
         {#each themeOptions as opt (opt.value)}
