@@ -13,6 +13,33 @@ function byActivityThenName(a: RoomSummary, b: RoomSummary): number {
 }
 
 /**
+ * Indexes every forum's topics in a single pass over `rooms`, sorted once per forum by newest
+ * activity first (matching `topicsOf`). Pass `{ excludeArchived: true }` when archived topics
+ * should be omitted (for example in the sidebar forum row badge and preview).
+ */
+export function indexForumTopics(
+  rooms: readonly RoomSummary[],
+  options?: { excludeArchived?: boolean },
+): Map<string, RoomSummary[]> {
+  const byForum = new Map<string, RoomSummary[]>();
+  const excludeArchived = options?.excludeArchived === true;
+  for (const room of rooms) {
+    if (!room.parent_id) continue;
+    if (excludeArchived && room.archived) continue;
+    let list = byForum.get(room.parent_id);
+    if (!list) {
+      list = [];
+      byForum.set(room.parent_id, list);
+    }
+    list.push(room);
+  }
+  for (const list of byForum.values()) {
+    list.sort(byActivityThenName);
+  }
+  return byForum;
+}
+
+/**
  * Every topic a forum owns, newest activity first, so `[0]` is the topic the forum opens. A topic
  * with no messages sorts after the ones that have some. Topics are conversations of their own, so
  * this looks at the whole room list rather than at the filtered sidebar view.

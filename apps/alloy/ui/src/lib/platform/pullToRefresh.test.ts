@@ -45,4 +45,18 @@ describe('pullToRefresh', () => {
     pull(off, [100, 50], [100, 200]);
     expect(onrefresh).not.toHaveBeenCalled();
   });
+
+  it('uses isAtTop when provided so virtualized scroll containers control pull-to-refresh', () => {
+    const onrefresh = vi.fn();
+    let atTop = false;
+    const node = document.createElement('div');
+    pullToRefresh(node, { onrefresh, isAtTop: () => atTop });
+
+    pull(node, [100, 50], [100, 50 + PULL_THRESHOLD_PX + 10]);
+    expect(onrefresh).not.toHaveBeenCalled();
+
+    atTop = true;
+    pull(node, [100, 50], [100, 50 + PULL_THRESHOLD_PX + 10]);
+    expect(onrefresh).toHaveBeenCalledOnce();
+  });
 });
