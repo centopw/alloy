@@ -129,6 +129,18 @@ pub fn generate(workspace_root: &Path) -> Result<(String, Vec<ThemeManifestEntry
         // CSS scoping
         css_lines.push(format!("[data-theme=\"{}\"] {{", id));
         for (var_name, value) in resolved.css_vars() {
+            if !alloy_theme::is_valid_css_var_name(&var_name) {
+                return Err(format!(
+                    "Theme '{}' has an invalid CSS variable name '{}'",
+                    id, var_name
+                ));
+            }
+            if !alloy_theme::is_safe_css_value(&value) {
+                return Err(format!(
+                    "Theme '{}' has an unsafe value for '{}'",
+                    id, var_name
+                ));
+            }
             css_lines.push(format!("  {}: {};", var_name, value));
         }
         css_lines.push("}\n".into());

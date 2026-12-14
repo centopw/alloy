@@ -43,7 +43,10 @@ pub use builtin::{alloy_amoled, alloy_dark, alloy_light};
 pub use color::Color;
 pub use error::{Result, ThemeError};
 pub use loader::ThemeLoader;
-pub use resolver::{ContrastCheck, ContrastReport, ResolvedTheme, ThemeResolver};
+pub use resolver::{
+    ContrastCheck, ContrastReport, MAX_CSS_VALUE_LEN, MAX_TOKEN_KEY_LEN, ResolvedTheme,
+    ThemeResolver, is_safe_css_value, is_valid_css_var_name, is_valid_token_key,
+};
 pub use schema::{
     AvatarShape, DensityPreset, Keybinding, KeybindingsConfig, MessageStyle, SchemaVersion, Theme,
     ThemeMode, Tokens,

@@ -3,6 +3,55 @@ use crate::error::{Result, ThemeError};
 use crate::schema::{Theme, ThemeMode, Tokens};
 use std::collections::BTreeMap;
 
+/// Maximum byte length allowed for a theme token key (e.g. `color.surface.canvas`).
+pub const MAX_TOKEN_KEY_LEN: usize = 128;
+
+/// Maximum byte length allowed for a CSS custom property value.
+pub const MAX_CSS_VALUE_LEN: usize = 256;
+
+/// Returns `true` if `key` is a safe ASCII design-token path matching `^[a-z0-9._-]+$`
+/// and bounded to [`MAX_TOKEN_KEY_LEN`] bytes.
+///
+/// Rejects empty strings, whitespace, colons, semicolons, braces, parentheses, quotes,
+/// backslashes, control characters, uppercase ASCII, and non-ASCII characters.
+pub fn is_valid_token_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_TOKEN_KEY_LEN
+        && key.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
+
+/// Returns `true` if `name` is a safe Alloy CSS custom property name matching
+/// `^--alloy-[a-z0-9-]+$` with a suffix bounded to [`MAX_TOKEN_KEY_LEN`] bytes.
+pub fn is_valid_css_var_name(name: &str) -> bool {
+    let Some(suffix) = name.strip_prefix("--alloy-") else {
+        return false;
+    };
+    !suffix.is_empty()
+        && suffix.len() <= MAX_TOKEN_KEY_LEN
+        && suffix
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Rejects CSS values that could end their declaration or load external resources.
+pub fn is_safe_css_value(value: &str) -> bool {
+    if value.is_empty() || value.len() > MAX_CSS_VALUE_LEN {
+        return false;
+    }
+    if value
+        .chars()
+        .any(|c| c.is_control() || matches!(c, ';' | '{' | '}' | '<' | '>' | '\\'))
+    {
+        return false;
+    }
+    let lower = value.to_ascii_lowercase();
+    !["url(", "@import", "expression("]
+        .iter()
+        .any(|bad| lower.contains(bad))
+}
+
 /// Single contrast check result between foreground and background.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContrastCheck {
@@ -87,9 +136,15 @@ impl ResolvedTheme {
     }
 
     /// Emit CSS custom properties formatted in a `:root` block.
+    ///
+    /// Skips any entry whose CSS custom property name fails [`is_valid_css_var_name`]
+    /// or whose value fails [`is_safe_css_value`].
     pub fn to_css_vars(&self) -> String {
         let mut css = String::from(":root {\n");
         for (var_name, value) in self.css_vars() {
+            if !is_valid_css_var_name(&var_name) || !is_safe_css_value(&value) {
+                continue;
+            }
             css.push_str(&format!("  {}: {};\n", var_name, value));
         }
         css.push_str("}\n");
@@ -190,6 +245,12 @@ impl ThemeResolver {
         // 3. Apply overrides if present
         if let Some(overrides) = &theme.overrides {
             for (key, val) in overrides {
+                if !is_valid_token_key(key) {
+                    return Err(ThemeError::Validation(format!(
+                        "Theme '{}' has invalid override key '{}'",
+                        theme.id, key
+                    )));
+                }
                 flat_tokens.insert(key.clone(), val.clone());
             }
         }
