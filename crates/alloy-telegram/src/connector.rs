@@ -264,10 +264,15 @@ impl TelegramConnector {
     /// Starts the update pump if needed, rebuilding the pool when its runner exited, its pump
     /// exited, or its updates receiver was already consumed without a live pump.
     ///
+    /// Locks `self.inner` only around state inspection and updates — never while awaiting
+    /// `stream_updates` — and bounds catch-up with [`RPC_TIMEOUT`].
+    ///
     /// Returns `Ok(true)` if a new pump was spawned, or `Ok(false)` if an existing live pump was
-    /// reused. If creating the stream fails, the pool is dropped so it is never left pump-less.
-    async fn ensure_pump(&self, inner: &mut Inner) -> Result<bool, ConnectorError> {
-        self.ensure_pump_with(inner, |client, updates| async move {
+    /// reused or the pool was stopped/replaced while catch-up was in flight. If creating the
+    /// stream fails or times out, the matching pool generation is dropped so it is never left
+    /// pump-less.
+    async fn ensure_pump(&self) -> Result<bool, ConnectorError> {
+        self.ensure_pump_with(RPC_TIMEOUT, |client, updates| async move {
             client
                 .stream_updates(updates, UpdatesConfiguration { catch_up: true })
                 .await
@@ -280,38 +285,41 @@ impl TelegramConnector {
 
     async fn ensure_pump_with<F, Fut>(
         &self,
-        inner: &mut Inner,
+        timeout: Duration,
         make_stream: F,
     ) -> Result<bool, ConnectorError>
     where
         F: FnOnce(Client, Receiver<grammers_session::updates::UpdatesLike>) -> Fut,
         Fut: Future<Output = Result<UpdateStream, ConnectorError>>,
     {
-        if let Some(runtime) = inner.pool.as_ref()
-            && !runtime.runner.is_finished()
-            && runtime
-                .pump
-                .as_ref()
-                .is_some_and(|pump| !pump.is_finished())
-        {
-            return Ok(false);
-        }
-
-        let needs_rebuild = match (&inner.client, &inner.pool) {
-            (Some(_), Some(runtime)) => {
-                runtime.runner.is_finished() || runtime.pump.is_some() || runtime.updates.is_none()
+        let (client, generation, updates) = {
+            let mut inner = self.inner.lock().await;
+            if let Some(runtime) = inner.pool.as_ref()
+                && !runtime.runner.is_finished()
+                && runtime
+                    .pump
+                    .as_ref()
+                    .is_some_and(|pump| !pump.is_finished())
+            {
+                return Ok(false);
             }
-            _ => true,
-        };
-        if needs_rebuild {
-            self.spawn_pool(inner);
-        }
 
-        let client = inner
-            .client
-            .clone()
-            .expect("spawn_pool always populates inner.client");
-        let (generation, updates) = {
+            let needs_rebuild = match (&inner.client, &inner.pool) {
+                (Some(_), Some(runtime)) => {
+                    runtime.runner.is_finished()
+                        || runtime.pump.is_some()
+                        || runtime.updates.is_none()
+                }
+                _ => true,
+            };
+            if needs_rebuild {
+                self.spawn_pool(&mut inner);
+            }
+
+            let client = inner
+                .client
+                .clone()
+                .expect("spawn_pool always populates inner.client");
             let runtime = inner
                 .pool
                 .as_mut()
@@ -320,17 +328,41 @@ impl TelegramConnector {
                 .updates
                 .take()
                 .expect("fresh pool always carries an updates receiver");
-            (runtime.generation, updates)
+            (client, runtime.generation, updates)
         };
 
-        let stream = match make_stream(client.clone(), updates).await {
+        let stream_result =
+            match tokio::time::timeout(timeout, make_stream(client.clone(), updates)).await {
+                Ok(result) => result,
+                Err(_) => Err(ConnectorError::Network {
+                    message: "telegram update stream catch-up timed out".to_string(),
+                }),
+            };
+
+        let stream = match stream_result {
             Ok(stream) => stream,
             Err(error) => {
-                // Never leave a live pool whose updates receiver was taken and has no pump.
-                drop_pool(inner);
+                // Never leave a live pool whose updates receiver was taken and has no pump,
+                // while leaving any newer generation intact if another caller replaced the pool.
+                let mut inner = self.inner.lock().await;
+                if inner
+                    .pool
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.generation == generation)
+                {
+                    drop_pool(&mut inner);
+                }
                 return Err(error);
             }
         };
+
+        let mut inner = self.inner.lock().await;
+        let Some(runtime) = inner.pool.as_mut() else {
+            return Ok(false);
+        };
+        if runtime.generation != generation {
+            return Ok(false);
+        }
 
         let (cmd_tx, cmd_rx) = mpsc::channel(8);
         let pump = tokio::spawn(crate::updates::run(
@@ -341,10 +373,8 @@ impl TelegramConnector {
             generation,
             cmd_rx,
         ));
-        if let Some(runtime) = inner.pool.as_mut() {
-            runtime.pump = Some(pump);
-            runtime.commands = Some(cmd_tx);
-        }
+        runtime.pump = Some(pump);
+        runtime.commands = Some(cmd_tx);
         Ok(true)
     }
 
@@ -428,10 +458,8 @@ impl TelegramConnector {
                     },
                 })
                 .await;
-            let mut inner = self.inner.lock().await;
-            if inner.pool.is_none()
-                && self.shared.has_sink()
-                && let Err(error) = self.ensure_pump(&mut inner).await
+            if self.shared.has_sink()
+                && let Err(error) = self.ensure_pump().await
             {
                 warn!(error = %error, "cannot restart telegram update pump after pool reset");
             }
@@ -1515,15 +1543,12 @@ impl Connector for TelegramConnector {
         if let Err(error) = self.shared.emit_session().await {
             debug!(error = %error, "cannot emit the telegram session on start");
         }
-        let verify_existing = {
-            let mut inner = self.inner.lock().await;
-            self.ensure_pool(&mut inner);
-            let started_new = self.ensure_pump(&mut inner).await?;
-            if !started_new {
-                inner.pool.as_ref().and_then(|pool| pool.commands.clone())
-            } else {
-                None
-            }
+        let started_new = self.ensure_pump().await?;
+        let verify_existing = if !started_new {
+            let inner = self.inner.lock().await;
+            inner.pool.as_ref().and_then(|pool| pool.commands.clone())
+        } else {
+            None
         };
         // When reusing an already-running pump for a fresh sink, ask it to re-verify liveness so
         // `Online` is only reported once the connection and pump are proven live.
@@ -2540,6 +2565,35 @@ impl Shared {
     }
 }
 
+/// RAII guard for a replacement `SenderPool` whose `stream_updates` catch-up is still in flight.
+///
+/// Ensures that errors, timeouts, stale generations, or task cancellation always quit the handle
+/// and abort the temporary runner instead of leaking tasks.
+struct PendingPool {
+    handle: Option<SenderPoolFatHandle>,
+    runner: Option<JoinHandle<()>>,
+}
+
+impl PendingPool {
+    fn take(&mut self) -> (SenderPoolFatHandle, JoinHandle<()>) {
+        (
+            self.handle.take().expect("pending pool handle"),
+            self.runner.take().expect("pending pool runner"),
+        )
+    }
+}
+
+impl Drop for PendingPool {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.quit();
+        }
+        if let Some(runner) = self.runner.take() {
+            runner.abort();
+        }
+    }
+}
+
 /// Rebuilds the underlying `SenderPool` and `UpdateStream` in place for the running pump after a
 /// watchdog pong timeout, keeping the pump task and its retry schedule intact.
 pub(crate) async fn rebuild_pool_for_pump(
@@ -2547,20 +2601,44 @@ pub(crate) async fn rebuild_pool_for_pump(
     weak_inner: &Weak<Mutex<Inner>>,
     expected_generation: u64,
 ) -> Result<(Client, UpdateStream, u64), String> {
+    rebuild_pool_for_pump_with(
+        shared,
+        weak_inner,
+        expected_generation,
+        RPC_TIMEOUT,
+        |client, updates| async move {
+            client
+                .stream_updates(updates, UpdatesConfiguration { catch_up: true })
+                .await
+                .map_err(|error| error.to_string())
+        },
+    )
+    .await
+}
+
+async fn rebuild_pool_for_pump_with<F, Fut>(
+    shared: &Arc<Shared>,
+    weak_inner: &Weak<Mutex<Inner>>,
+    expected_generation: u64,
+    timeout: Duration,
+    make_stream: F,
+) -> Result<(Client, UpdateStream, u64), String>
+where
+    F: FnOnce(Client, Receiver<grammers_session::updates::UpdatesLike>) -> Fut,
+    Fut: Future<Output = Result<UpdateStream, String>>,
+{
     let Some(inner_arc) = weak_inner.upgrade() else {
         return Err("connector dropped".to_string());
     };
-    let mut inner = inner_arc.lock().await;
-    let Some(runtime) = inner.pool.as_mut() else {
-        return Err("pool stopped".to_string());
-    };
-    if runtime.generation != expected_generation {
-        return Err("pool already replaced".to_string());
+    {
+        let inner = inner_arc.lock().await;
+        let Some(runtime) = inner.pool.as_ref() else {
+            return Err("pool stopped".to_string());
+        };
+        if runtime.generation != expected_generation {
+            return Err("pool already replaced".to_string());
+        }
     }
-
-    // Tear down the stalled runner and sockets first.
-    runtime.handle.quit();
-    runtime.runner.abort();
 
     let pool = SenderPool::with_configuration(
         Arc::clone(&shared.session),
@@ -2574,26 +2652,52 @@ pub(crate) async fn rebuild_pool_for_pump(
     } = pool;
     let new_client = Client::new(handle.clone());
     let new_runner = tokio::spawn(runner.run());
+    let mut pending = PendingPool {
+        handle: Some(handle),
+        runner: Some(new_runner),
+    };
 
-    let new_stream = match new_client
-        .stream_updates(updates, UpdatesConfiguration { catch_up: true })
-        .await
-    {
+    let stream_result =
+        match tokio::time::timeout(timeout, make_stream(new_client.clone(), updates)).await {
+            Ok(result) => result,
+            Err(_) => Err("telegram update stream catch-up timed out".to_string()),
+        };
+
+    let new_stream = match stream_result {
         Ok(stream) => stream,
         Err(error) => {
-            handle.quit();
-            new_runner.abort();
-            drop_pool(&mut inner);
-            return Err(error.to_string());
+            drop(pending);
+            let mut inner = inner_arc.lock().await;
+            if inner
+                .pool
+                .as_ref()
+                .is_some_and(|runtime| runtime.generation == expected_generation)
+            {
+                drop_pool(&mut inner);
+            }
+            return Err(error);
         }
     };
 
+    let mut inner = inner_arc.lock().await;
+    match inner.pool.as_ref() {
+        None => return Err("pool stopped".to_string()),
+        Some(runtime) if runtime.generation != expected_generation => {
+            return Err("pool already replaced".to_string());
+        }
+        Some(_) => {}
+    }
+
+    let (handle, new_runner) = pending.take();
     if let Ok(home) = shared.session.home_dc_id() {
         shared.note_dc(home);
     }
     let new_generation = inner.next_generation();
     inner.client = Some(new_client.clone());
     if let Some(runtime) = inner.pool.as_mut() {
+        // Tear down the stalled runner and sockets only once the replacement is ready to swap in.
+        runtime.handle.quit();
+        runtime.runner.abort();
         runtime.generation = new_generation;
         runtime.handle = handle;
         runtime.runner = new_runner;
@@ -3297,13 +3401,13 @@ mod tests {
             inner.pool.as_mut().expect("pool").updates = None;
             handle.generation
         };
+        let started = connector
+            .ensure_pump()
+            .await
+            .expect("rebuild after exited pump");
+        assert!(started);
         {
-            let mut inner = connector.inner.lock().await;
-            let started = connector
-                .ensure_pump(&mut inner)
-                .await
-                .expect("rebuild after exited pump");
-            assert!(started);
+            let inner = connector.inner.lock().await;
             let pool = inner.pool.as_ref().expect("rebuilt pool");
             assert!(pool.generation > gen1, "must rebuild pool");
             assert!(pool.pump.as_ref().is_some_and(|p| !p.is_finished()));
@@ -3316,13 +3420,13 @@ mod tests {
             inner.pool.as_mut().expect("pool").updates = None;
             handle.generation
         };
+        let started = connector
+            .ensure_pump()
+            .await
+            .expect("rebuild after missing updates receiver");
+        assert!(started);
         {
-            let mut inner = connector.inner.lock().await;
-            let started = connector
-                .ensure_pump(&mut inner)
-                .await
-                .expect("rebuild after missing updates receiver");
-            assert!(started);
+            let inner = connector.inner.lock().await;
             let pool = inner.pool.as_ref().expect("rebuilt pool");
             assert!(pool.generation > gen2, "must rebuild pool");
             assert!(pool.pump.as_ref().is_some_and(|p| !p.is_finished()));
@@ -3337,15 +3441,18 @@ mod tests {
         {
             let mut inner = connector.inner.lock().await;
             connector.ensure_pool(&mut inner);
-            let err = connector
-                .ensure_pump_with(&mut inner, |_client, _updates| async {
-                    Err(ConnectorError::Network {
-                        message: "simulated stream_updates failure".to_string(),
-                    })
+        }
+        let err = connector
+            .ensure_pump_with(RPC_TIMEOUT, |_client, _updates| async {
+                Err(ConnectorError::Network {
+                    message: "simulated stream_updates failure".to_string(),
                 })
-                .await
-                .expect_err("simulated failure must propagate");
-            assert!(matches!(err, ConnectorError::Network { .. }));
+            })
+            .await
+            .expect_err("simulated failure must propagate");
+        assert!(matches!(err, ConnectorError::Network { .. }));
+        {
+            let inner = connector.inner.lock().await;
             assert!(
                 inner.pool.is_none() && inner.client.is_none(),
                 "failed ensure_pump must drop the pool instead of leaving updates=None, pump=None"
@@ -3353,13 +3460,13 @@ mod tests {
         }
 
         // A subsequent ensure_pump recovers cleanly by spawning a fresh pool + live pump.
+        let started = connector
+            .ensure_pump()
+            .await
+            .expect("recovery after failed ensure_pump");
+        assert!(started);
         {
-            let mut inner = connector.inner.lock().await;
-            let started = connector
-                .ensure_pump(&mut inner)
-                .await
-                .expect("recovery after failed ensure_pump");
-            assert!(started);
+            let inner = connector.inner.lock().await;
             let pool = inner.pool.as_ref().expect("fresh pool");
             assert!(pool.pump.as_ref().is_some_and(|p| !p.is_finished()));
         }
@@ -3510,6 +3617,286 @@ mod tests {
         // Rebuilding with the superseded generation must be a no-op error.
         let stale = rebuild_pool_for_pump(&connector.shared, &weak, gen1).await;
         assert!(stale.is_err(), "stale generation must not rebuild pool");
+
+        connector.stop().await.expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn ensure_pump_releases_inner_lock_for_client_and_stop() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        let connector = Arc::new(connector);
+
+        let entered = Arc::new(Notify::new());
+        let gate = Arc::new(Notify::new());
+        let entered_task = Arc::clone(&entered);
+        let gate_task = Arc::clone(&gate);
+        let c1 = Arc::clone(&connector);
+
+        let pump_task = tokio::spawn(async move {
+            c1.ensure_pump_with(Duration::from_secs(5), |client, updates| async move {
+                entered_task.notify_one();
+                gate_task.notified().await;
+                client
+                    .stream_updates(updates, UpdatesConfiguration { catch_up: false })
+                    .await
+                    .map_err(|error| ConnectorError::Network {
+                        message: error.to_string(),
+                    })
+            })
+            .await
+        });
+
+        entered.notified().await;
+
+        // `client()` must complete immediately while `ensure_pump_with` awaits `stream_updates`.
+        let handle = tokio::time::timeout(Duration::from_millis(100), connector.client())
+            .await
+            .expect("client() must not block behind inner lock during stream_updates")
+            .expect("client handle");
+        assert!(handle.generation > 0);
+
+        // `stop()` must also complete immediately without waiting for `stream_updates`.
+        tokio::time::timeout(Duration::from_millis(100), connector.stop())
+            .await
+            .expect("stop() must not block behind inner lock during stream_updates")
+            .expect("stop");
+
+        gate.notify_one();
+        let started = pump_task
+            .await
+            .expect("pump task join")
+            .expect("superseded ensure_pump_with returns Ok(false)");
+        assert!(
+            !started,
+            "ensure_pump_with must not attach a pump after stop()"
+        );
+
+        let inner = connector.inner.lock().await;
+        assert!(
+            inner.pool.is_none() && inner.client.is_none(),
+            "stopped pool must stay empty after in-flight ensure_pump_with finishes"
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_pump_timeout_drops_matching_generation_and_preserves_newer() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        let connector = Arc::new(connector);
+
+        // Case 1: timeout drops the matching pool generation so it is not left pump-less.
+        let err = connector
+            .ensure_pump_with(Duration::from_millis(25), |_client, _updates| {
+                std::future::pending::<Result<UpdateStream, ConnectorError>>()
+            })
+            .await
+            .expect_err("stalled stream_updates must time out");
+        assert!(
+            matches!(err, ConnectorError::Network { ref message } if message.contains("timed out")),
+            "expected timeout Network error, got {err:?}"
+        );
+        {
+            let inner = connector.inner.lock().await;
+            assert!(
+                inner.pool.is_none() && inner.client.is_none(),
+                "timed-out ensure_pump must drop the matching pool generation"
+            );
+        }
+
+        // Case 2: if a newer pool replaced the generation before timeout, keep the newer pool.
+        let entered = Arc::new(Notify::new());
+        let entered_task = Arc::clone(&entered);
+        let c1 = Arc::clone(&connector);
+        let stalled = tokio::spawn(async move {
+            c1.ensure_pump_with(Duration::from_millis(80), |_client, _updates| async move {
+                entered_task.notify_one();
+                std::future::pending::<Result<UpdateStream, ConnectorError>>().await
+            })
+            .await
+        });
+
+        entered.notified().await;
+
+        let gen_new = {
+            let mut inner = connector.inner.lock().await;
+            connector.spawn_pool(&mut inner).generation
+        };
+
+        let err = stalled
+            .await
+            .expect("stalled task join")
+            .expect_err("stalled stream_updates must time out");
+        assert!(
+            matches!(err, ConnectorError::Network { ref message } if message.contains("timed out")),
+            "expected timeout Network error, got {err:?}"
+        );
+        {
+            let inner = connector.inner.lock().await;
+            let pool = inner
+                .pool
+                .as_ref()
+                .expect("newer pool must remain intact after older ensure_pump times out");
+            assert_eq!(pool.generation, gen_new);
+        }
+
+        connector.stop().await.expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn rebuild_pool_for_pump_releases_inner_lock_for_client_and_stop() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        let connector = Arc::new(connector);
+        let (tx, _rx) = mpsc::channel(32);
+        connector.start(tx).await.expect("start");
+
+        let gen1 = {
+            let inner = connector.inner.lock().await;
+            inner.pool.as_ref().expect("pool").generation
+        };
+        let shared = Arc::clone(&connector.shared);
+        let weak = Arc::downgrade(&connector.inner);
+
+        let entered = Arc::new(Notify::new());
+        let gate = Arc::new(Notify::new());
+        let entered_task = Arc::clone(&entered);
+        let gate_task = Arc::clone(&gate);
+
+        let rebuild_task = tokio::spawn(async move {
+            rebuild_pool_for_pump_with(
+                &shared,
+                &weak,
+                gen1,
+                Duration::from_secs(5),
+                |client, updates| async move {
+                    entered_task.notify_one();
+                    gate_task.notified().await;
+                    client
+                        .stream_updates(updates, UpdatesConfiguration { catch_up: false })
+                        .await
+                        .map_err(|error| error.to_string())
+                },
+            )
+            .await
+        });
+
+        entered.notified().await;
+
+        // `client()` must complete immediately while `rebuild_pool_for_pump` awaits catch-up.
+        let handle = tokio::time::timeout(Duration::from_millis(100), connector.client())
+            .await
+            .expect("client() must not block behind inner lock during rebuild")
+            .expect("client handle");
+        assert_eq!(handle.generation, gen1);
+
+        // `stop()` must also complete immediately without waiting for catch-up.
+        tokio::time::timeout(Duration::from_millis(100), connector.stop())
+            .await
+            .expect("stop() must not block behind inner lock during rebuild")
+            .expect("stop");
+
+        gate.notify_one();
+        let err = rebuild_task
+            .await
+            .expect("rebuild task join")
+            .err()
+            .expect("rebuild must fail after stop()");
+        assert!(
+            err.contains("pool stopped"),
+            "expected 'pool stopped', got {err:?}"
+        );
+
+        let inner = connector.inner.lock().await;
+        assert!(
+            inner.pool.is_none() && inner.client.is_none(),
+            "stopped pool must remain untouched after superseded rebuild completes"
+        );
+    }
+
+    #[tokio::test]
+    async fn rebuild_pool_for_pump_timeout_drops_matching_generation_and_preserves_newer() {
+        let (connector, _listener) = logged_in_local_connector().await;
+        let connector = Arc::new(connector);
+        let (tx, _rx) = mpsc::channel(32);
+        connector.start(tx).await.expect("start");
+
+        let gen1 = {
+            let inner = connector.inner.lock().await;
+            inner.pool.as_ref().expect("pool").generation
+        };
+        let weak = Arc::downgrade(&connector.inner);
+
+        // Case 1: timeout drops the matching pool generation.
+        let err = rebuild_pool_for_pump_with(
+            &connector.shared,
+            &weak,
+            gen1,
+            Duration::from_millis(25),
+            |_client, _updates| std::future::pending::<Result<UpdateStream, String>>(),
+        )
+        .await
+        .err()
+        .expect("stalled rebuild must time out");
+        assert!(
+            err.contains("timed out"),
+            "expected timeout error, got {err:?}"
+        );
+        {
+            let inner = connector.inner.lock().await;
+            assert!(
+                inner.pool.is_none() && inner.client.is_none(),
+                "timed-out rebuild must drop the matching pool generation"
+            );
+        }
+
+        // Case 2: if a newer pool replaced the generation before timeout, keep the newer pool.
+        let (tx2, _rx2) = mpsc::channel(32);
+        connector.start(tx2).await.expect("restart");
+        let gen2 = {
+            let inner = connector.inner.lock().await;
+            inner.pool.as_ref().expect("pool").generation
+        };
+        let shared = Arc::clone(&connector.shared);
+        let weak2 = Arc::downgrade(&connector.inner);
+        let entered = Arc::new(Notify::new());
+        let entered_task = Arc::clone(&entered);
+
+        let stalled = tokio::spawn(async move {
+            rebuild_pool_for_pump_with(
+                &shared,
+                &weak2,
+                gen2,
+                Duration::from_millis(80),
+                |_client, _updates| async move {
+                    entered_task.notify_one();
+                    std::future::pending::<Result<UpdateStream, String>>().await
+                },
+            )
+            .await
+        });
+
+        entered.notified().await;
+
+        let gen3 = {
+            let mut inner = connector.inner.lock().await;
+            connector.spawn_pool(&mut inner).generation
+        };
+
+        let err = stalled
+            .await
+            .expect("stalled rebuild join")
+            .err()
+            .expect("stalled rebuild must time out");
+        assert!(
+            err.contains("timed out"),
+            "expected timeout error, got {err:?}"
+        );
+        {
+            let inner = connector.inner.lock().await;
+            let pool = inner
+                .pool
+                .as_ref()
+                .expect("newer pool must remain intact after older rebuild times out");
+            assert_eq!(pool.generation, gen3);
+        }
 
         connector.stop().await.expect("cleanup");
     }
