@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,6 +15,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"math"
 	"math/rand"
 	"net/http"
 	"net/url"
@@ -1247,9 +1249,97 @@ func (m *Messenger) setTypingE2EE(ctx context.Context, cli *messagix.Client, jid
 	return nil, nil
 }
 
-// fetchE2EEMedia downloads, decrypts and writes one encrypted attachment.
-func (m *Messenger) fetchE2EEMedia(ctx context.Context, ref *e2eeMediaRef, destPath string) (uint64, *WireError) {
-	var data []byte
+// archiveMediaMACLength is the trailing MAC every WhatsApp media blob carries.
+const archiveMediaMACLength = 10
+
+// e2eeMediaOverhead is the maximum number of extra bytes added by AES-CBC PKCS#7 padding (up to
+// one full AES block) plus the trailing 10-byte HMAC.
+const e2eeMediaOverhead = uint64(aes.BlockSize + archiveMediaMACLength)
+
+// e2eeStreamBufSize is the fixed buffer size used when streaming encrypted media downloads and
+// hash/HMAC passes.
+const e2eeStreamBufSize = 32 * 1024
+
+var errE2EEMediaTooLarge = errors.New("e2ee media download exceeds size limit")
+
+// encryptedMediaLimit returns the maximum encrypted blob size permitted for a given plaintext
+// limit, accounting for PKCS#7 padding and the trailing 10-byte HMAC while guarding against
+// uint64 overflow.
+func encryptedMediaLimit(plaintextLimit uint64) uint64 {
+	if plaintextLimit > math.MaxUint64-e2eeMediaOverhead {
+		return math.MaxUint64
+	}
+	return plaintextLimit + e2eeMediaOverhead
+}
+
+// limitedWhatsmeowFile wraps an *os.File to implement whatsmeow.File while enforcing an upper
+// bound on bytes written during streaming live E2EE downloads.
+type limitedWhatsmeowFile struct {
+	*os.File
+	maxBytes uint64
+	written  uint64
+}
+
+var _ whatsmeow.File = (*limitedWhatsmeowFile)(nil)
+
+func newLimitedWhatsmeowFile(file *os.File, maxBytes uint64) *limitedWhatsmeowFile {
+	return &limitedWhatsmeowFile{
+		File:     file,
+		maxBytes: maxBytes,
+	}
+}
+
+func (f *limitedWhatsmeowFile) Write(p []byte) (int, error) {
+	if uint64(len(p)) > f.maxBytes-f.written {
+		return 0, errE2EEMediaTooLarge
+	}
+	n, err := f.File.Write(p)
+	f.written += uint64(n)
+	return n, err
+}
+
+func (f *limitedWhatsmeowFile) WriteAt(p []byte, off int64) (int, error) {
+	if off < 0 || uint64(off) > f.maxBytes || uint64(len(p)) > f.maxBytes-uint64(off) {
+		return 0, errE2EEMediaTooLarge
+	}
+	return f.File.WriteAt(p, off)
+}
+
+func (f *limitedWhatsmeowFile) Seek(offset int64, whence int) (int64, error) {
+	pos, err := f.File.Seek(offset, whence)
+	if err == nil && pos == 0 {
+		f.written = 0
+	}
+	return pos, err
+}
+
+func (f *limitedWhatsmeowFile) Truncate(size int64) error {
+	if err := f.File.Truncate(size); err != nil {
+		return err
+	}
+	if size == 0 {
+		f.written = 0
+	}
+	return nil
+}
+
+type errTrackingWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (e *errTrackingWriter) Write(p []byte) (int, error) {
+	n, err := e.w.Write(p)
+	if err != nil {
+		e.err = err
+	}
+	return n, err
+}
+
+// fetchE2EEMedia streams, decrypts, and atomically writes one encrypted attachment to destPath.
+func (m *Messenger) fetchE2EEMedia(ctx context.Context, ref *e2eeMediaRef, destPath string, limit uint64) (uint64, *WireError) {
+	encLimit := encryptedMediaLimit(limit)
+
 	// Handle both explicit archive references and legacy cached e2ee: references stored before
 	// IsArchive existed; mediaGet still validates that any URL targets an allowlisted Meta HTTPS
 	// host before issuing a request.
@@ -1257,88 +1347,205 @@ func (m *Messenger) fetchE2EEMedia(ctx context.Context, ref *e2eeMediaRef, destP
 		if !isHTTPURL(ref.DirectPath) {
 			return 0, errInvalidInput("archive media reference is not a URL")
 		}
-		blob, werr := m.downloadArchiveBlob(ctx, ref.DirectPath)
+		tmpFile, encryptedSize, encHash, werr := m.downloadArchiveBlob(ctx, ref.DirectPath, destPath, encLimit)
 		if werr != nil {
 			return 0, werr
 		}
-		decrypted, werr := decryptMediaBlob(ref, blob)
+		tmpPath := tmpFile.Name()
+		closed := false
+		keepTemp := false
+		defer func() {
+			if !closed {
+				_ = tmpFile.Close()
+			}
+			if !keepTemp {
+				removePartial(tmpPath)
+			}
+		}()
+
+		plaintextSize, werr := decryptMediaBlob(ref, tmpFile, encryptedSize, encHash, limit)
 		if werr != nil {
 			return 0, werr
 		}
-		data = decrypted
-	} else {
-		if !isValidLiveDirectPath(ref.DirectPath) {
-			return 0, errInvalidInput("e2ee media reference does not have a valid relative direct path")
+		if err := tmpFile.Close(); err != nil {
+			return 0, errInvalidInput(fmt.Sprintf("cannot finish writing %q: %v", destPath, err))
 		}
-		client, werr := m.e2eeClient()
-		if werr != nil {
-			return 0, werr
+		closed = true
+		if err := os.Rename(tmpPath, destPath); err != nil {
+			return 0, errInvalidInput(fmt.Sprintf("cannot write %q: %v", destPath, err))
 		}
-		decrypted, err := client.DownloadMediaWithPath(ctx, ref.DirectPath, ref.FileEncSHA256,
-			ref.FileSHA256, ref.MediaKey, whatsmeow.MediaType(ref.MediaType), "", false)
-		if err != nil {
-			return 0, mapE2EEError(err)
-		}
-		data = decrypted
+		keepTemp = true
+		return plaintextSize, nil
 	}
-	if err := writeMediaFile(destPath, data); err != nil {
-		return 0, err
+
+	if !isValidLiveDirectPath(ref.DirectPath) {
+		return 0, errInvalidInput("e2ee media reference does not have a valid relative direct path")
 	}
-	return uint64(len(data)), nil
+	client, werr := m.e2eeClient()
+	if werr != nil {
+		return 0, werr
+	}
+	tmpFile, err := os.CreateTemp(filepath.Dir(destPath), ".alloy-e2ee-*")
+	if err != nil {
+		return 0, errInvalidInput(fmt.Sprintf("cannot create %q: %v", destPath, err))
+	}
+	tmpPath := tmpFile.Name()
+	closed := false
+	keepTemp := false
+	defer func() {
+		if !closed {
+			_ = tmpFile.Close()
+		}
+		if !keepTemp {
+			removePartial(tmpPath)
+		}
+	}()
+
+	limited := newLimitedWhatsmeowFile(tmpFile, encLimit)
+	if err := client.DownloadMediaWithPathToFile(ctx, ref.DirectPath, ref.FileEncSHA256,
+		ref.FileSHA256, ref.MediaKey, whatsmeow.MediaType(ref.MediaType), "", false, limited); err != nil {
+		if errors.Is(err, errE2EEMediaTooLarge) {
+			return 0, errProtocol(fmt.Sprintf("media download exceeds the accepted limit of %d bytes", encLimit))
+		}
+		return 0, mapE2EEError(err)
+	}
+	info, err := tmpFile.Stat()
+	if err != nil {
+		return 0, errInvalidInput(fmt.Sprintf("cannot stat %q: %v", destPath, err))
+	}
+	plaintextSize := uint64(info.Size())
+	if plaintextSize > limit {
+		return 0, errProtocol(fmt.Sprintf("media download exceeds the accepted limit of %d bytes", limit))
+	}
+	if err := tmpFile.Close(); err != nil {
+		return 0, errInvalidInput(fmt.Sprintf("cannot finish writing %q: %v", destPath, err))
+	}
+	closed = true
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		return 0, errInvalidInput(fmt.Sprintf("cannot write %q: %v", destPath, err))
+	}
+	keepTemp = true
+	return plaintextSize, nil
 }
 
-// downloadArchiveBlob fetches the encrypted blob an archive CDN URL points at, with the logged-in
-// session's headers: the URL is scoped to the account that owns the archive.
-func (m *Messenger) downloadArchiveBlob(ctx context.Context, url string) ([]byte, *WireError) {
-	resp, werr := m.mediaGet(ctx, url, "archive media")
+// downloadArchiveBlob streams the encrypted blob an archive CDN URL points at into a temporary
+// file next to destPath, enforcing maxEncryptedBytes and computing the encrypted-file SHA-256 on
+// the fly. On success the caller owns the open temp file and must close/remove or rename it.
+func (m *Messenger) downloadArchiveBlob(ctx context.Context, rawURL, destPath string, maxEncryptedBytes uint64) (*os.File, int64, []byte, *WireError) {
+	resp, werr := m.mediaGet(ctx, rawURL, "archive media")
 	if werr != nil {
-		return nil, werr
+		return nil, 0, nil, werr
 	}
 	defer resp.Body.Close()
-	blob, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes+1))
+
+	if resp.ContentLength > 0 && uint64(resp.ContentLength) > maxEncryptedBytes {
+		return nil, 0, nil, errProtocol(fmt.Sprintf("archive media download is %d bytes; the accepted limit is %d",
+			resp.ContentLength, maxEncryptedBytes))
+	}
+
+	tmpFile, err := os.CreateTemp(filepath.Dir(destPath), ".alloy-e2ee-*")
 	if err != nil {
-		return nil, errNetwork(fmt.Sprintf("archive media download failed: %v", err))
+		return nil, 0, nil, errInvalidInput(fmt.Sprintf("cannot create %q: %v", destPath, err))
 	}
-	if uint64(len(blob)) > maxFetchBytes {
-		return nil, errProtocol(fmt.Sprintf("archive media download exceeds the accepted limit of %d bytes", maxFetchBytes))
+	tmpPath := tmpFile.Name()
+	keepTemp := false
+	defer func() {
+		if !keepTemp {
+			_ = tmpFile.Close()
+			removePartial(tmpPath)
+		}
+	}()
+
+	readLimit := int64(math.MaxInt64)
+	if maxEncryptedBytes < math.MaxInt64 {
+		readLimit = int64(maxEncryptedBytes) + 1
 	}
-	return blob, nil
+	encHasher := sha256.New()
+	fileWriter := &errTrackingWriter{w: tmpFile}
+	buf := make([]byte, e2eeStreamBufSize)
+	written, copyErr := io.CopyBuffer(io.MultiWriter(fileWriter, encHasher), io.LimitReader(resp.Body, readLimit), buf)
+	if fileWriter.err != nil {
+		return nil, 0, nil, errInvalidInput(fmt.Sprintf("cannot write %q: %v", destPath, fileWriter.err))
+	}
+	if copyErr != nil {
+		return nil, 0, nil, errNetwork(fmt.Sprintf("archive media download failed: %v", copyErr))
+	}
+	if uint64(written) > maxEncryptedBytes {
+		return nil, 0, nil, errProtocol(fmt.Sprintf("archive media download exceeds the accepted limit of %d bytes", maxEncryptedBytes))
+	}
+
+	keepTemp = true
+	return tmpFile, written, encHasher.Sum(nil), nil
 }
 
-// archiveMediaMACLength is the trailing MAC every WhatsApp media blob carries.
-const archiveMediaMACLength = 10
-
-// decryptMediaBlob decrypts one media blob with the reference's key and runs the same integrity
-// checks a live download does: the encrypted-file hash over the whole blob (the MAC included),
-// the HMAC over IV plus ciphertext, and the plaintext hash after AES-CBC decryption. The blob is
-// ciphertext served by the archive's CDN, which is why a plain download showed nothing.
-func decryptMediaBlob(ref *e2eeMediaRef, blob []byte) ([]byte, *WireError) {
-	if len(blob) <= archiveMediaMACLength {
-		return nil, errNetwork("archive media blob is too short to carry a MAC")
+// decryptMediaBlob verifies and decrypts one encrypted archive blob in place in file using
+// fixed-size buffers: it checks the encrypted-file hash over the whole blob (the MAC included),
+// strips and stream-verifies the trailing 10-byte HMAC over IV plus ciphertext, decrypts in place
+// via cbcutil.DecryptFile, stream-verifies the plaintext hash, and checks the plaintext length
+// against plaintextLimit.
+func decryptMediaBlob(ref *e2eeMediaRef, file *os.File, encryptedSize int64, encHash []byte, plaintextLimit uint64) (uint64, *WireError) {
+	if encryptedSize <= archiveMediaMACLength {
+		return 0, errNetwork("archive media blob is too short to carry a MAC")
 	}
-	encrypted, mac := blob[:len(blob)-archiveMediaMACLength], blob[len(blob)-archiveMediaMACLength:]
-	if len(ref.FileEncSHA256) != sha256.Size || sha256.Sum256(blob) != [sha256.Size]byte(ref.FileEncSHA256) {
-		return nil, errNetwork("archive media blob does not match its encrypted hash")
+	if len(ref.FileEncSHA256) != sha256.Size || !hmac.Equal(encHash, ref.FileEncSHA256) {
+		return 0, errNetwork("archive media blob does not match its encrypted hash")
 	}
 	expanded := hkdfutil.SHA256(ref.MediaKey, nil, []byte(ref.MediaType), 112)
 	if len(expanded) != 112 {
-		return nil, errNetwork("archive media reference has no usable media key")
+		return 0, errNetwork("archive media reference has no usable media key")
 	}
 	iv, cipherKey, macKey := expanded[:16], expanded[16:48], expanded[48:80]
+
+	cipherSize := encryptedSize - archiveMediaMACLength
+	var mac [archiveMediaMACLength]byte
+	if _, err := file.ReadAt(mac[:], cipherSize); err != nil {
+		return 0, errInvalidInput(fmt.Sprintf("cannot read archive media MAC: %v", err))
+	}
+	if err := file.Truncate(cipherSize); err != nil {
+		return 0, errInvalidInput(fmt.Sprintf("cannot truncate archive media MAC: %v", err))
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return 0, errInvalidInput(fmt.Sprintf("cannot seek archive media file: %v", err))
+	}
+
+	buf := make([]byte, e2eeStreamBufSize)
 	digest := hmac.New(sha256.New, macKey)
 	digest.Write(iv)
-	digest.Write(encrypted)
-	if !hmac.Equal(digest.Sum(nil)[:archiveMediaMACLength], mac) {
-		return nil, errNetwork("archive media blob failed its authentication check")
+	if _, err := io.CopyBuffer(digest, file, buf); err != nil {
+		return 0, errInvalidInput(fmt.Sprintf("cannot read archive media for authentication: %v", err))
 	}
-	data, err := cbcutil.Decrypt(cipherKey, iv, encrypted)
+	if !hmac.Equal(digest.Sum(nil)[:archiveMediaMACLength], mac[:]) {
+		return 0, errNetwork("archive media blob failed its authentication check")
+	}
+
+	if cipherSize == 0 || cipherSize%aes.BlockSize != 0 {
+		return 0, errNetwork(fmt.Sprintf("archive media blob cannot be decrypted: ciphertext isn't a multiple of block size: %d / %d", cipherSize, aes.BlockSize))
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return 0, errInvalidInput(fmt.Sprintf("cannot seek archive media file: %v", err))
+	}
+	if err := cbcutil.DecryptFile(cipherKey, iv, file); err != nil {
+		return 0, errNetwork(fmt.Sprintf("archive media blob cannot be decrypted: %v", err))
+	}
+
+	if len(ref.FileSHA256) != sha256.Size {
+		return 0, errNetwork("archive media blob does not match its plaintext hash")
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return 0, errInvalidInput(fmt.Sprintf("cannot seek decrypted archive media file: %v", err))
+	}
+	plainHasher := sha256.New()
+	plaintextSize, err := io.CopyBuffer(plainHasher, file, buf)
 	if err != nil {
-		return nil, errNetwork(fmt.Sprintf("archive media blob cannot be decrypted: %v", err))
+		return 0, errInvalidInput(fmt.Sprintf("cannot hash decrypted archive media: %v", err))
 	}
-	if len(ref.FileSHA256) != sha256.Size || sha256.Sum256(data) != [sha256.Size]byte(ref.FileSHA256) {
-		return nil, errNetwork("archive media blob does not match its plaintext hash")
+	if !hmac.Equal(plainHasher.Sum(nil), ref.FileSHA256) {
+		return 0, errNetwork("archive media blob does not match its plaintext hash")
 	}
-	return data, nil
+	if uint64(plaintextSize) > plaintextLimit {
+		return 0, errProtocol(fmt.Sprintf("archive media download exceeds the accepted limit of %d bytes", plaintextLimit))
+	}
+	return uint64(plaintextSize), nil
 }
 
 // waMessageKey builds the WhatsApp message key used for edits, revokes and reactions.

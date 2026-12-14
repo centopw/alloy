@@ -5,9 +5,14 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"testing"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/securehistory"
@@ -241,4 +246,323 @@ func TestArchiveE2EEMediaHostValidationAndLegacyRefs(t *testing.T) {
 			t.Fatal("legacy untrusted e2ee ref was accepted")
 		}
 	})
+}
+
+func assertDirEmpty(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir %s: %v", dir, err)
+	}
+	if len(entries) != 0 {
+		names := make([]string, len(entries))
+		for i, e := range entries {
+			names[i] = e.Name()
+		}
+		t.Fatalf("expected %s to be empty, found %v", dir, names)
+	}
+}
+
+func TestEncryptedMediaLimitOverflowGuard(t *testing.T) {
+	if got := encryptedMediaLimit(100); got != 100+e2eeMediaOverhead {
+		t.Fatalf("encryptedMediaLimit(100) = %d, want %d", got, 100+e2eeMediaOverhead)
+	}
+	if got := encryptedMediaLimit(math.MaxUint64); got != math.MaxUint64 {
+		t.Fatalf("encryptedMediaLimit(MaxUint64) = %d, want MaxUint64", got)
+	}
+	if got := encryptedMediaLimit(math.MaxUint64 - 5); got != math.MaxUint64 {
+		t.Fatalf("encryptedMediaLimit(MaxUint64-5) = %d, want MaxUint64", got)
+	}
+}
+
+func TestArchiveE2EEMediaRejectsOversizedContentLength(t *testing.T) {
+	const archiveURL = "https://scontent.xx.fbcdn.net/v/t62.7118-24/oversized.enc"
+	key := bytes.Repeat([]byte{0x42}, 32)
+	plaintext := bytes.Repeat([]byte("a"), 256)
+	blob, fileHash, encHash := encryptMediaBlob(t, whatsmeow.MediaImage, key, plaintext)
+
+	limit := uint64(64)
+	encLimit := encryptedMediaLimit(limit)
+	announced := encLimit + 1
+
+	m := mediaMessenger(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.FormatUint(announced, 10))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(blob[:min(uint64(len(blob)), announced)])
+	})
+
+	destDir := t.TempDir()
+	dest := filepath.Join(destDir, "photo.jpg")
+	_, werr := m.handle("fetch_media",
+		archiveMediaParams(t, archiveURL, "object-1", int(limit), key, fileHash, encHash, dest))
+	if werr == nil {
+		t.Fatal("oversized Content-Length archive download was accepted")
+	}
+	if werr.Type != "protocol" {
+		t.Fatalf("oversized Content-Length error type = %q, want protocol (%s)", werr.Type, werr)
+	}
+	assertDirEmpty(t, destDir)
+}
+
+func TestArchiveE2EEMediaRejectsOversizedChunkedStream(t *testing.T) {
+	const archiveURL = "https://scontent.xx.fbcdn.net/v/t62.7118-24/chunked.enc"
+	key := bytes.Repeat([]byte{0x42}, 32)
+	plaintext := bytes.Repeat([]byte("b"), 256)
+	blob, fileHash, encHash := encryptMediaBlob(t, whatsmeow.MediaImage, key, plaintext)
+
+	limit := uint64(64)
+	m := mediaMessenger(t, func(w http.ResponseWriter, r *http.Request) {
+		// Flush immediately so net/http uses chunked transfer encoding with no Content-Length.
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		for offset := 0; offset < len(blob); offset += 16 {
+			end := min(offset+16, len(blob))
+			if _, err := w.Write(blob[offset:end]); err != nil {
+				return
+			}
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		}
+	})
+
+	destDir := t.TempDir()
+	dest := filepath.Join(destDir, "photo.jpg")
+	_, werr := m.handle("fetch_media",
+		archiveMediaParams(t, archiveURL, "object-1", int(limit), key, fileHash, encHash, dest))
+	if werr == nil {
+		t.Fatal("oversized chunked archive download was accepted")
+	}
+	if werr.Type != "protocol" {
+		t.Fatalf("oversized chunked error type = %q, want protocol (%s)", werr.Type, werr)
+	}
+	assertDirEmpty(t, destDir)
+}
+
+func TestArchiveE2EEMediaPlaintextLimitWithPaddingAndMAC(t *testing.T) {
+	const archiveURL = "https://scontent.xx.fbcdn.net/v/t62.7118-24/sized.enc"
+	key := bytes.Repeat([]byte{0x42}, 32)
+
+	// Exact block-size multiple (64 bytes) triggers maximum 16-byte PKCS#7 padding + 10-byte MAC
+	// (26 bytes total overhead). Setting SizeBytes to the plaintext length must succeed.
+	for _, plainLen := range []int{64, 65} {
+		t.Run("accepts plaintext at exact limit "+strconv.Itoa(plainLen), func(t *testing.T) {
+			plaintext := bytes.Repeat([]byte("p"), plainLen)
+			blob, fileHash, encHash := encryptMediaBlob(t, whatsmeow.MediaImage, key, plaintext)
+
+			m := mediaMessenger(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write(blob)
+			})
+			destDir := t.TempDir()
+			dest := filepath.Join(destDir, "photo.jpg")
+			result, werr := m.handle("fetch_media",
+				archiveMediaParams(t, archiveURL, "object-1", plainLen, key, fileHash, encHash, dest))
+			if werr != nil {
+				t.Fatalf("archive fetch at exact plaintext limit %d failed: %s", plainLen, werr)
+			}
+			if written, ok := result.(uint64); !ok || written != uint64(plainLen) {
+				t.Fatalf("archive fetch returned %#v, want %d", result, plainLen)
+			}
+			got, err := os.ReadFile(dest)
+			if err != nil {
+				t.Fatalf("read destination: %v", err)
+			}
+			if !bytes.Equal(got, plaintext) {
+				t.Fatalf("decrypted content mismatch")
+			}
+			entries, err := os.ReadDir(destDir)
+			if err != nil {
+				t.Fatalf("read dest dir: %v", err)
+			}
+			if len(entries) != 1 || entries[0].Name() != "photo.jpg" {
+				t.Fatalf("unexpected files in dest dir: %v", entries)
+			}
+		})
+	}
+
+	// Plaintext is 15 bytes (encrypted blob is 16 + 10 = 26 bytes). With SizeBytes=10, encLimit is
+	// 10 + 26 = 36 bytes so the encrypted download completes, but the decrypted plaintext (15 > 10)
+	// must still be rejected with a protocol error and leave no files behind.
+	t.Run("rejects decrypted plaintext exceeding SizeBytes within padding slack", func(t *testing.T) {
+		plaintext := bytes.Repeat([]byte("q"), 15)
+		blob, fileHash, encHash := encryptMediaBlob(t, whatsmeow.MediaImage, key, plaintext)
+
+		m := mediaMessenger(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write(blob)
+		})
+		destDir := t.TempDir()
+		dest := filepath.Join(destDir, "photo.jpg")
+		_, werr := m.handle("fetch_media",
+			archiveMediaParams(t, archiveURL, "object-1", 10, key, fileHash, encHash, dest))
+		if werr == nil {
+			t.Fatal("plaintext exceeding SizeBytes within padding slack was accepted")
+		}
+		if werr.Type != "protocol" {
+			t.Fatalf("error type = %q, want protocol (%s)", werr.Type, werr)
+		}
+		assertDirEmpty(t, destDir)
+	})
+}
+
+func TestArchiveE2EEMediaCleansUpTempFilesOnFailure(t *testing.T) {
+	const archiveURL = "https://scontent.xx.fbcdn.net/v/t62.7118-24/fail.enc"
+	key := bytes.Repeat([]byte{0x42}, 32)
+	plaintext := []byte("temp file cleanup verification payload")
+	blob, fileHash, encHash := encryptMediaBlob(t, whatsmeow.MediaImage, key, plaintext)
+
+	t.Run("tampered ciphertext leaves no temp files", func(t *testing.T) {
+		tampered := bytes.Clone(blob)
+		tampered[0] ^= 0x01
+		m := mediaMessenger(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write(tampered)
+		})
+		destDir := t.TempDir()
+		dest := filepath.Join(destDir, "photo.jpg")
+		if _, werr := m.handle("fetch_media",
+			archiveMediaParams(t, archiveURL, "object-1", len(plaintext), key, fileHash, encHash, dest)); werr == nil {
+			t.Fatal("tampered blob was accepted")
+		}
+		assertDirEmpty(t, destDir)
+	})
+
+	t.Run("mid-stream disconnect leaves no temp files", func(t *testing.T) {
+		m := mediaMessenger(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", strconv.Itoa(len(blob)*4))
+			_, _ = w.Write(blob[:16])
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			if h, ok := w.(http.Hijacker); ok {
+				conn, _, err := h.Hijack()
+				if err == nil {
+					_ = conn.Close()
+				}
+			}
+		})
+		destDir := t.TempDir()
+		dest := filepath.Join(destDir, "photo.jpg")
+		if _, werr := m.handle("fetch_media",
+			archiveMediaParams(t, archiveURL, "object-1", len(blob)*4, key, fileHash, encHash, dest)); werr == nil {
+			t.Fatal("truncated archive download was accepted")
+		}
+		assertDirEmpty(t, destDir)
+	})
+}
+
+func TestLimitedWhatsmeowFile(t *testing.T) {
+	tmpFile, err := os.CreateTemp(t.TempDir(), "limited-*")
+	if err != nil {
+		t.Fatalf("create temp file: %v", err)
+	}
+	defer tmpFile.Close()
+
+	limited := newLimitedWhatsmeowFile(tmpFile, 16)
+
+	if n, err := limited.Write([]byte("0123456789")); err != nil || n != 10 {
+		t.Fatalf("first Write = (%d, %v), want (10, nil)", n, err)
+	}
+	if n, err := limited.Write([]byte("abcdef")); err != nil || n != 6 {
+		t.Fatalf("second Write at exact limit = (%d, %v), want (6, nil)", n, err)
+	}
+	if _, err := limited.Write([]byte("x")); !errors.Is(err, errE2EEMediaTooLarge) {
+		t.Fatalf("Write past limit err = %v, want errE2EEMediaTooLarge", err)
+	}
+	info, err := limited.Stat()
+	if err != nil {
+		t.Fatalf("Stat failed: %v", err)
+	}
+	if info.Size() != 16 {
+		t.Fatalf("file size = %d, want 16", info.Size())
+	}
+
+	// WriteAt within limit (as used by cbcutil.DecryptFile) succeeds; beyond limit fails.
+	if n, err := limited.WriteAt([]byte("ABCDEF"), 10); err != nil || n != 6 {
+		t.Fatalf("WriteAt within limit = (%d, %v), want (6, nil)", n, err)
+	}
+	if _, err := limited.WriteAt([]byte("XY"), 15); !errors.Is(err, errE2EEMediaTooLarge) {
+		t.Fatalf("WriteAt past limit err = %v, want errE2EEMediaTooLarge", err)
+	}
+	if _, err := limited.WriteAt([]byte("X"), -1); !errors.Is(err, errE2EEMediaTooLarge) {
+		t.Fatalf("WriteAt negative offset err = %v, want errE2EEMediaTooLarge", err)
+	}
+
+	// Seek(0, io.SeekStart) simulates a whatsmeow retry and resets the byte counter.
+	if pos, err := limited.Seek(0, io.SeekStart); err != nil || pos != 0 {
+		t.Fatalf("Seek(0, SeekStart) = (%d, %v), want (0, nil)", pos, err)
+	}
+	if n, err := limited.Write([]byte("0123456789abcdef")); err != nil || n != 16 {
+		t.Fatalf("Write after Seek(0) = (%d, %v), want (16, nil)", n, err)
+	}
+	if _, err := limited.Write([]byte("!")); !errors.Is(err, errE2EEMediaTooLarge) {
+		t.Fatalf("Write past limit after Seek(0) err = %v, want errE2EEMediaTooLarge", err)
+	}
+
+	// Truncate(0) also resets the byte counter.
+	if err := limited.Truncate(0); err != nil {
+		t.Fatalf("Truncate(0) failed: %v", err)
+	}
+	if _, err := limited.Seek(0, io.SeekStart); err != nil {
+		t.Fatalf("Seek(0) after Truncate(0) failed: %v", err)
+	}
+	if n, err := limited.Write([]byte("0123456789abcdef")); err != nil || n != 16 {
+		t.Fatalf("Write after Truncate(0) = (%d, %v), want (16, nil)", n, err)
+	}
+}
+
+func TestArchiveE2EEMediaConstantMemoryAllocation(t *testing.T) {
+	const archiveURL = "https://scontent.xx.fbcdn.net/v/t62.7118-24/large.enc"
+	const payloadSize = 4 << 20 // 4 MiB
+
+	key := bytes.Repeat([]byte{0x42}, 32)
+	plaintext := make([]byte, payloadSize)
+	for i := range plaintext {
+		plaintext[i] = byte(i*31 + 7)
+	}
+	blob, fileHash, encHash := encryptMediaBlob(t, whatsmeow.MediaImage, key, plaintext)
+
+	m := mediaMessenger(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(blob)))
+		_, _ = io.Copy(w, bytes.NewReader(blob))
+	})
+
+	destDir := t.TempDir()
+	// Warm up HTTP transport and goroutine pools once before measuring allocations.
+	warmupDest := filepath.Join(destDir, "warmup.bin")
+	params := archiveMediaParams(t, archiveURL, "object-large", payloadSize, key, fileHash, encHash, warmupDest)
+	if _, werr := m.handle("fetch_media", params); werr != nil {
+		t.Fatalf("warmup archive fetch failed: %s", werr)
+	}
+
+	dest := filepath.Join(destDir, "large.bin")
+	params = archiveMediaParams(t, archiveURL, "object-large", payloadSize, key, fileHash, encHash, dest)
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	result, werr := m.handle("fetch_media", params)
+	runtime.ReadMemStats(&after)
+
+	if werr != nil {
+		t.Fatalf("large archive fetch failed: %s", werr)
+	}
+	if written, ok := result.(uint64); !ok || written != payloadSize {
+		t.Fatalf("large archive fetch returned %#v, want %d", result, payloadSize)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatalf("read large destination: %v", err)
+	}
+	if !bytes.Equal(got, plaintext) {
+		t.Fatal("large decrypted archive blob does not match plaintext")
+	}
+
+	allocated := after.TotalAlloc - before.TotalAlloc
+	const maxExpectedAlloc = 1 << 20 // 1 MiB ceiling for a 4 MiB download (streaming uses fixed 32 KiB buffers)
+	if allocated > maxExpectedAlloc {
+		t.Fatalf("fetch_media allocated %d bytes for a %d-byte archive blob (want <= %d bytes)",
+			allocated, payloadSize, maxExpectedAlloc)
+	}
 }

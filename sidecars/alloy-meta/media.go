@@ -228,12 +228,13 @@ func (m *Messenger) fetchMedia(ctx context.Context, params json.RawMessage) (any
 	if p.Media.RemoteRef == "" {
 		return nil, errInvalidInput("media has no remote reference")
 	}
+	limit := mediaLimit(p.Media)
 	if strings.HasPrefix(p.Media.RemoteRef, e2eeRefPrefix) {
 		ref, err := decodeE2EEMediaRef(p.Media.RemoteRef)
 		if err != nil {
 			return nil, errInvalidInput(err.Error())
 		}
-		return m.fetchE2EEMedia(ctx, ref, p.DestPath)
+		return m.fetchE2EEMedia(ctx, ref, p.DestPath, limit)
 	}
 	if !isHTTPURL(p.Media.RemoteRef) {
 		return nil, errInvalidInput("media reference is not a URL")
@@ -243,7 +244,6 @@ func (m *Messenger) fetchMedia(ctx context.Context, params json.RawMessage) (any
 		return nil, werr
 	}
 	defer resp.Body.Close()
-	limit := mediaLimit(p.Media)
 	if resp.ContentLength > int64(limit) {
 		return nil, errProtocol(fmt.Sprintf("media download is %d bytes; the accepted limit is %d",
 			resp.ContentLength, limit))
@@ -268,21 +268,4 @@ func (m *Messenger) fetchMedia(ctx context.Context, params json.RawMessage) (any
 		return nil, errProtocol(fmt.Sprintf("media download exceeds the accepted limit of %d bytes", limit))
 	}
 	return uint64(written), nil
-}
-
-// writeMediaFile writes downloaded bytes to dest_path, mapping filesystem failures to
-// InvalidInput as the connector contract requires.
-func writeMediaFile(destPath string, data []byte) *WireError {
-	file, err := os.Create(destPath)
-	if err != nil {
-		return errInvalidInput(fmt.Sprintf("cannot create %q: %v", destPath, err))
-	}
-	if _, err := file.Write(data); err != nil {
-		_ = file.Close()
-		return errInvalidInput(fmt.Sprintf("cannot write %q: %v", destPath, err))
-	}
-	if err := file.Close(); err != nil {
-		return errInvalidInput(fmt.Sprintf("cannot finish writing %q: %v", destPath, err))
-	}
-	return nil
 }
