@@ -1,34 +1,29 @@
 <script lang="ts">
   import { profileCard } from '$lib/stores/profileCard.svelte';
   import { roomsStore } from '$lib/stores/rooms.svelte';
-  import { pushBack } from '$lib/platform/backstack';
-  import { handleModalTabKey } from '$lib/platform/focusTrap';
+  import { viewport } from '$lib/stores/viewport.svelte';
+  import { portal } from '$lib/platform/portal';
+  import BottomSheet from '../common/BottomSheet.svelte';
   import UserProfileCard from './UserProfileCard.svelte';
 
   import { t } from '$lib/i18n';
   const CARD_WIDTH = 320;
   const MARGIN = 8;
-  const NARROW_QUERY = '(max-width: 899px)';
 
-  let narrow = $state(false);
   let cardEl = $state<HTMLElement | null>(null);
   let cardHeight = $state(0);
-  let viewportWidth = $state(0);
-  let viewportHeight = $state(0);
+  let viewportWidth = $state(typeof window === 'undefined' ? 1280 : window.innerWidth);
+  let viewportHeight = $state(typeof window === 'undefined' ? 800 : window.innerHeight);
   let returnFocus: HTMLElement | null = null;
 
   $effect(() => {
-    const mql = window.matchMedia(NARROW_QUERY);
     const update = () => {
-      narrow = mql.matches;
       viewportWidth = window.innerWidth;
       viewportHeight = window.innerHeight;
     };
     update();
-    mql.addEventListener('change', update);
     window.addEventListener('resize', update);
     return () => {
-      mql.removeEventListener('change', update);
       window.removeEventListener('resize', update);
     };
   });
@@ -44,21 +39,23 @@
     };
   });
 
-  // Track the card's rendered height so the popover can stay inside the viewport.
+  // Track the card's rendered height so the desktop popover can stay inside the viewport.
   $effect(() => {
     const el = cardEl;
-    if (!el) return;
+    if (!el || viewport.isPhone) return;
+    cardHeight = el.offsetHeight;
+    if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
       cardHeight = el.offsetHeight;
     });
     ro.observe(el);
-    cardHeight = el.offsetHeight;
     return () => ro.disconnect();
   });
 
-  // Focus management: move focus into the card on open, restore it on close.
+  // Desktop focus management: move focus into the popover on open, restore it on close.
+  // Mobile delegates focus management, focus trap, Escape, and pushBack to BottomSheet.
   $effect(() => {
-    if (!profileCard.isOpen) return;
+    if (!profileCard.isOpen || viewport.isPhone) return;
     returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     queueMicrotask(() => cardEl?.focus());
     return () => {
@@ -68,9 +65,9 @@
     };
   });
 
-  // Escape and outside pointerdown close the card.
+  // Desktop: Escape and outside pointerdown close the floating popover.
   $effect(() => {
-    if (!profileCard.isOpen) return;
+    if (!profileCard.isOpen || viewport.isPhone) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -90,49 +87,48 @@
     };
   });
 
-  // Narrow layouts show a bottom sheet; Android back closes it instead of leaving the app.
-  $effect(() => {
-    if (!profileCard.isOpen || !narrow) return;
-    return pushBack(() => profileCard.close());
-  });
-
   function onMessage(roomId: string) {
     roomsStore.select(roomId);
     profileCard.close();
   }
-
-  /** The narrow bottom sheet declares aria-modal, so Tab must stay inside it (A11Y-16). */
-  function onHostKey(e: KeyboardEvent) {
-    if (!narrow) return;
-    if (handleModalTabKey(e, cardEl, document.activeElement)) e.preventDefault();
-  }
 </script>
 
 {#if profileCard.isOpen && profileCard.userId}
-  {#if narrow}
-    <button type="button" class="scrim" aria-label={t('profile-card-host-dismiss-profile')} onclick={() => profileCard.close()}></button>
-  {/if}
-  <div
-    bind:this={cardEl}
-    class="host"
-    class:sheet={narrow}
-    style={narrow ? undefined : `left: ${position.left}px; top: ${position.top}px; width: ${CARD_WIDTH}px;`}
-    role="dialog"
-    aria-modal={narrow ? 'true' : 'false'}
-    aria-label={t('profile-card-host-user-profile')}
-    tabindex="-1"
-    onkeydown={onHostKey}
-  >
-    {#if narrow}
-      <div class="grabber" aria-hidden="true"></div>
-    {/if}
-    <UserProfileCard
-      userId={profileCard.userId}
-      roomId={profileCard.roomId}
+  {#if viewport.isPhone}
+    <BottomSheet
+      open={true}
       onclose={() => profileCard.close()}
-      onmessage={onMessage}
-    />
-  </div>
+      ariaLabel={t('profile-card-host-user-profile')}
+      zIndex="var(--alloy-z-popover, 100)"
+    >
+      <div class="sheet-content">
+        <UserProfileCard
+          userId={profileCard.userId}
+          roomId={profileCard.roomId}
+          onclose={() => profileCard.close()}
+          onmessage={onMessage}
+        />
+      </div>
+    </BottomSheet>
+  {:else}
+    <div
+      bind:this={cardEl}
+      class="host"
+      use:portal
+      style={`left: ${position.left}px; top: ${position.top}px; width: ${CARD_WIDTH}px;`}
+      role="dialog"
+      aria-modal="false"
+      aria-label={t('profile-card-host-user-profile')}
+      tabindex="-1"
+    >
+      <UserProfileCard
+        userId={profileCard.userId}
+        roomId={profileCard.roomId}
+        onclose={() => profileCard.close()}
+        onmessage={onMessage}
+      />
+    </div>
+  {/if}
 {/if}
 
 <style>
@@ -153,35 +149,11 @@
     outline: none;
   }
 
-  .host.sheet {
-    left: 0;
-    right: 0;
-    bottom: 0;
-    top: auto;
-    width: 100%;
-    max-height: 90dvh;
+  .sheet-content {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
     overscroll-behavior: contain;
-    border-radius: var(--alloy-glass-radius-panel) var(--alloy-glass-radius-panel) 0 0;
-    border-bottom: none;
-    padding-bottom: calc(var(--alloy-spacing-scale-4) + var(--alloy-safe-area-bottom));
-  }
-
-  .grabber {
-    width: 40px;
-    height: 4px;
-    margin: var(--alloy-space-2) auto 0;
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-border-prominent);
-  }
-
-  /* Phone: a scrim behind the bottom sheet. Tapping it dismisses the profile. */
-  .scrim {
-    position: fixed;
-    inset: 0;
-    z-index: var(--alloy-z-popover, 100);
-    padding: 0;
-    border: none;
-    background: var(--alloy-color-scrim);
-    cursor: pointer;
+    padding-bottom: var(--alloy-spacing-scale-4);
   }
 </style>

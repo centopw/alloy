@@ -59,7 +59,11 @@ describe('settings navigation', () => {
   it('reaches Devices & Sync from the settings dialog', async () => {
     const target = render(SettingsDialog, { open: true, onclose: () => {} });
 
-    const entry = [...target.querySelectorAll('button')].find(
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog, 'the settings dialog renders on document.body via portal').toBeTruthy();
+    expect(target.querySelector('[role="dialog"]')).toBeNull();
+
+    const entry = [...dialog!.querySelectorAll('button')].find(
       (button) => button.textContent?.trim() === t('settings-devices-sync')
     );
     expect(entry, 'the nav lists Devices & Sync').toBeTruthy();
@@ -68,12 +72,12 @@ describe('settings navigation', () => {
     flushSync();
 
     await vi.waitFor(() => {
-      expect(target.textContent).toContain(t('sync-this-device'));
+      expect(dialog!.textContent).toContain(t('sync-this-device'));
     });
-    expect(target.textContent).toContain(t('sync-pair-a-device'));
-    expect(target.textContent).toContain(t('sync-server'));
-    expect(target.textContent).toContain(t('sync-devices'));
-    expect(target.textContent).toContain(t('sync-recovery'));
+    expect(dialog!.textContent).toContain(t('sync-pair-a-device'));
+    expect(dialog!.textContent).toContain(t('sync-server'));
+    expect(dialog!.textContent).toContain(t('sync-devices'));
+    expect(dialog!.textContent).toContain(t('sync-recovery'));
   });
 });
 

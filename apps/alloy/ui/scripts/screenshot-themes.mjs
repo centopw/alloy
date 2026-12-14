@@ -116,7 +116,6 @@ async function captureThemes() {
             const prefs = {
               theme: themeVal,
               density: densityVal,
-              messageStyle: "bubble",
               followSystem: false,
             };
             localStorage.setItem("alloy.theme.v1", JSON.stringify(prefs));

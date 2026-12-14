@@ -166,7 +166,7 @@
     color: var(--alloy-color-accent-primary);
   }
   .pill.bad {
-    color: var(--alloy-color-text-danger, var(--alloy-color-text-secondary));
+    color: var(--alloy-color-status-error);
   }
 
   /* Phone: the row stacks so the text keeps its width and the button stays a 44px target. */

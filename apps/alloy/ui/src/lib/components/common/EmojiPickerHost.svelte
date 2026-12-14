@@ -1,8 +1,8 @@
 <script lang="ts">
   import EmojiPicker from './EmojiPicker.svelte';
+  import BottomSheet from './BottomSheet.svelte';
   import { portal } from '$lib/platform/portal';
   import { placeAnchor } from '$lib/platform/contextmenu';
-  import { pushBack } from '$lib/platform/backstack';
   import { contextMenu } from '$lib/stores/contextmenu.svelte';
   import { emojiPicker } from '$lib/stores/emojiPicker.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
@@ -10,8 +10,6 @@
 
   import { t } from '$lib/i18n';
   const POPOVER = { width: 360, height: 420 };
-  /** Distance a phone sheet must be dragged down before it closes. */
-  const DISMISS_DISTANCE = 80;
 
   /**
    * Set on every pointerdown (capture phase, registered before ContextMenu's), so the backdrop click
@@ -19,18 +17,16 @@
    */
   let menuWasOpenAtPress = false;
 
-  let dragOffset = $state(0);
-  let dragStartY = 0;
-  let dragging = $state(false);
   let searchFocused = $state(false);
   let searching = $state(false);
+  let userExpanded = $state(false);
 
   let returnFocus: HTMLElement | null = null;
-  let sheetEl: HTMLElement | null = $state(null);
+  let popoverEl: HTMLElement | null = $state(null);
 
-  /** Keep Tab inside the open picker dialog (both phone sheet and desktop popover) (A11Y-16). */
-  function onSheetKey(e: KeyboardEvent) {
-    const root = (e.currentTarget as HTMLElement | null) ?? sheetEl;
+  /** Keep Tab inside the open desktop popover dialog (A11Y-16); mobile delegates to BottomSheet. */
+  function onPopoverKey(e: KeyboardEvent) {
+    const root = (e.currentTarget as HTMLElement | null) ?? popoverEl;
     if (handleModalTabKey(e, root, document.activeElement)) e.preventDefault();
   }
 
@@ -43,7 +39,7 @@
     });
   });
 
-  const isExpanded = $derived(viewport.isPhone && (searchFocused || searching));
+  const isExpanded = $derived(viewport.isPhone && (searchFocused || searching || userExpanded));
 
   $effect(() => {
     const onPress = () => {
@@ -54,7 +50,7 @@
   });
 
   $effect(() => {
-    if (!emojiPicker.isOpen) return;
+    if (!emojiPicker.isOpen || viewport.isPhone) return;
     const prior = document.activeElement;
     returnFocus = prior instanceof HTMLElement ? prior : null;
     return () => {
@@ -89,14 +85,8 @@
     if (!emojiPicker.isOpen) {
       searchFocused = false;
       searching = false;
-      dragging = false;
-      dragOffset = 0;
+      userExpanded = false;
     }
-  });
-
-  $effect(() => {
-    if (!emojiPicker.isOpen || !viewport.isPhone) return;
-    return pushBack(() => emojiPicker.close());
   });
 
   function dismissFromBackdrop() {
@@ -107,25 +97,6 @@
     emojiPicker.close();
   }
 
-  function onGripDown(e: PointerEvent) {
-    dragging = true;
-    dragStartY = e.clientY;
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  }
-
-  function onGripMove(e: PointerEvent) {
-    if (!dragging) return;
-    dragOffset = Math.max(0, e.clientY - dragStartY);
-  }
-
-  function onGripUp() {
-    if (!dragging) return;
-    dragging = false;
-    const dismiss = dragOffset > DISMISS_DISTANCE;
-    dragOffset = 0;
-    if (dismiss) emojiPicker.close();
-  }
-
   function pick(emoji: string) {
     emojiPicker.pick(emoji);
   }
@@ -133,36 +104,25 @@
   function close() {
     searchFocused = false;
     searching = false;
+    userExpanded = false;
     emojiPicker.close();
   }
 </script>
 
 {#if emojiPicker.isOpen && emojiPicker.anchor}
   {#if viewport.isPhone}
-    <div class="scrim" role="presentation" use:portal onclick={dismissFromBackdrop}></div>
-    <div
-      class="sheet"
-      class:expanded={isExpanded}
-      class:dragging={dragging}
-      role="dialog"
-      aria-modal="true"
-      aria-label={t('emoji-picker-host-emoji-picker')}
-      tabindex="-1"
-      use:portal
-      bind:this={sheetEl}
-      onkeydown={onSheetKey}
-      style:transform={dragOffset > 0 ? `translateY(${dragOffset}px)` : undefined}
+    <BottomSheet
+      open={true}
+      onclose={close}
+      onbackdropclick={dismissFromBackdrop}
+      handleEscape={false}
+      ariaLabel={t('emoji-picker-host-emoji-picker')}
+      zIndex={100}
+      height="65dvh"
+      expandable
+      expanded={isExpanded}
+      onexpandchange={(v) => (userExpanded = v)}
     >
-      <div
-        class="grip-area"
-        role="presentation"
-        onpointerdown={onGripDown}
-        onpointermove={onGripMove}
-        onpointerup={onGripUp}
-        onpointercancel={onGripUp}
-      >
-        <span class="grip" aria-hidden="true"></span>
-      </div>
       <div class="content">
         <EmojiPicker
           onpick={pick}
@@ -171,7 +131,7 @@
           onsearching={(s) => (searching = s)}
         />
       </div>
-    </div>
+    </BottomSheet>
   {:else if popoverPos}
     <div class="backdrop" role="presentation" use:portal onclick={dismissFromBackdrop}></div>
     <div
@@ -180,8 +140,8 @@
       aria-label={t('emoji-picker-host-emoji-picker')}
       tabindex="-1"
       use:portal
-      bind:this={sheetEl}
-      onkeydown={onSheetKey}
+      bind:this={popoverEl}
+      onkeydown={onPopoverKey}
       style:left="{popoverPos.x}px"
       style:top="{popoverPos.y}px"
     >
@@ -210,61 +170,6 @@
     border-radius: var(--alloy-glass-radius-panel);
     background: var(--alloy-glass-fill-strong);
     box-shadow: var(--alloy-glass-shadow);
-  }
-
-  /* Phones: dimmed scrim and a bottom sheet, below the context menu layers (109/110). */
-  .scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 100;
-    background: var(--alloy-color-scrim);
-  }
-
-  .sheet {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 101;
-    display: flex;
-    flex-direction: column;
-    box-sizing: border-box;
-    height: 65dvh;
-    max-height: calc(100dvh - var(--alloy-safe-area-top) - var(--alloy-spacing-scale-2));
-    padding-bottom: var(--alloy-safe-area-bottom);
-    border: 1px solid var(--alloy-glass-rim);
-    border-bottom: 0;
-    border-radius: var(--alloy-glass-radius-panel) var(--alloy-glass-radius-panel) 0 0;
-    background: var(--alloy-glass-fill-strong);
-    box-shadow: var(--alloy-glass-shadow);
-    overflow: hidden;
-    transition: transform var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
-      height var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
-  }
-
-  .sheet.dragging {
-    transition: none;
-  }
-
-  .sheet.expanded {
-    height: calc(100dvh - var(--alloy-safe-area-top) - var(--alloy-spacing-scale-2));
-  }
-
-  .grip-area {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex: 0 0 auto;
-    height: 28px;
-    touch-action: none;
-    cursor: grab;
-  }
-
-  .grip {
-    width: 40px;
-    height: 4px;
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-border-prominent);
   }
 
   .content {

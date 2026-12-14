@@ -130,7 +130,6 @@ html, body {
   --alloy-motion-easing-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
   --alloy-motion-reduced-motion: false;
 
-  --alloy-layout-message-style: bubble;
   --alloy-layout-avatar-shape: circle;
   --alloy-icon-stroke-width: 1.75;
 }

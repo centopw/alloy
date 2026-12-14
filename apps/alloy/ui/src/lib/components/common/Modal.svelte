@@ -6,6 +6,8 @@
   import { pushBack } from '$lib/platform/backstack';
   import { handleModalTabKey } from '$lib/platform/focusTrap';
   import { portal } from '$lib/platform/portal';
+  import { viewport } from '$lib/stores/viewport.svelte';
+  import BottomSheet from './BottomSheet.svelte';
 
   import { t } from '$lib/i18n';
   interface Props {
@@ -34,14 +36,14 @@
 
   let dialog: HTMLDivElement | undefined = $state();
 
-  // Android Back closes the dialog.
+  // Desktop: Android Back / focus management (mobile delegates these to BottomSheet).
   $effect(() => {
-    if (!open) return;
+    if (!open || viewport.isPhone) return;
     return pushBack(() => onclose());
   });
 
   $effect(() => {
-    if (!open) return;
+    if (!open || viewport.isPhone) return;
     const opener = document.activeElement as HTMLElement | null;
     // A dialog that already put the keyboard somewhere inside itself keeps that focus; the generic
     // landing spot is only for dialogs that do not choose one.
@@ -53,34 +55,6 @@
     };
   });
 
-  // Phone bottom sheet: dragging the grab bar down past DISMISS_PX closes the sheet.
-  const DISMISS_PX = 80;
-  let dragY = $state(0);
-  let dragStartY: number | null = null;
-
-  function onGrabDown(e: PointerEvent) {
-    dragStartY = e.clientY;
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  }
-
-  function onGrabMove(e: PointerEvent) {
-    if (dragStartY === null) return;
-    dragY = Math.max(0, e.clientY - dragStartY);
-  }
-
-  function onGrabEnd() {
-    if (dragStartY === null) return;
-    dragStartY = null;
-    const dismiss = dragY >= DISMISS_PX;
-    dragY = 0;
-    if (dismiss) onclose();
-  }
-
-  function onGrabCancel() {
-    dragStartY = null;
-    dragY = 0;
-  }
-
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') {
       e.stopPropagation();
@@ -91,55 +65,52 @@
   }
 </script>
 
-{#if open}
-  <!-- A dialog can be opened from inside a pane that scrolls and clips (the room list, the
-       conversation, the composer): those flat, opaque panes use `overflow: hidden` and layout
-       containment, which can clip or trap overlays inside a pane's stacking context. Portalling
-       the overlay to the body keeps every dialog centred on the window and unclipped, wherever
-       its trigger lives. -->
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="backdrop" use:portal onclick={onclose}>
-    <div
-      class="dialog"
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      tabindex="-1"
-      style="--alloy-modal-width: min({width}, 94vw);"
-      style:transform={dragY ? `translateY(${dragY}px)` : undefined}
-      style:transition={dragY === 0 ? 'transform var(--alloy-motion-duration-normal) ease-out' : 'none'}
-      bind:this={dialog}
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={onKey}
-    >
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div
-        class="grab"
-        aria-hidden="true"
-        onpointerdown={onGrabDown}
-        onpointermove={onGrabMove}
-        onpointerup={onGrabEnd}
-        onpointercancel={onGrabCancel}
-      >
-        <span class="grab-bar"></span>
+{#snippet modalBody()}
+  <header>
+    {#if headerStart}
+      <div class="header-side">{@render headerStart()}</div>
+    {/if}
+    <h2>{title}</h2>
+    {#if headerEnd || closable}
+      <div class="header-side">
+        {#if headerEnd}{@render headerEnd()}{/if}
+        {#if closable}
+          <IconButton icon={X} shape="circle" ariaLabel={t('common-close')} onclick={onclose} />
+        {/if}
       </div>
-      <header>
-        {#if headerStart}
-          <div class="header-side">{@render headerStart()}</div>
-        {/if}
-        <h2>{title}</h2>
-        {#if headerEnd || closable}
-          <div class="header-side">
-            {#if headerEnd}{@render headerEnd()}{/if}
-            {#if closable}
-              <IconButton icon={X} shape="circle" ariaLabel={t('common-close')} onclick={onclose} />
-            {/if}
-          </div>
-        {/if}
-      </header>
-      <div class="content scroll-y">{@render children()}</div>
+    {/if}
+  </header>
+  <div class="content scroll-y">{@render children()}</div>
+{/snippet}
+
+{#if open}
+  {#if viewport.isPhone}
+    <BottomSheet {open} {onclose} ariaLabel={title} zIndex={65}>
+      {@render modalBody()}
+    </BottomSheet>
+  {:else}
+    <!-- A dialog can be opened from inside a pane that scrolls and clips (the room list, the
+         conversation, the composer): those flat, opaque panes use `overflow: hidden` and layout
+         containment, which can clip or trap overlays inside a pane's stacking context. Portalling
+         the overlay to the body keeps every dialog centred on the window and unclipped, wherever
+         its trigger lives. -->
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="backdrop" use:portal onclick={onclose}>
+      <div
+        class="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        tabindex="-1"
+        style="--alloy-modal-width: min({width}, 94vw);"
+        bind:this={dialog}
+        onclick={(e) => e.stopPropagation()}
+        onkeydown={onKey}
+      >
+        {@render modalBody()}
+      </div>
     </div>
-  </div>
+  {/if}
 {/if}
 
 <style>
@@ -198,45 +169,6 @@
     touch-action: pan-y;
   }
 
-  /* Grab zone: drag handle of the phone bottom sheet. Hidden on desktop. */
-  .grab {
-    display: none;
-  }
-  .grab-bar {
-    width: 36px;
-    height: 4px;
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-border-prominent);
-  }
-
-  /* Phone (<= 899px): bottom sheet, full width, at most 90% of the viewport, rounded top corners.
-     Pinned to the bottom edge and padded above the home indicator. */
-  @media (max-width: 899px) {
-    .backdrop {
-      place-items: end stretch;
-    }
-    .dialog {
-      width: 100%;
-      max-width: 100%;
-      max-height: min(90dvh, calc(100dvh - var(--alloy-safe-area-top) - var(--alloy-spacing-scale-4)));
-      border-left: 0;
-      border-right: 0;
-      border-bottom: 0;
-      border-radius: var(--alloy-glass-radius-panel) var(--alloy-glass-radius-panel) 0 0;
-      padding: 0 var(--alloy-safe-area-right) var(--alloy-safe-area-bottom) var(--alloy-safe-area-left);
-      animation: alloy-sheet-up var(--alloy-motion-duration-normal) ease-out backwards;
-    }
-    .grab {
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      flex: none;
-      height: 24px;
-      touch-action: none;
-      cursor: grab;
-    }
-  }
-
   @keyframes alloy-fade-in {
     from {
       opacity: 0;
@@ -254,15 +186,6 @@
     to {
       opacity: 1;
       transform: none;
-    }
-  }
-
-  @keyframes alloy-sheet-up {
-    from {
-      transform: translateY(100%);
-    }
-    to {
-      transform: translateY(0);
     }
   }
 </style>

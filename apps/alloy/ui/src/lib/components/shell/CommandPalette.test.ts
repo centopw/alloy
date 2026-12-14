@@ -67,17 +67,36 @@ beforeEach(() => {
 });
 
 describe('CommandPalette accessibility', () => {
+  it('portals to document.body out of an overflow:hidden container', () => {
+    const pane = document.createElement('div');
+    pane.style.overflow = 'hidden';
+    document.body.appendChild(pane);
+    const component = mount(CommandPalette, {
+      target: pane,
+      props: { open: true, onclose: mocks.onclose, onpick: mocks.onpick },
+    });
+    flushSync();
+
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog).toBeTruthy();
+    expect(pane.querySelector('[role="dialog"]')).toBeNull();
+    expect(dialog!.closest('.backdrop')?.parentElement).toBe(document.body);
+
+    unmount(component);
+    pane.remove();
+  });
+
   it('wires the input as a combobox pointing at the first option', () => {
     mocks.rooms.push(room({ id: 'chat-a', name: 'Alpha' }), room({ id: 'chat-b', name: 'Beta' }));
 
     const { target, component } = render();
 
-    const input = target.querySelector('input[role="combobox"]');
+    const input = document.querySelector('input[role="combobox"]');
     expect(input).not.toBeNull();
     expect(input!.getAttribute('aria-controls')).toBe('palette-results');
     expect(input!.getAttribute('aria-activedescendant')).toBe('palette-option-chat-a');
 
-    const options = target.querySelectorAll('[role="option"]');
+    const options = document.querySelectorAll('[role="option"]');
     expect(options).toHaveLength(2);
     expect(options[0].getAttribute('aria-selected')).toBe('true');
     expect(options[1].getAttribute('aria-selected')).toBe('false');
@@ -90,7 +109,7 @@ describe('CommandPalette accessibility', () => {
     mocks.rooms.push(room({ id: 'chat-a', name: 'Alpha' }), room({ id: 'chat-b', name: 'Beta' }));
 
     const { target, component } = render();
-    const input = target.querySelector('input[role="combobox"]') as HTMLInputElement;
+    const input = document.querySelector('input[role="combobox"]') as HTMLInputElement;
 
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     flushSync();
@@ -108,7 +127,7 @@ describe('CommandPalette accessibility', () => {
     mocks.rooms.push(room());
 
     const { target, component } = render();
-    const input = target.querySelector('input[role="combobox"]') as HTMLInputElement;
+    const input = document.querySelector('input[role="combobox"]') as HTMLInputElement;
 
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     flushSync();
@@ -122,7 +141,7 @@ describe('CommandPalette accessibility', () => {
     mocks.rooms.push(room({ id: 'chat-a', name: 'Alpha' }), room({ id: 'chat-b', name: 'Beta' }));
 
     const { target, component } = render();
-    const input = target.querySelector('input[role="combobox"]') as HTMLInputElement;
+    const input = document.querySelector('input[role="combobox"]') as HTMLInputElement;
 
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     flushSync();
@@ -136,7 +155,7 @@ describe('CommandPalette accessibility', () => {
 
   it('leaves aria-activedescendant unset when there are no results', () => {
     const { target, component } = render();
-    const input = target.querySelector('input[role="combobox"]');
+    const input = document.querySelector('input[role="combobox"]');
     expect(input!.getAttribute('aria-activedescendant')).toBeNull();
 
     unmount(component);
@@ -153,10 +172,10 @@ describe('CommandPalette search', () => {
     );
 
     const { target, component } = render();
-    const input = target.querySelector('input[role="combobox"]') as HTMLInputElement;
+    const input = document.querySelector('input[role="combobox"]') as HTMLInputElement;
     type(input, 'CREW');
 
-    const options = [...target.querySelectorAll('[role="option"]')];
+    const options = [...document.querySelectorAll('[role="option"]')];
     expect(options).toHaveLength(1);
     expect(options[0].textContent).toContain('Beta crew');
     expect(input.getAttribute('aria-activedescendant')).toBe('palette-option-chat-b');
@@ -169,7 +188,7 @@ describe('CommandPalette search', () => {
     mocks.rooms.push(room({ id: 'telegram-77', name: null }));
 
     const { target, component } = render();
-    expect(target.querySelector('[role="option"]')?.textContent).toContain('telegram-77');
+    expect(document.querySelector('[role="option"]')?.textContent).toContain('telegram-77');
 
     unmount(component);
     target.remove();

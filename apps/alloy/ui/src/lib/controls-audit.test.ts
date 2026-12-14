@@ -56,8 +56,6 @@ const BUTTON_ALLOWLIST: Record<string, string> = {
     'inbox jump-to-chat trigger and shortcut row',
   'lib/components/shell/MobileTabBar.svelte':
     'bottom navigation tab bar items',
-  'lib/components/shell/ProfileCardHost.svelte':
-    'modal backdrop scrim dismiss button',
   'lib/components/shell/RoomInfoPanel.svelte':
     'inspector tab items, editable private note row, shared media tiles, and member rows',
   'lib/components/shell/RoomSearchPanel.svelte':

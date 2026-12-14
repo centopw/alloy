@@ -63,18 +63,9 @@
 <div
   role="radiogroup"
   aria-label={label}
+  aria-disabled={disabled || undefined}
   class="alloy-segmented-control {className}"
-  style="
-    display: inline-flex;
-    align-items: center;
-    background-color: var(--alloy-color-surface-subtle);
-    border: 1px solid var(--alloy-color-border-subtle);
-    border-radius: var(--alloy-radii-md);
-    padding: 3px;
-    gap: 2px;
-    opacity: {disabled ? 0.5 : 1};
-    user-select: none;
-  "
+  class:disabled
 >
   {#each options as opt, i}
     {@const isSelected = value === opt.value}
@@ -89,23 +80,6 @@
       onclick={() => selectOption(opt.value, i)}
       onkeydown={(e) => handleKeyDown(e, i)}
       class="alloy-segmented-option"
-      style="
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        padding: 4px 10px;
-        font-size: var(--alloy-typography-size-sm);
-        font-weight: {isSelected ? 'var(--alloy-typography-weight-semibold)' : 'var(--alloy-typography-weight-regular)'};
-        color: {isSelected ? 'var(--alloy-color-text-primary)' : 'var(--alloy-color-text-secondary)'};
-        background-color: {isSelected ? 'var(--alloy-color-surface-active)' : 'transparent'};
-        border: none;
-        border-radius: var(--alloy-radii-sm);
-        cursor: {disabled ? 'not-allowed' : 'pointer'};
-        box-shadow: {isSelected ? 'var(--alloy-elevation-sm)' : 'none'};
-        transition: background-color var(--alloy-motion-duration-fast) ease, color var(--alloy-motion-duration-fast) ease;
-        outline: none;
-        white-space: nowrap;
-      "
     >
       {opt.label}
     </button>
@@ -113,6 +87,50 @@
 </div>
 
 <style>
+  .alloy-segmented-control {
+    display: inline-flex;
+    align-items: center;
+    background-color: var(--alloy-color-surface-subtle);
+    border: 1px solid var(--alloy-color-border-subtle);
+    border-radius: var(--alloy-radii-md);
+    padding: 3px;
+    gap: 2px;
+    user-select: none;
+  }
+
+  .alloy-segmented-control.disabled {
+    opacity: 0.5;
+  }
+
+  .alloy-segmented-option {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--alloy-spacing-scale-1) 10px; /* token-audit: control inset, sized by the segment not the layout grid */
+    font-size: var(--alloy-typography-size-sm);
+    font-weight: var(--alloy-typography-weight-regular);
+    color: var(--alloy-color-text-secondary);
+    background-color: transparent;
+    border: none;
+    border-radius: var(--alloy-radii-sm);
+    cursor: pointer;
+    box-shadow: none;
+    transition: background-color var(--alloy-motion-duration-fast) ease, color var(--alloy-motion-duration-fast) ease;
+    outline: none;
+    white-space: nowrap;
+  }
+
+  .alloy-segmented-option[aria-checked='true'] {
+    font-weight: var(--alloy-typography-weight-semibold);
+    color: var(--alloy-color-text-primary);
+    background-color: var(--alloy-color-surface-active);
+    box-shadow: var(--alloy-elevation-sm);
+  }
+
+  .alloy-segmented-option:disabled {
+    cursor: not-allowed;
+  }
+
   .alloy-segmented-option:focus-visible {
     outline: 2px solid var(--alloy-color-accent-primary);
     outline-offset: 1px;
@@ -121,7 +139,7 @@
 
   /*
    * Phone and coarse pointers: segments are touch targets (44px high) and share the full width of
-   * the control as equal flex items. Inline styles set no width or height, so these rules apply.
+   * the control as equal flex items.
    */
   @media (max-width: 899px), (pointer: coarse) {
     .alloy-segmented-control {

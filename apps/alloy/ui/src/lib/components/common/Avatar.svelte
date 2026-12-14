@@ -73,11 +73,6 @@
       ? Math.min(14, Math.max(6, Math.round(size * 0.22)))
       : (dotSizes[size] ?? 10)
   );
-  const radius = $derived(
-    shape === 'rounded'
-      ? `min(calc(${currentSize}px * 0.28), var(--alloy-radii-lg))`
-      : 'var(--alloy-radii-full)'
-  );
   const initials = $derived(getInitials(displayName, userId));
   const userColor = $derived(getUserColorValue(userId));
   const effectiveAlt = $derived(alt || displayName || userId || 'Avatar');
@@ -94,7 +89,7 @@
   let rootEl = $state<HTMLElement | undefined>();
   let onColor = $state<string>(AVATAR_WHITE);
 
-  /** Resolve the avatar fill from computed style (the inline background is `var(--alloy-color-user-N)`). */
+  /** Resolve the avatar fill from computed style (`--avatar-bg` resolves `var(--alloy-color-user-N)`). */
   function resolveAvatarFill(element: HTMLElement): string | null {
     const computed = getComputedStyle(element).backgroundColor;
     if (computed && computed !== 'transparent' && computed !== 'rgba(0, 0, 0, 0)') return computed;
@@ -116,23 +111,12 @@
 
 <div
   class="alloy-avatar {className}"
-  style="
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: {currentSize}px;
-    height: {currentSize}px;
-    min-width: {currentSize}px;
-    min-height: {currentSize}px;
-    border-radius: {radius};
-    background-color: {userColor};
-    color: {onColor};
-    font-size: {currentFontSize}px;
-    font-weight: var(--alloy-typography-weight-semibold);
-    user-select: none;
-    overflow: visible;
-  "
+  data-shape={shape}
+  style:--avatar-size="{currentSize}px"
+  style:--avatar-font-size="{currentFontSize}px"
+  style:--avatar-dot-size="{currentDotSize}px"
+  style:--avatar-bg={userColor}
+  style:--avatar-color={onColor}
   bind:this={rootEl}
   role={decorative ? undefined : 'img'}
   aria-label={decorative ? undefined : accessibleName}
@@ -140,22 +124,16 @@
 >
   {#if imageSrc && imageSrc !== failedSrc}
     <img
+      class="alloy-avatar-image"
       src={imageSrc}
       alt=""
       onerror={() => (failedSrc = imageSrc)}
-      style="
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
-        border-radius: inherit;
-      "
     />
   {:else}
     <span
       class="alloy-avatar-initials"
       aria-hidden="true"
       data-initials={initials}
-      style="line-height: 1;"
     ></span>
   {/if}
 
@@ -164,23 +142,72 @@
       class="alloy-avatar-presence"
       data-presence={presence}
       aria-hidden="true"
-      style="
-        position: absolute;
-        bottom: 0;
-        right: 0;
-        width: {currentDotSize}px;
-        height: {currentDotSize}px;
-        border-radius: var(--alloy-radii-full);
-        background-color: var(--alloy-color-status-{presence});
-        border: 2px solid var(--alloy-color-surface-canvas);
-        box-sizing: content-box;
-      "
     ></span>
   {/if}
 </div>
 
 <style>
+  .alloy-avatar {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--avatar-size);
+    height: var(--avatar-size);
+    min-width: var(--avatar-size);
+    min-height: var(--avatar-size);
+    border-radius: var(--alloy-radii-full);
+    background-color: var(--avatar-bg);
+    color: var(--avatar-color);
+    font-size: var(--avatar-font-size);
+    font-weight: var(--alloy-typography-weight-semibold);
+    user-select: none;
+    overflow: visible;
+  }
+
+  .alloy-avatar[data-shape='rounded'] {
+    border-radius: min(calc(var(--avatar-size) * 0.28), var(--alloy-radii-lg));
+  }
+
+  .alloy-avatar-image {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: inherit;
+  }
+
+  .alloy-avatar-initials {
+    line-height: 1;
+  }
+
   .alloy-avatar-initials::before {
     content: attr(data-initials);
+  }
+
+  .alloy-avatar-presence {
+    position: absolute;
+    bottom: 0;
+    right: 0;
+    width: var(--avatar-dot-size);
+    height: var(--avatar-dot-size);
+    border-radius: var(--alloy-radii-full);
+    border: 2px solid var(--alloy-color-surface-canvas);
+    box-sizing: content-box;
+  }
+
+  .alloy-avatar-presence[data-presence='online'] {
+    background-color: var(--alloy-color-status-online);
+  }
+
+  .alloy-avatar-presence[data-presence='away'] {
+    background-color: var(--alloy-color-status-away);
+  }
+
+  .alloy-avatar-presence[data-presence='busy'] {
+    background-color: var(--alloy-color-status-busy);
+  }
+
+  .alloy-avatar-presence[data-presence='offline'] {
+    background-color: var(--alloy-color-status-offline);
   }
 </style>
