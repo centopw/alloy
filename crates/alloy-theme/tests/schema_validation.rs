@@ -174,6 +174,8 @@ fn test_shipped_themes_load_resolve_and_pass_aa() {
             "text_on_accent_danger_fill",
             "avatar_initials_user_3",
             "text_muted_on_chrome_worst",
+            "border_prominent_on_panel",
+            "border_prominent_on_elevated",
         ] {
             assert!(
                 resolved
