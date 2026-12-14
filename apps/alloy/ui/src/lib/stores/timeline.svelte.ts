@@ -587,10 +587,7 @@ class TimelineStore {
 
     const eventId = this.newestEventId();
     if (!eventId) return;
-    if (eventId === this.lastReceiptEvent || eventId === this.receiptPending) {
-      roomsStore.markRead(roomId);
-      return;
-    }
+    if (eventId === this.lastReceiptEvent || eventId === this.receiptPending) return;
 
     this.receiptPending = eventId;
     try {

@@ -408,13 +408,14 @@
     timelineStore.rememberScroll(offset);
     const distance = vlist.getScrollSize() - (offset + vlist.getViewportSize());
     bottomGap = Math.max(0, distance);
+    const wasAtBottom = atBottom;
     atBottom = distance < 80;
     atTop = offset < 8;
     if (atBottom && (unseen > 0 || mentionIds.length > 0)) {
       unseen = 0;
       mentionIds = [];
     }
-    if (atBottom) void timelineStore.markRead();
+    if (!wasAtBottom && atBottom) void timelineStore.markRead();
     if (offset < 200) void timelineStore.loadOlder();
   }
 

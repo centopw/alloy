@@ -243,9 +243,14 @@ class RoomsStore {
   markRead(roomId: string) {
     const r = this.rooms.find((x) => x.id === roomId);
     if (!r) return;
+    const currentMark = this.readMarks[roomId];
+    if (unreadCount(r, currentMark) === 0 && !r.marked_unread) return;
     if (r.unread_notifications.notification_count > 0) {
-      this.readMarks[roomId] = markFor(r);
-      this.persistReadMarks();
+      const nextMark = markFor(r);
+      if (!currentMark || currentMark.count !== nextMark.count || currentMark.latest !== nextMark.latest) {
+        this.readMarks[roomId] = nextMark;
+        this.persistReadMarks();
+      }
     }
     void client.invoke({ action: 'MarkRoomRead', params: { room_id: roomId } }).catch(() => {
       /* the room list stream carries the real counters; nothing to roll back */

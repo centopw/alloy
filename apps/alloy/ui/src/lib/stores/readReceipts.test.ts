@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { timelineStore } from './timeline.svelte';
-import type { TimelineItemDto } from '../generated/index.js';
+import { roomsStore } from './rooms.svelte';
+import type { RoomSummary, TimelineItemDto } from '../generated/index.js';
 
 /**
  * The read position must be published, retryable and honest.
@@ -11,13 +12,11 @@ import type { TimelineItemDto } from '../generated/index.js';
  */
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
-const rooms = vi.hoisted(() => ({ markRead: vi.fn() }));
 
 vi.mock('../ipc/index.js', () => ({
-  client: { invoke: ipc.invoke, unsubscribe: vi.fn() },
+  client: { invoke: ipc.invoke, subscribe: () => () => {}, unsubscribe: vi.fn() },
   applyDiff: vi.fn(),
 }));
-vi.mock('./rooms.svelte.js', () => ({ roomsStore: { markRead: rooms.markRead } }));
 
 /** Delivery status of one row, narrowed from the protocol union. */
 type SendStatus = TimelineItemDto['send_state']['status'];
@@ -50,14 +49,20 @@ async function openRoom(rows: TimelineItemDto[]) {
 
 const marked = { type: 'ReadMarked' as const };
 
-beforeEach(async () => {
-  ipc.invoke.mockReset();
-  rooms.markRead.mockReset();
-  visible('visible');
-  await timelineStore.close();
-});
+let roomsMarkRead: ReturnType<typeof vi.spyOn>;
 
 describe('markRead', () => {
+  beforeEach(async () => {
+    ipc.invoke.mockReset();
+    roomsMarkRead = vi.spyOn(roomsStore, 'markRead').mockImplementation(() => {});
+    visible('visible');
+    await timelineStore.close();
+  });
+
+  afterEach(() => {
+    roomsMarkRead.mockRestore();
+  });
+
   it('publishes the newest confirmed event and does not repeat it', async () => {
     ipc.invoke.mockResolvedValue(marked);
     await openRoom([row('$a'), row('$b')]);
@@ -68,10 +73,11 @@ describe('markRead', () => {
       params: { room_id: 'r-room', event_id: '$b' },
     });
     expect(timelineStore.lastReceiptEvent).toBe('$b');
-    expect(rooms.markRead).toHaveBeenCalledWith('r-room');
+    expect(roomsMarkRead).toHaveBeenCalledWith('r-room');
 
     await timelineStore.markRead();
     expect(ipc.invoke).toHaveBeenCalledTimes(1);
+    expect(roomsMarkRead).toHaveBeenCalledTimes(1);
   });
 
   it('skips an own echo that is still sending, though it already carries the message id', async () => {
@@ -137,7 +143,7 @@ describe('markRead', () => {
     expect(timelineStore.lastReceiptEvent).toBeNull();
     expect(timelineStore.receiptError).toBe('sync offline');
     // A receipt that never left the device must not clear the unread badge.
-    expect(rooms.markRead).not.toHaveBeenCalled();
+    expect(roomsMarkRead).not.toHaveBeenCalled();
 
     ipc.invoke.mockResolvedValueOnce(marked);
     await timelineStore.markRead();
@@ -164,9 +170,11 @@ describe('markRead', () => {
     const first = timelineStore.markRead();
     const second = timelineStore.markRead();
     expect(ipc.invoke).toHaveBeenCalledTimes(1);
+    expect(roomsMarkRead).not.toHaveBeenCalled();
     pending.resolve(marked);
     await Promise.all([first, second]);
     expect(timelineStore.lastReceiptEvent).toBe('$a');
+    expect(roomsMarkRead).toHaveBeenCalledTimes(1);
   });
 
   it('forgets the receipt when the room closes', async () => {
@@ -183,5 +191,75 @@ describe('markRead', () => {
   it('does nothing without an open room', async () => {
     await timelineStore.markRead();
     expect(ipc.invoke).not.toHaveBeenCalled();
+  });
+});
+
+const roomSummary = (
+  id: string,
+  count: number,
+  { markedUnread = false, ts = 100 }: { markedUnread?: boolean; ts?: number } = {},
+): RoomSummary =>
+  ({
+    id,
+    unread_notifications: { notification_count: count, highlight_count: 0 },
+    marked_unread: markedUnread,
+    latest_event: { sender: '@bob:x', timestamp_millis: ts, body: 'hi' },
+  }) as unknown as RoomSummary;
+
+describe('roomsStore.markRead', () => {
+  beforeEach(() => {
+    ipc.invoke.mockReset().mockResolvedValue(marked);
+    roomsStore.rooms = [];
+    roomsStore.clearReadMarks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('skips MarkRoomRead IPC and storage writes when a room is already read', () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem');
+    roomsStore.rooms = [roomSummary('r-read', 0)];
+
+    roomsStore.markRead('r-read');
+
+    expect(ipc.invoke).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+  });
+
+  it('persists once and skips repeat MarkRoomRead IPC and storage writes for the same unread state', () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem');
+    roomsStore.rooms = [roomSummary('r-unread', 4, { ts: 200 })];
+
+    roomsStore.markRead('r-unread');
+    expect(ipc.invoke).toHaveBeenCalledTimes(1);
+    expect(ipc.invoke).toHaveBeenCalledWith({ action: 'MarkRoomRead', params: { room_id: 'r-unread' } });
+    expect(setItem).toHaveBeenCalledTimes(1);
+
+    roomsStore.markRead('r-unread');
+    expect(ipc.invoke).toHaveBeenCalledTimes(1);
+    expect(setItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('still sends MarkRoomRead IPC when a room is manually marked unread without redundant storage writes', () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem');
+    roomsStore.rooms = [roomSummary('r-manual', 0, { markedUnread: true })];
+
+    roomsStore.markRead('r-manual');
+    expect(ipc.invoke).toHaveBeenCalledTimes(1);
+    expect(ipc.invoke).toHaveBeenCalledWith({ action: 'MarkRoomRead', params: { room_id: 'r-manual' } });
+    expect(setItem).not.toHaveBeenCalled();
+
+    // Even when a room already has an identical read mark, marked_unread still sends IPC without re-writing storage.
+    roomsStore.rooms = [roomSummary('r-stale', 3, { ts: 300 })];
+    roomsStore.markRead('r-stale');
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(ipc.invoke).toHaveBeenCalledTimes(2);
+
+    roomsStore.rooms = [roomSummary('r-stale', 3, { markedUnread: true, ts: 300 })];
+    roomsStore.markRead('r-stale');
+    expect(ipc.invoke).toHaveBeenCalledTimes(3);
+    expect(ipc.invoke).toHaveBeenLastCalledWith({ action: 'MarkRoomRead', params: { room_id: 'r-stale' } });
+    expect(setItem).toHaveBeenCalledTimes(1);
   });
 });
