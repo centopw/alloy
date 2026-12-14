@@ -3,15 +3,157 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // maxFetchBytes is the ceiling for one download whose size the host did not announce.
 const maxFetchBytes = 512 << 20
+
+// maxMediaRedirects bounds how many HTTP redirects a single media fetch will follow.
+const maxMediaRedirects = 5
+
+// allowedMediaDomains lists the Meta domains permitted for media downloads.
+var allowedMediaDomains = []string{
+	"fbcdn.net",
+	"fbsbx.com",
+	"facebook.com",
+	"messenger.com",
+	"whatsapp.net",
+}
+
+// nonPublicPrefixes covers address ranges that netip.Addr's standard predicates do not reject on
+// their own (RFC 6598 shared address space and RFC 1122 "this network").
+var nonPublicPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+}
+
+// safePublicDialer is the TCP dialer used for direct connections (when no user-configured proxy is
+// active): Control runs after DNS resolution and before connect(2), blocking loopback, private,
+// link-local, multicast and unspecified addresses.
+var safePublicDialer = &net.Dialer{
+	Timeout:   30 * time.Second,
+	KeepAlive: 30 * time.Second,
+	Control:   rejectPrivateControl,
+}
+
+func safePublicDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return safePublicDialer.DialContext(ctx, network, addr)
+}
+
+func rejectPrivateControl(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("invalid dial address %q: %w", address, err)
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return fmt.Errorf("non-IP dial address %q: %w", address, err)
+	}
+	return checkPublicIP(ip)
+}
+
+// checkPublicIP rejects addresses that must never be dialed directly by a media download.
+func checkPublicIP(ip netip.Addr) error {
+	ip = ip.Unmap()
+	if !ip.IsValid() {
+		return errors.New("refusing to dial invalid IP address")
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() ||
+		ip.IsMulticast() || ip.IsUnspecified() {
+		return fmt.Errorf("refusing to dial non-public IP address %s", ip)
+	}
+	for _, prefix := range nonPublicPrefixes {
+		if prefix.Contains(ip) {
+			return fmt.Errorf("refusing to dial non-public IP address %s", ip)
+		}
+	}
+	return nil
+}
+
+func normalizeHost(host string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+}
+
+func hostMatchesDomain(host, domain string) bool {
+	return host == domain || strings.HasSuffix(host, "."+domain)
+}
+
+// validateMediaURL enforces that a media download targets an allowlisted Meta HTTPS host with no
+// userinfo and no non-standard port.
+func validateMediaURL(rawURL string) (*url.URL, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid URL: %w", err)
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return nil, fmt.Errorf("unsupported URL scheme %q (only https is allowed)", u.Scheme)
+	}
+	if u.User != nil {
+		return nil, errors.New("URL must not contain userinfo")
+	}
+	host := normalizeHost(u.Hostname())
+	if host == "" {
+		return nil, errors.New("URL has no host")
+	}
+	if net.ParseIP(host) != nil {
+		return nil, fmt.Errorf("URL host %q must not be an IP literal", host)
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return nil, fmt.Errorf("unsupported port %q (only 443 is allowed)", port)
+	}
+	for _, domain := range allowedMediaDomains {
+		if hostMatchesDomain(host, domain) {
+			return u, nil
+		}
+	}
+	return nil, fmt.Errorf("host %q is not an allowed Meta media host", host)
+}
+
+// mediaRequiresCookies reports whether a validated Meta host requires authenticated session
+// cookies. Public signed-URL CDNs (fbcdn.net, whatsapp.net, cdn.fbsbx.com) do not receive cookies.
+func mediaRequiresCookies(host string) bool {
+	host = normalizeHost(host)
+	return hostMatchesDomain(host, "facebook.com") ||
+		hostMatchesDomain(host, "messenger.com") ||
+		host == "lookaside.fbsbx.com"
+}
+
+// mediaCheckRedirect re-validates every redirect target against validateMediaURL and strips
+// Cookie and Authorization headers whenever the host changes or the target does not need cookies.
+func mediaCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxMediaRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxMediaRedirects)
+	}
+	validated, err := validateMediaURL(req.URL.String())
+	if err != nil {
+		return fmt.Errorf("redirect target rejected: %w", err)
+	}
+	nextHost := normalizeHost(validated.Hostname())
+	if len(via) > 0 {
+		prevHost := normalizeHost(via[len(via)-1].URL.Hostname())
+		if prevHost != nextHost {
+			req.Header.Del("Cookie")
+			req.Header.Del("Authorization")
+		}
+	}
+	if !mediaRequiresCookies(nextHost) {
+		req.Header.Del("Cookie")
+		req.Header.Del("Authorization")
+	}
+	return nil
+}
 
 // mediaLimit is how many bytes fetch_media accepts for one download: the size the host announced
 // when it knows it, otherwise the fixed ceiling. The opaque ref never says how big the file is, so
@@ -33,26 +175,36 @@ func removePartial(path string) {
 // a plain attachment carries its URL, and an encrypted archive hands out the CDN URL of the
 // encrypted blob, while a live WhatsApp download builds its URL from a media host and a path.
 func isHTTPURL(ref string) bool {
-	return strings.HasPrefix(ref, "https://") || strings.HasPrefix(ref, "http://")
+	lower := strings.ToLower(ref)
+	return strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://")
 }
 
-// mediaGet performs the authenticated GET both download paths share: the session's headers, the
-// accept header, and the 2xx check. subject names the download in the error text so a fetch_media
-// failure stays distinguishable from an archive blob failure. The caller closes resp.Body on
-// success; on a non-2xx status the body is closed here before the error is returned.
-func (m *Messenger) mediaGet(ctx context.Context, url, subject string) (*http.Response, *WireError) {
+// mediaGet performs the GET both download paths share after validating the destination URL:
+// HTTPS-only Meta hosts, scoped session cookies, redirect re-validation, the accept header, and
+// the 2xx check. subject names the download in the error text so a fetch_media failure stays
+// distinguishable from an archive blob failure. The caller closes resp.Body on success; on a
+// non-2xx status the body is closed here before the error is returned.
+func (m *Messenger) mediaGet(ctx context.Context, rawURL, subject string) (*http.Response, *WireError) {
+	parsed, err := validateMediaURL(rawURL)
+	if err != nil {
+		return nil, errInvalidInput(subject + " reference is not an allowed URL: " + err.Error())
+	}
 	cli, werr := m.requireClient()
 	if werr != nil {
 		return nil, werr
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return nil, errInvalidInput(subject + " reference is not a valid URL: " + err.Error())
 	}
-	headers := cli.GetHTTP().BuildHeaders(true, false)
+	headers := cli.GetHTTP().BuildHeaders(mediaRequiresCookies(parsed.Hostname()), false)
 	headers.Set("accept", "*/*")
 	req.Header = headers
-	resp, err := cli.GetHTTP().HTTP.Do(req)
+
+	httpClient := *cli.GetHTTP().HTTP
+	httpClient.CheckRedirect = mediaCheckRedirect
+
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, errNetwork(err.Error())
 	}
