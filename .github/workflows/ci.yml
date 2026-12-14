@@ -268,10 +268,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Run cargo-deny checks
-        uses: EmbarkStudios/cargo-deny-action@v2
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
         with:
-          command: check
+          tool: cargo-deny
+
+      - name: Run cargo-deny checks
+        run: cargo deny check
 
   ui:
     name: UI (Check & Build)
@@ -295,6 +298,12 @@ jobs:
 
       - name: Build frontend production assets
         run: pnpm build
+
+      - name: Check bundle split
+        run: pnpm check:bundle
+
+      - name: Check frozen prototype boot
+        run: node scripts/check-frozen-prototype.mjs
 
       - name: ui-test
         run: |

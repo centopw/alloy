@@ -61,13 +61,14 @@ graph LR
 | `clippy-test` | Ubuntu, macOS, Windows | Builds the Go sidecar for the host triple, then clippy (non-Windows) + `cargo test --workspace --locked` with the `wasm32-wasip2` target; theme-CSS and protocol-TS drift checks on Ubuntu |
 | `connector-tests` | `ubuntu-latest` | `cargo test -p alloy-connector --features testing`, `-p alloy-engine --features testing`, `-p alloy-sidecar --features fake-sidecar` |
 | `sidecar-tests` | `ubuntu-latest` | `go vet ./...` and `go test ./...` in `sidecars/alloy-meta` |
-| `cargo-deny` | `ubuntu-latest` | License audit + banned crates check |
-| `ui` | `ubuntu-latest` | SvelteKit type-check + Vite build + unit tests |
+| `cargo-deny` | `ubuntu-latest` | License audit + banned crates check (prebuilt binary via `taiki-e/install-action@v2`) |
+| `ui` | `ubuntu-latest` | SvelteKit type-check (`pnpm check`), Vite build (`pnpm build`), bundle split check (`pnpm check:bundle`), frozen-prototype boot check (`check-frozen-prototype.mjs`), and unit tests (`pnpm test`) |
 | `mobile-android` | `ubuntu-latest` | Android APK build (gated: only if `apps/alloy/src-tauri/gen/android/` exists) |
 
 **Key Features:**
 - Caches `.cargo` registry & targets across runs (`Swatinem/rust-cache@v2`)
 - Caches pnpm dependencies
+- Installs `cargo-deny` as a prebuilt binary via `taiki-e/install-action@v2`
 - Android build job runs conditionally: gates execution on presence of generated project directory before installing SDKs
 - No secrets required for CI PR validation
 
@@ -79,17 +80,20 @@ from a cold cache (see [Build time and the cache budget](#build-time-and-the-cac
 **Trigger:**
 - Daily scheduled run (midnight UTC)
 - Manual dispatch via `workflow_dispatch`
-- Push to `main` when `Cargo.lock`, `Cargo.toml`, or `deny.toml` change
+- Push to `main` when `Cargo.lock`, `Cargo.toml`, `deny.toml`, `.cargo/audit.toml`, `sidecars/alloy-meta/go.mod`, `sidecars/alloy-meta/go.sum`, `apps/alloy/ui/package.json`, `apps/alloy/ui/pnpm-lock.yaml`, or `.github/workflows/audit.yml` change
 
 **Jobs:**
 
 | Job | Purpose |
 |-----|---------|
-| `audit` | Run `cargo-audit` (RustSec advisory DB) + `cargo deny` (licenses, bans, sources) |
+| `audit` | Run `cargo audit` (RustSec advisory DB) + `cargo deny check` (licenses, bans, sources) |
+| `audit-go` | Run `govulncheck ./...` in `sidecars/alloy-meta` |
+| `audit-ui` | Run `pnpm audit --audit-level=high` in `apps/alloy/ui` |
 
 **Key Features:**
-- Uses `rustsec/audit-check@v2` action for GitHub integration
-- Fails on known CVEs but allows warnings for unmaintained transitive dependencies
+- Installs prebuilt `cargo-audit` and `cargo-deny` binaries via `taiki-e/install-action@v2`
+- Reads `.cargo/audit.toml` (accepted Rust advisories live in `deny.toml` and `.cargo/audit.toml`, each with its reason)
+- Audits Go sidecar dependencies (`govulncheck ./...`) and frontend dependencies (`pnpm audit --audit-level=high`) in parallel with Rust audits
 - Runs independently from PR checks to catch new vulnerabilities post-merge
 
 ### 3. `.github/workflows/nightly.yml`
@@ -247,17 +251,15 @@ just ci
 
 This executes:
 1. `cargo fmt --all -- --check` (formatting)
-2. `cargo clippy --workspace -- -D warnings` (linting)
-3. `cargo test --workspace --locked` (tests)
-4. `cargo deny check` (licenses & bans)
-5. `cargo audit` (security advisories)
-6. `pnpm install`, `pnpm check`, `pnpm build` (UI)
-
-`just ci` does not run the connector feature tests or the Go checks; run
-`cargo test -p alloy-connector --features testing`, `cargo test -p alloy-engine --features testing`,
-`cargo test -p alloy-sidecar --features fake-sidecar` and
-`( cd sidecars/alloy-meta && go vet ./... && go test ./... )` as CI's `connector-tests` and
-`sidecar-tests` jobs do.
+2. `cargo clippy --workspace --all-targets -- -D warnings` (linting)
+3. `cargo test --workspace --locked` (workspace tests)
+4. `cargo test -p alloy-connector --features testing`, `cargo test -p alloy-engine --features testing`, `cargo test -p alloy-sidecar --features fake-sidecar` (connector & sidecar contract tests)
+5. `cargo run -p alloy-theme --bin gen-css -- --check` (theme CSS drift check)
+6. `cargo run -p alloy-protocol --bin generate-types` + `git diff --exit-code apps/alloy/ui/src/lib/generated` (protocol TypeScript drift check)
+7. `cd sidecars/alloy-meta && go vet ./... && go test ./...` (Go sidecar vet & tests)
+8. `cargo deny check` (licenses & bans)
+9. `cargo audit` (security advisories)
+10. `pnpm install`, `pnpm check`, `pnpm test`, `pnpm build`, `pnpm check:bundle`, `pnpm check:frozen` (UI checks, tests, build, bundle split, and frozen-prototype boot)
 
 ---
 
