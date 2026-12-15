@@ -1617,10 +1617,23 @@ async fn a_wrong_phrase_writes_nothing_on_a_fresh_device() {
         "the message names no word: {}",
         error.message
     );
-    assert!(
-        !error.message.contains(&words[7]),
-        "the message names no word: {}",
-        error.message
+    let mut other_wrong = words.clone();
+    let other_replacement = if other_wrong[3] == "abandon" {
+        "ability"
+    } else {
+        "abandon"
+    };
+    other_wrong[3] = other_replacement.to_string();
+    let other_error = recover(&fresh, &other_wrong, &server.base(), TOKEN)
+        .await
+        .expect_err("a second wrong phrase must not recover");
+    assert_eq!(
+        other_error.code, error.code,
+        "different wrong phrases return the same error code"
+    );
+    assert_eq!(
+        other_error.message, error.message,
+        "the message carries nothing from the input phrase or position"
     );
 
     assert_eq!(
