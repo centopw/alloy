@@ -1,10 +1,7 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
-  import { Search, X, ChevronLeft, Copy, CornerUpLeft, User } from '$lib/icons';
+  import { Copy, CornerUpLeft, User } from '$lib/icons';
   import Avatar from '../common/Avatar.svelte';
-  import IconButton from '../common/IconButton.svelte';
   import UserName from '../common/UserName.svelte';
-  import TextField from '../common/TextField.svelte';
   import Select from '../common/Select.svelte';
   import { formatDay, formatTime } from '$lib/content/format';
   import { displayNameFor } from '$lib/platform/names';
@@ -17,36 +14,20 @@
   import { viewport } from '$lib/stores/viewport.svelte';
 
   import { t } from '$lib/i18n';
+
   interface Props {
     roomId: string;
-    title?: string;
-    embedded?: boolean;
-    autofocus?: boolean;
+    /** The search field's value, used to highlight the matches. */
+    query: string;
     onclose: () => void;
   }
 
-  let { roomId, title = '', embedded = false, autofocus = true, onclose }: Props = $props();
+  let { roomId, query, onclose }: Props = $props();
 
-  let inputEl: HTMLInputElement | null = $state(null);
-  let listEl: HTMLUListElement | undefined = $state();
   /** Event ID of the hit being jumped to, so its row can show a busy state. */
   let jumpingId: string | null = $state(null);
   /** Set when the last jump could not reach the event (for example, it was redacted or pruned). */
   let missing = $state(false);
-
-  // Bind the search to this room and keep member names available for the sender filter.
-  $effect(() => {
-    const id = roomId;
-    untrack(() => {
-      roomSearch.bind(id);
-      void membersStore.loadMembers(id);
-    });
-    return () => roomSearch.stop();
-  });
-
-  $effect(() => {
-    if (autofocus) inputEl?.focus();
-  });
 
   const senderOptions = $derived<{ value: string; label: string }[]>([
     { value: '', label: t('room-search-panel-anyone') },
@@ -55,11 +36,6 @@
       label: displayNameFor(m.user_id, null, m.display_name ?? null)
     }))
   ]);
-
-  const showIdle = $derived(roomSearch.mode === 'idle');
-  const showEmpty = $derived(
-    !showIdle && !roomSearch.loading && !roomSearch.error && roomSearch.results.length === 0
-  );
 
   async function jump(hit: SearchResult) {
     missing = false;
@@ -82,53 +58,21 @@
     ];
   }
 
-  /** Arrow keys move focus between result rows; ArrowDown from the search field enters the list. */
-  function onListKeydown(e: KeyboardEvent) {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    const rows = Array.from(listEl?.querySelectorAll<HTMLButtonElement>('button.hit') ?? []);
-    if (rows.length === 0) return;
-    const at = rows.indexOf(document.activeElement as HTMLButtonElement);
-    const next = e.key === 'ArrowDown' ? Math.min(at + 1, rows.length - 1) : Math.max(at - 1, 0);
-    e.preventDefault();
-    rows[next === -1 ? 0 : next]?.focus();
-  }
-
-  function onInputKeydown(e: KeyboardEvent) {
-    if (e.key === 'ArrowDown') {
-      const first = listEl?.querySelector<HTMLButtonElement>('button.hit');
-      if (first) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-  }
-
-  function onpanelKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      onclose();
-    }
-  }
-
   function timeLabel(ms: number): string {
     return `${formatDay(ms)} ${formatTime(ms)}`;
   }
 </script>
 
-{#snippet searchContent()}
-  <div class="controls">
-    <TextField
-      bind:el={inputEl}
-      class="query"
-      type="search"
-      placeholder={t('room-search-panel-search-messages')}
-      aria-label={t('room-search-panel-search-messages')}
-      icon={Search}
-      value={roomSearch.query}
-      oninput={(e) => roomSearch.setQuery(e.currentTarget.value)}
-      onkeydown={onInputKeydown}
-    />
+<section class="block" aria-label={t('room-info-panel-search-messages')}>
+  <div class="group-head">
+    <h3>
+      {t('room-info-panel-search-messages')}
+      {#if roomSearch.mode !== 'idle'}
+        <span class="section-count">{roomSearch.results.length}</span>
+      {/if}
+    </h3>
     <Select
+      class="sender"
       label={t('room-search-panel-from')}
       value={roomSearch.sender ?? ''}
       options={senderOptions}
@@ -136,44 +80,33 @@
     />
   </div>
 
-  <div class="body">
-    {#if showIdle}
-      <p class="hint">{t('room-search-panel-type-to-search-messages-in-this-room-or-choose-a')}</p>
-    {/if}
+  {#if missing}
+    <p class="notice" role="alert">{t('room-search-panel-that-message-is-no-longer-available')}</p>
+  {/if}
 
-    {#if roomSearch.mode === 'local' && !showIdle}
+  {#if roomSearch.loading}
+    <p class="hint" role="status">{t('room-search-panel-searching')}</p>
+  {:else if roomSearch.error}
+    <div class="notice" role="alert">
+      <p>{roomSearch.error}</p>
+      <button type="button" class="action" onclick={() => roomSearch.setQuery(roomSearch.query)}>
+        {t('room-search-panel-try-again')}
+      </button>
+    </div>
+  {:else}
+    {#if roomSearch.mode === 'local'}
       <p class="hint" role="note">{t('room-search-panel-searching-messages-loaded-on-this-device')}</p>
     {/if}
-
-    {#if roomSearch.loading}
-      <p class="hint" role="status">{t('room-search-panel-searching')}</p>
-    {/if}
-
-    {#if roomSearch.error}
-      <div class="notice" role="alert">
-        <p>{roomSearch.error}</p>
-        <button type="button" class="action" onclick={() => roomSearch.setQuery(roomSearch.query)}>
-          {t('room-search-panel-try-again')}
-        </button>
-      </div>
-    {/if}
-
-    {#if missing}
-      <p class="notice" role="alert">{t('room-search-panel-that-message-is-no-longer-available')}</p>
-    {/if}
-
-    {#if showEmpty}
+    {#if roomSearch.results.length === 0}
       <p class="hint">{t('room-search-panel-no-messages-found')}</p>
-    {/if}
-
-    {#if roomSearch.results.length > 0}
-      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <ul class="results" bind:this={listEl} onkeydown={onListKeydown} aria-label={t('room-search-panel-search-results')}>
+    {:else}
+      <ul class="results" aria-label={t('room-search-panel-search-results')}>
         {#each roomSearch.results as hit (hit.event_id)}
           <li>
             <button
               type="button"
               class="hit"
+              data-result
               disabled={jumpingId !== null}
               onclick={() => void jump(hit)}
               use:contextmenu={hitMenu(hit)}
@@ -186,7 +119,7 @@
                 </time>
               </span>
               <span class="snippet">
-                {#each highlightRuns(hit.body, roomSearch.query) as run, i (i)}{#if run.match}<mark>{run.text}</mark>{:else}{run.text}{/if}{/each}
+                {#each highlightRuns(hit.body, query) as run, i (i)}{#if run.match}<mark>{run.text}</mark>{:else}{run.text}{/if}{/each}
               </span>
             </button>
           </li>
@@ -197,91 +130,47 @@
         <p class="hint">{t('chat-search-results-capped')}</p>
       {/if}
     {/if}
-  </div>
-{/snippet}
-
-{#if embedded}
-  <div class="embedded">
-    {@render searchContent()}
-  </div>
-{:else}
-  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <aside class="panel" aria-label={t('room-search-panel-search-in-room')} onkeydown={onpanelKeydown}>
-    <header class="bar">
-      <h2 class="title">{t('room-search-panel-search-in')} {title}</h2>
-      <IconButton
-        icon={viewport.isPhone ? ChevronLeft : X}
-        ariaLabel={viewport.isPhone ? t('common-back') : t('room-search-panel-close-search')}
-        title={viewport.isPhone ? t('common-back') : t('room-search-panel-close-search')}
-        onclick={onclose}
-      />
-    </header>
-    {@render searchContent()}
-  </aside>
-{/if}
+  {/if}
+</section>
 
 <style>
-  .panel {
+  .block {
     display: flex;
     flex-direction: column;
-    height: 100%;
-    min-height: 0;
-    background: transparent;
-    color: var(--alloy-color-text-primary);
+    gap: var(--alloy-spacing-scale-2);
   }
 
-  .embedded {
+  .group-head {
     display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-height: 0;
-    background: transparent;
-    color: var(--alloy-color-text-primary);
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--alloy-spacing-scale-2);
   }
 
-  .bar {
+  .group-head h3 {
     display: flex;
     align-items: center;
     gap: var(--alloy-spacing-scale-2);
-    height: var(--alloy-layout-header-height);
-    padding: 0 var(--alloy-layout-gutter);
-    border-bottom: 1px solid var(--alloy-color-border-hairline);
-    flex-shrink: 0;
-  }
-
-  .title {
-    flex: 1;
-    min-width: 0;
     margin: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--alloy-typography-size-lg);
+    font-size: var(--alloy-font-size-meta);
     font-weight: var(--alloy-typography-weight-semibold);
+    letter-spacing: var(--alloy-letter-spacing-caps);
+    text-transform: uppercase;
+    color: var(--alloy-color-text-muted);
   }
 
-  .controls {
-    display: flex;
-    flex-direction: column;
-    gap: var(--alloy-spacing-scale-2);
-    padding: var(--alloy-spacing-scale-3) var(--alloy-layout-gutter);
-    border-bottom: 1px solid var(--alloy-color-border-hairline);
-    flex-shrink: 0;
+  .group-head :global(.sender) {
+    flex: none;
+    max-width: 55%;
   }
 
-  .body {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    overflow-x: hidden;
-    overscroll-behavior: contain;
-    -webkit-overflow-scrolling: touch;
-    touch-action: pan-y;
-    display: flex;
-    flex-direction: column;
-    gap: var(--alloy-spacing-scale-2);
-    padding: var(--alloy-spacing-scale-3) var(--alloy-layout-gutter)
-      calc(var(--alloy-spacing-scale-3) + var(--alloy-safe-area-bottom));
+  .section-count {
+    padding: 1px 6px; /* token-audit: chip inset, set by the 10px meta text */
+    border-radius: var(--alloy-radii-full);
+    background: var(--alloy-color-surface-subtle);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    color: var(--alloy-color-text-secondary);
   }
 
   .hint {
@@ -291,12 +180,20 @@
   }
 
   .notice {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--alloy-spacing-scale-2);
     margin: 0;
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
     border-radius: var(--alloy-radii-sm);
     background: var(--alloy-color-surface-subtle);
     color: var(--alloy-color-status-error);
     font-size: var(--alloy-typography-size-sm);
+  }
+
+  .notice p {
+    margin: 0;
   }
 
   .results {
@@ -337,6 +234,8 @@
 
   .hit:focus-visible {
     background: var(--alloy-color-surface-subtle);
+    outline: 2px solid var(--alloy-color-accent-primary);
+    outline-offset: 2px;
   }
 
   .hit:disabled {

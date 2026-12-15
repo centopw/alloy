@@ -3,8 +3,10 @@ import type { RoomMemberDto } from '../generated/index.js';
 import {
   activeMention,
   mentionOptionId,
+  mentionSegments,
   mentionsAny,
   rankMembers,
+  type MentionSegment,
 } from './mentions.js';
 
 function member(user_id: string, display_name: string | null, role: string | null = null): RoomMemberDto {
@@ -101,6 +103,95 @@ describe('mentionsAny', () => {
   it('reports nothing without a name', () => {
     expect(mentionsAny('@Mara hi', [])).toBe(false);
     expect(mentionsAny('@Mara hi', [''])).toBe(false);
+  });
+});
+
+describe('mentionSegments', () => {
+  const room = [
+    member('u-lena', 'Lena Fischer'),
+    member('u-lena-short', 'Lena'),
+    member('u-mara', 'Mara Vogel'),
+  ];
+
+  /** The rendered text and its mention runs, in order. */
+  const rendered = (segments: MentionSegment[]) =>
+    segments.map((segment) => [
+      segment.kind,
+      segment.text,
+      segment.kind === 'mention' ? segment.userId : null,
+    ]);
+
+  it('marks a whole multi-word name and keeps the text around it', () => {
+    expect(rendered(mentionSegments('hey @Lena Fischer, look', room))).toEqual([
+      ['text', 'hey ', null],
+      ['mention', '@Lena Fischer', 'u-lena'],
+      ['text', ', look', null],
+    ]);
+  });
+
+  it('prefers the longest name that matches', () => {
+    // "Lena" would match too; the two-word name is the one the user typed.
+    const segments = mentionSegments('@Lena Fischer hi', room);
+    expect(segments[0]).toEqual({ kind: 'mention', text: '@Lena Fischer', userId: 'u-lena' });
+    // Alone, the short name still matches its own member.
+    expect(mentionSegments('@Lena hi', room)[0]).toEqual({
+      kind: 'mention',
+      text: '@Lena',
+      userId: 'u-lena-short',
+    });
+  });
+
+  it('ends the mention at punctuation and at the end of the text', () => {
+    expect(rendered(mentionSegments('@Mara Vogel!', room))).toEqual([
+      ['mention', '@Mara Vogel', 'u-mara'],
+      ['text', '!', null],
+    ]);
+    expect(rendered(mentionSegments('ping @Mara Vogel', room))).toEqual([
+      ['text', 'ping ', null],
+      ['mention', '@Mara Vogel', 'u-mara'],
+    ]);
+  });
+
+  it('does not read an email address as a mention', () => {
+    expect(rendered(mentionSegments('write to a@b.com', room))).toEqual([
+      ['text', 'write to a@b.com', null],
+    ]);
+    expect(rendered(mentionSegments('a@Lena Fischer', room))).toEqual([
+      ['text', 'a@Lena Fischer', null],
+    ]);
+  });
+
+  it('requires a whole name: a longer word is not that member', () => {
+    expect(rendered(mentionSegments('@LenaFischer hi', room))).toEqual([
+      ['mention', '@LenaFischer', null],
+      ['text', ' hi', null],
+    ]);
+  });
+
+  it('colours a token that names nobody here but keeps it unclickable', () => {
+    expect(rendered(mentionSegments('hey @ghost there', room))).toEqual([
+      ['text', 'hey ', null],
+      ['mention', '@ghost', null],
+      ['text', ' there', null],
+    ]);
+  });
+
+  it('leaves the body as one text run while the room has no roster', () => {
+    expect(mentionSegments('hey @Lena Fischer', [])).toEqual([
+      { kind: 'text', text: 'hey @Lena Fischer' },
+    ]);
+  });
+
+  it('is case-insensitive and leaves text without an @ alone', () => {
+    expect(mentionSegments('@lena fischer', room)[0]).toEqual({
+      kind: 'mention',
+      text: '@lena fischer',
+      userId: 'u-lena',
+    });
+    expect(rendered(mentionSegments('no mentions here', room))).toEqual([
+      ['text', 'no mentions here', null],
+    ]);
+    expect(mentionSegments('', room)).toEqual([]);
   });
 });
 

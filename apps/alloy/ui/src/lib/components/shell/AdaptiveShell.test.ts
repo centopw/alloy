@@ -138,7 +138,7 @@ describe('AdaptiveShell collapsed sidebar rail', () => {
 
     // Sidebar renders in compact rail mode with the same room avatar & unread badge.
     expect(target.querySelector('.nav .sidebar.compact')).not.toBeNull();
-    expect(target.querySelector('.nav .brand-bar')).toBeNull();
+    expect(target.querySelector('.nav .search-row .brand-mark')).toBeNull();
     expect(target.querySelector('button.row.compact-row[data-room-id="r1"]')).not.toBeNull();
     expect(target.querySelector('button.row.compact-row[data-room-id="r1"] .alloy-badge')?.textContent?.trim()).toBe('2');
     // Skip-to-room-list link remains available because the rail stays on screen.
@@ -161,7 +161,7 @@ describe('AdaptiveShell collapsed sidebar rail', () => {
     flushSync();
     expect(layout.sidebarCollapsed).toBe(false);
     expect(target.querySelector('.nav .sidebar.compact')).toBeNull();
-    expect(target.querySelector('.nav .brand-bar')).not.toBeNull();
+    expect(target.querySelector('.nav .search-row .brand-mark')).not.toBeNull();
   });
 
   it('collapses to the rail when dragged past the threshold and expands when dragged out from the rail', () => {
@@ -203,6 +203,6 @@ describe('AdaptiveShell collapsed sidebar rail', () => {
 
     expect(target.querySelector<HTMLElement>('.shell')!.dataset.layout).toBe('narrow');
     expect(target.querySelector('.nav .sidebar.compact')).toBeNull();
-    expect(target.querySelector('.nav .brand-bar')).not.toBeNull();
+    expect(target.querySelector('.nav .search-row .brand-mark')).not.toBeNull();
   });
 });
