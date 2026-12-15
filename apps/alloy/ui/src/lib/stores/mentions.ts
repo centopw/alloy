@@ -121,8 +121,10 @@ export function mentionSegments(
   members: readonly RoomMemberDto[]
 ): MentionSegment[] {
   if (text === '') return [];
+  if (!text.includes('@')) return [{ kind: 'text', text }];
   // A room whose roster has not loaded cannot say whom a token names, so nothing is chipped yet:
-  // the body is one text run and no candidate list is built.
+  // the body is one text run and no candidate list is built. `membersOf` hands back a fresh empty
+  // array for an unloaded room, so the candidate cache could never hit here anyway.
   if (members.length === 0) return [{ kind: 'text', text }];
   const candidates = mentionCandidates(members);
 

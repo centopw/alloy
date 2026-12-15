@@ -377,6 +377,7 @@ reactions-sheet-all = All
 reactions-sheet-reactions = Reactions
 reactions-sheet-reactions-by-emoji = Reactions by emoji
 reply-quote-jump-action = Jump to original message
+reply-quote-jump-to-message = Jump to message from { $name }
 reply-quote-unavailable = Original message unavailable
 resize-handle-compact = Compact
 resize-handle-hidden = Hidden

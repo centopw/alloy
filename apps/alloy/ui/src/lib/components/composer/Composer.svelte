@@ -1206,11 +1206,12 @@
   .editing .banner-label {
     color: var(--alloy-color-text-secondary);
   }
+  /* The quoted line keeps `ReplyQuote.svelte`'s `.excerpt` metrics: same size, same line height. */
   .banner-preview {
     overflow: hidden;
     color: var(--alloy-color-text-secondary);
     font-size: var(--alloy-typography-size-sm);
-    line-height: var(--alloy-typography-line-height-tight);
+    line-height: var(--alloy-typography-line-height-normal);
     text-overflow: ellipsis;
     white-space: nowrap;
   }

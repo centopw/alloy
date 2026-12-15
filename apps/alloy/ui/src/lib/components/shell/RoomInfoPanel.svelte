@@ -607,26 +607,33 @@
   </header>
 
   <div class="search-row">
-    <TextField
-      bind:el={searchInput}
-      class="search-field"
-      type="search"
-      icon={Search}
-      placeholder={t('room-info-panel-search-this-room')}
-      aria-label={t('room-info-panel-search-this-room')}
-      value={query}
-      oninput={(e) => onSearchInput(e.currentTarget.value)}
-      onkeydown={onSearchKeydown}
-    />
-    {#if query}
-      <IconButton
-        icon={X}
-        size="sm"
-        ariaLabel={t('room-info-panel-search-clear')}
-        title={t('room-info-panel-search-clear')}
-        onclick={() => clearSearch()}
+    <!-- One clear control, and it sits inside the field. A second button beside the field cleared the
+         same value again; the browser's own cancel button for `type="search"` is suppressed below so
+         the field carries exactly one ×. -->
+    <div class="search-box">
+      <TextField
+        bind:el={searchInput}
+        class="search-field"
+        type="search"
+        icon={Search}
+        placeholder={t('room-info-panel-search-this-room')}
+        aria-label={t('room-info-panel-search-this-room')}
+        value={query}
+        oninput={(e) => onSearchInput(e.currentTarget.value)}
+        onkeydown={onSearchKeydown}
       />
-    {/if}
+      {#if query}
+        <IconButton
+          icon={X}
+          size="sm"
+          shape="circle"
+          class="search-clear"
+          ariaLabel={t('room-info-panel-search-clear')}
+          title={t('room-info-panel-search-clear')}
+          onclick={() => clearSearch()}
+        />
+      {/if}
+    </div>
   </div>
 
   <div class="inspector-tabs" role="tablist" aria-label={t('room-info-panel-room-info')} bind:this={tablistEl}>
@@ -880,9 +887,43 @@
     border-bottom: 1px solid var(--alloy-glass-rim);
     flex-shrink: 0;
   }
-  .search-row :global(.search-field) {
+  .search-box {
+    position: relative;
+    display: flex;
+    align-items: center;
     flex: 1;
     min-width: 0;
+  }
+  .search-box :global(.search-field) {
+    flex: 1;
+    min-width: 0;
+  }
+  /* The field's class lands on TextField's wrapper, because it carries a leading icon, so the input
+     is reached by descent: `input` here outranks TextField's own `.text-field` padding. */
+  .search-box :global(.search-field input) {
+    /* Room for the clear × so a long query never runs under it: the × is a 28px button inset 4px. */
+    padding-right: calc(var(--alloy-spacing-scale-2) + 32px);
+  }
+  /* The field carries its own clear, so the browser's (blue) cancel button would be a second one. */
+  .search-box :global(.search-field input::-webkit-search-cancel-button),
+  .search-box :global(.search-field input::-webkit-search-decoration) {
+    display: none;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  .search-box :global(.search-clear) {
+    position: absolute;
+    right: var(--alloy-spacing-scale-1);
+    top: 50%;
+    /* The `translate` property, not `transform`: IconButton's own press scale stays intact. */
+    translate: 0 -50%;
+    color: var(--alloy-color-text-muted);
+  }
+  /* A phone's clear button grows to the 44px touch target, so the field reserves its width. */
+  @media (max-width: 899px), (pointer: coarse) {
+    .search-box :global(.search-field input) {
+      padding-right: calc(var(--alloy-spacing-scale-1) + var(--alloy-touch-target));
+    }
   }
   .inspector-tabs {
     display: flex;

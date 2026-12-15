@@ -182,6 +182,19 @@ describe('mentionSegments', () => {
     ]);
   });
 
+  it('leaves a body with no @ as one text run without reading the roster', () => {
+    // A body without an @ cannot name anybody, so the roster must not be touched at all: every
+    // message row would otherwise build a candidate list on each reactive pass.
+    const untouched = new Proxy([] as RoomMemberDto[], {
+      get() {
+        throw new Error('roster read for a body with no mention');
+      },
+    });
+    expect(mentionSegments('no mentions here', untouched)).toEqual([
+      { kind: 'text', text: 'no mentions here' },
+    ]);
+  });
+
   it('is case-insensitive and leaves text without an @ alone', () => {
     expect(mentionSegments('@lena fischer', room)[0]).toEqual({
       kind: 'mention',

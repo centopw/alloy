@@ -73,8 +73,9 @@ describe('reply quote inside the bubble', () => {
     const text = target.querySelector('.reply-quote');
     expect(text?.textContent).toContain('Priya Nair');
     expect(text?.textContent).toContain('The rooms are tagged');
-    // The accessible name still says what activating it does.
-    expect(text?.textContent).toContain('Jump to original message');
+    // The accessible name says what activating it does and whose message it lands on, so several
+    // quotes in a thread are not several identically named buttons.
+    expect(text?.textContent).toContain(t('reply-quote-jump-to-message', { name: 'Priya Nair' }));
 
     target.querySelector<HTMLElement>('button.reply-quote')!.click();
     expect(mocks.jumpTo).toHaveBeenCalledWith('$ev-0');

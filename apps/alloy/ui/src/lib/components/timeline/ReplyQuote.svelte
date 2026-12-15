@@ -102,7 +102,13 @@
       <span class="sender" style="color: {userColor};">{senderName}</span>
     {/if}
     <span class="excerpt" class:unavailable={isUnavailable}>{@render excerptBody()}</span>
-    <span class="sr-only">, {t('reply-quote-jump-action')}</span>
+    <!-- Names both the action and whose message it lands on, so the control is not one of several
+         identical "Jump to original message" buttons in a thread. -->
+    <span class="sr-only">
+      , {senderName
+        ? t('reply-quote-jump-to-message', { name: senderName })
+        : t('reply-quote-jump-action')}
+    </span>
   </button>
 {:else}
   <div
