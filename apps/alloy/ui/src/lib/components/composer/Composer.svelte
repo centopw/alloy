@@ -5,7 +5,7 @@
   import { client } from '$lib/ipc';
   import { prefs } from '$lib/stores/prefs.svelte';
   import Icon from '$lib/icons/Icon.svelte';
-  import { File, Image, ImagePlus, Play, Plus, Send, Smile, Type, X } from '$lib/icons';
+  import { File, Image, ImagePlus, Pencil, Play, Plus, Reply, Send, Smile, Type, X } from '$lib/icons';
   import {
     canPickFiles,
     importPastedImagePath,
@@ -31,6 +31,8 @@
   import { tick, untrack } from 'svelte';
   import type { RoomMemberDto } from '$lib/generated/index.js';
   import { membersStore, memberLabel } from '$lib/stores/members.svelte';
+  import { displayNameFor } from '$lib/platform/names';
+  import { getUserColorValue } from '$lib/identity/userColor';
   import {
     activeMention,
     MENTION_LIMIT,
@@ -69,6 +71,20 @@
   const replying = $derived(capabilities?.replies === true ? timelineStore.replyTo : null);
   const editing = $derived(capabilities?.edit === true ? timelineStore.editing : null);
   const composing = $derived(!!(replying || editing));
+  /** Owner of the message being quoted; empty while editing, which has no sender to name. */
+  const quoteUserId = $derived(replying?.sender ?? '');
+  const quoteName = $derived(
+    quoteUserId
+      ? displayNameFor(
+          quoteUserId,
+          replying?.sender_display_name,
+          membersStore.displayNameOf(roomId, quoteUserId)
+        )
+      : ''
+  );
+  const quoteColor = $derived(
+    quoteUserId ? getUserColorValue(quoteUserId) : 'var(--alloy-color-border-prominent)'
+  );
 
   // Picked, dropped or pasted files wait here until the user sends them, and the composer text
   // becomes their caption. Nothing leaves the device without an explicit Send.
@@ -307,21 +323,50 @@
     if (mention) mentionDismissed = mentionKey(mention);
   }
 
+  /** Writes `@label ` over the given range and leaves the caret just after it, still in the field. */
+  function insertMentionText(start: number, end: number, label: string) {
+    const insert = `@${label} `;
+    text = text.slice(0, start) + insert + text.slice(end);
+    void tick().then(() => {
+      field?.focus();
+      field?.setSelectionRange(start + insert.length, start + insert.length);
+      resize();
+    });
+    onInput();
+  }
+
   // Replaces the `@query` token at the caret with the member's label and records whom it points at.
-  async function pickMention(member: RoomMemberDto) {
+  function pickMention(member: RoomMemberDto) {
     if (!field) return;
     const caret = field.selectionStart;
     const active = activeMention(text, caret);
     mention = null;
     if (!active) return;
-    const label = memberLabel(member);
-    const insert = `@${label} `;
-    text = text.slice(0, active.start) + insert + text.slice(caret);
-    await tick();
-    const next = active.start + insert.length;
-    field?.setSelectionRange(next, next);
-    onInput();
+    insertMentionText(active.start, caret, memberLabel(member));
   }
+
+  /**
+   * Adds a mention of a user picked outside the composer (the user profile card's Mention button) at
+   * the caret. The room's display name wins; an unknown member still gets their localpart.
+   */
+  function insertMentionAtCaret(userId: string): boolean {
+    if (!field) return false;
+    const label = membersStore.displayNameOf(roomId, userId)?.trim() || displayNameFor(userId);
+    insertMentionText(
+      field.selectionStart ?? text.length,
+      field.selectionEnd ?? text.length,
+      label
+    );
+    return true;
+  }
+
+  // The chrome around the composer reaches it through the module-level `insertMention` below.
+  $effect(() => {
+    mentionInserter = insertMentionAtCaret;
+    return () => {
+      if (mentionInserter === insertMentionAtCaret) mentionInserter = null;
+    };
+  });
 
   function resize() {
     if (!field) return;
@@ -588,6 +633,8 @@
       text = saved;
       void tickResize();
     }
+    // The close button is removed with the banner, so the caret returns to where the user types.
+    void tick().then(() => field?.focus());
   }
 
   function onKeydown(e: KeyboardEvent) {
@@ -764,22 +811,46 @@
   }
 </script>
 
+<script lang="ts" module>
+  /** The mounted composer's inserter; the room shows one composer, so the last one wins. */
+  let mentionInserter: ((userId: string) => boolean) | null = null;
+
+  /**
+   * Adds a mention of a user picked outside the composer — the user profile card's Mention button —
+   * at that composer's caret. Returns false when no composer is mounted to take it.
+   */
+  export function insertMention(userId: string): boolean {
+    return mentionInserter?.(userId) ?? false;
+  }
+</script>
+
 <svelte:window
   ondragover={(e) => e.preventDefault()}
   ondrop={(e) => e.preventDefault()}
 />
 
-<div class="composer" class:attached={composing} class:dropped={dropActive}>
+<div
+  class="composer"
+  class:attached={composing}
+  class:glued={composing && staged.length === 0}
+  class:multiline={multiline && !recording}
+  class:dropped={dropActive}
+>
   {#if showFormat}
     <div class="format" class:floating={!viewport.isPhone}>
       <FormatToolbar onwrap={onWrap} />
     </div>
   {/if}
   {#if composing}
-    <div class="banner">
-      <div class="banner-text">
-        <span class="label">{editing ? t('composer-editing-message') : t('composer-replying-to', { name: replying?.sender_display_name ?? replying?.sender ?? '' })}</span>
-        <span class="preview">{banner()}</span>
+    <div class="banner" class:editing={!!editing}>
+      <span class="banner-icon">
+        <Icon icon={editing ? Pencil : Reply} size={16} />
+      </span>
+      <div class="banner-quote" style="--quote-border-color: {quoteColor};">
+        <span class="banner-label">
+          {editing ? t('composer-editing-message') : t('composer-replying-to', { name: quoteName })}
+        </span>
+        <span class="banner-preview">{banner()}</span>
       </div>
       <button
         type="button"
@@ -972,6 +1043,11 @@
     padding: var(--alloy-spacing-scale-2) var(--conversation-rail, var(--alloy-layout-gutter))
       var(--alloy-spacing-scale-3);
     background: transparent;
+    /* The banner and the field both read this, so focus outlines the whole composer at once. */
+    --composer-border-color: var(--alloy-chat-rim);
+  }
+  .composer:has(.field:focus-within) {
+    --composer-border-color: var(--alloy-color-accent-primary);
   }
   .format.floating {
     position: absolute;
@@ -1069,31 +1145,72 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* The banner and the field are one control: the banner carries the container's top edge, the field
+     its bottom edge, and the focus colour is applied to both by the wrapper's border variable. */
   .banner {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--alloy-spacing-scale-3);
-    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
-    background: var(--alloy-glass-fill-strong);
-    border: 1px solid var(--alloy-glass-rim);
-    border-bottom: 0;
-    border-radius: var(--alloy-radii-2xl) var(--alloy-radii-2xl) 0 0;
-    color: var(--alloy-color-text-muted);
-    font-size: var(--alloy-typography-size-sm);
-  }
-  .banner-text {
-    display: flex;
-    align-items: baseline;
     gap: var(--alloy-spacing-scale-2);
-    min-width: 0;
+    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
+    background: var(--alloy-color-surface-panel);
+    border: 1px solid var(--composer-border-color);
+    border-radius: var(--alloy-radii-2xl) var(--alloy-radii-2xl) 0 0;
   }
-  .label {
+  /* Staged attachments sit between the banner and the field, so there the banner is its own strip. */
+  .attached:not(.glued) .banner {
+    margin-bottom: var(--alloy-spacing-scale-2);
+    border-bottom-color: var(--composer-border-color);
+    border-radius: var(--alloy-radii-2xl);
+  }
+  /* The seam between the two halves is a hairline, never the focus colour. */
+  .glued .banner {
+    border-bottom: 1px solid var(--alloy-chat-rim);
+  }
+  /* The field's top radius widens with the many-line mode; the banner keeps the same corner. */
+  .glued.multiline .banner {
+    border-top-left-radius: var(--alloy-radii-xl);
+    border-top-right-radius: var(--alloy-radii-xl);
+  }
+  .banner-icon {
+    display: inline-flex;
     flex: none;
+    color: var(--alloy-color-accent-primary);
   }
-  .preview {
+  /* The same plate the bubble draws for a reply (`ReplyQuote.svelte`): a 3px spine in the quoted
+     sender's colour over a 10% tint of it, so the banner and the in-bubble quote read as one thing. */
+  .banner-quote {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 2px;
     min-width: 0;
+    padding: var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
+    border-left: 3px solid var(--quote-border-color, var(--alloy-color-border-prominent));
+    border-radius: var(--alloy-radii-sm);
+    background: color-mix(
+      in srgb,
+      var(--quote-border-color, var(--alloy-color-border-prominent)) 10%,
+      transparent
+    );
+  }
+  .banner-label {
     overflow: hidden;
+    color: var(--quote-border-color, var(--alloy-color-text-secondary));
+    font-size: var(--alloy-typography-size-xs);
+    font-weight: var(--alloy-typography-weight-semibold);
+    line-height: var(--alloy-typography-line-height-tight);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* Editing names no one, so the label keeps the muted text colour instead of a sender colour. */
+  .editing .banner-label {
+    color: var(--alloy-color-text-secondary);
+  }
+  .banner-preview {
+    overflow: hidden;
+    color: var(--alloy-color-text-secondary);
+    font-size: var(--alloy-typography-size-sm);
+    line-height: var(--alloy-typography-line-height-tight);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -1107,7 +1224,7 @@
     min-height: 44px;
     padding: var(--alloy-spacing-scale-1);
     background: var(--alloy-color-surface-panel);
-    border: 1px solid var(--alloy-chat-rim);
+    border: 1px solid var(--composer-border-color);
     border-radius: var(--alloy-radii-full);
     transition:
       border-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
@@ -1119,12 +1236,8 @@
     padding: var(--alloy-spacing-scale-2);
     border-radius: var(--alloy-radii-xl);
   }
-  /* Border-first focus: the field reads as one flat control, not a boxed toolbar. */
-  .field:focus-within {
-    border-color: var(--alloy-color-accent-primary);
-    background: var(--alloy-color-surface-panel);
-  }
-  .attached .field {
+  /* Glued to the banner: the shared left and right edges continue, so the seam is the only line. */
+  .glued .field {
     border-top: 0;
     border-top-left-radius: 0;
     border-top-right-radius: 0;

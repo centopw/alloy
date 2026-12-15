@@ -5,6 +5,7 @@
   import { portal } from '$lib/platform/portal';
   import BottomSheet from '../common/BottomSheet.svelte';
   import UserProfileCard from './UserProfileCard.svelte';
+  import { insertMention } from '../composer/Composer.svelte';
 
   import { t } from '$lib/i18n';
   const CARD_WIDTH = 320;
@@ -91,6 +92,15 @@
     roomsStore.select(roomId);
     profileCard.close();
   }
+
+  /**
+   * Writes `@Name ` into the open composer and closes the card. A mention with nowhere to go
+   * leaves the card open, since the press did nothing.
+   */
+  function onMention(userId: string) {
+    if (!insertMention(userId)) return;
+    profileCard.close();
+  }
 </script>
 
 {#if profileCard.isOpen && profileCard.userId}
@@ -107,6 +117,7 @@
           roomId={profileCard.roomId}
           onclose={() => profileCard.close()}
           onmessage={onMessage}
+          onmention={onMention}
         />
       </div>
     </BottomSheet>
@@ -126,6 +137,7 @@
         roomId={profileCard.roomId}
         onclose={() => profileCard.close()}
         onmessage={onMessage}
+        onmention={onMention}
       />
     </div>
   {/if}

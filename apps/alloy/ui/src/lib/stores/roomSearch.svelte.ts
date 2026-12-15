@@ -118,6 +118,16 @@ class RoomSearchStore {
     this.schedule();
   }
 
+  /** Empties the field and the sender filter, cancelling any pending search. */
+  clear() {
+    this.stop();
+    this.query = '';
+    this.sender = null;
+    this.mode = 'idle';
+    this.error = null;
+    this.found = [];
+  }
+
   private schedule() {
     clearTimeout(this.timer);
     this.timer = undefined;

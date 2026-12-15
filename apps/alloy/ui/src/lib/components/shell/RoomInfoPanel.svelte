@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
-  import { Icon, X, ChevronLeft, File, ExternalLink, Download, Pencil } from '$lib/icons';
+  import { Icon, X, ChevronLeft, File, ExternalLink, Download, Pencil, Search } from '$lib/icons';
   import { formatBytes, formatDay } from '$lib/content/format';
   import { viewport } from '$lib/stores/viewport.svelte';
   import { openExternal } from '$lib/platform/links';
@@ -10,7 +10,8 @@
   import { roomInfo } from '$lib/stores/roomInfo.svelte';
   import { roomMedia } from '$lib/stores/roomMedia.svelte';
   import { membersStore, memberLabel } from '$lib/stores/members.svelte';
-  import { networkName, roomsStore, roomTitle } from '$lib/stores/rooms.svelte';
+  import { roomSearch } from '$lib/stores/roomSearch.svelte';
+  import { networkName, roomsStore } from '$lib/stores/rooms.svelte';
   import { profileCard } from '$lib/stores/profileCard.svelte';
   import { errorMessage } from '$lib/stores/errors';
   import type { RoomInfoTab } from '$lib/stores/ui.svelte';
@@ -18,25 +19,34 @@
   import type { RoomMemberDto } from '$lib/generated';
   import type { MenuItem } from '$lib/stores/contextmenu.svelte';
   import { contextmenu } from '$lib/platform/contextmenu';
-  import { Avatar, Button, IconButton, SegmentedControl, TextArea } from '../common';
+  import { Avatar, Button, IconButton, SegmentedControl, TextArea, TextField } from '../common';
   import RoomSearchPanel from './RoomSearchPanel.svelte';
 
   import { t } from '$lib/i18n';
 
   type MediaView = 'media' | 'files' | 'links';
-  type View = 'overview' | MediaView | 'members' | 'search';
-  type InspectorTab = 'overview' | 'members' | 'shared' | 'search';
+  type View = 'overview' | MediaView | 'members';
+  type InspectorTab = 'overview' | 'members' | 'shared';
 
   interface Props {
     roomId: string;
     onclose: () => void;
-    /** Opens in-room search. The search button is hidden when omitted. */
-    onsearch?: () => void;
     ontabchange?: (tab: RoomInfoTab) => void;
     initialTab?: RoomInfoTab;
+    /** Bumped by the shell whenever it wants this panel's search field focused. */
+    searchFocusRequest?: number;
+    /** The search field went back to empty, so the active tab shows again. */
+    onsearchclear?: () => void;
   }
 
-  let { roomId, onclose, onsearch, ontabchange, initialTab = 'info' }: Props = $props();
+  let {
+    roomId,
+    onclose,
+    ontabchange,
+    initialTab = 'info',
+    searchFocusRequest,
+    onsearchclear,
+  }: Props = $props();
 
   const MEDIA_KIND: Record<MediaView, RoomMediaKind> = {
     media: 'Media',
@@ -70,7 +80,6 @@
     { id: 'overview', label: t('room-info-panel-details') },
     { id: 'members', label: t('room-info-panel-members-2') },
     { id: 'shared', label: t('room-info-panel-shared') },
-    { id: 'search', label: t('common-search') },
   ];
 
   function isMediaView(v: View): v is MediaView {
@@ -92,41 +101,30 @@
   let view = $state<View>('overview');
   let sharedTab = $state<MediaView>('media');
   let tablistEl = $state<HTMLDivElement | null>(null);
-  let searchAutofocus = $state(true);
+
+  /** The search field's value. Non-empty (or a chosen sender) replaces the tab content. */
+  let query = $state('');
+  let searchInput = $state<HTMLInputElement | null>(null);
+  let resultsEl = $state<HTMLElement | null>(null);
 
   const activeInspectorTab = $derived<InspectorTab>(
-    view === 'overview'
-      ? 'overview'
-      : view === 'members'
-        ? 'members'
-        : view === 'search'
-          ? 'search'
-          : 'shared'
+    view === 'overview' ? 'overview' : view === 'members' ? 'members' : 'shared'
   );
   const activeTabIndex = $derived(
     Math.max(0, INSPECTOR_TABS.findIndex((tab) => tab.id === activeInspectorTab))
   );
 
-  function switchView(next: View, autofocusSearch = true) {
-    if (next === 'search') searchAutofocus = autofocusSearch;
+  function switchView(next: View) {
     if (isMediaView(next)) sharedTab = next;
     view = next;
-    if (next === 'search' && !ontabchange && onsearch) onsearch();
-    else ontabchange?.(viewToTab(next));
+    ontabchange?.(viewToTab(next));
   }
 
-  function selectInspectorTab(tabId: InspectorTab, autofocusSearch: boolean) {
+  function selectInspectorTab(tabId: InspectorTab) {
+    if (searching) clearSearch(false);
     const next: View =
-      tabId === 'overview'
-        ? 'overview'
-        : tabId === 'members'
-          ? 'members'
-          : tabId === 'search'
-            ? 'search'
-            : isMediaView(view)
-              ? view
-              : sharedTab;
-    switchView(next, autofocusSearch);
+      tabId === 'overview' ? 'overview' : tabId === 'members' ? 'members' : isMediaView(view) ? view : sharedTab;
+    switchView(next);
   }
 
   function onInspectorTabKey(e: KeyboardEvent, index: number) {
@@ -136,7 +134,7 @@
     });
     if (next === null) return;
     e.preventDefault();
-    selectInspectorTab(INSPECTOR_TABS[next].id, false);
+    selectInspectorTab(INSPECTOR_TABS[next].id);
     tablistEl?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus();
   }
 
@@ -144,10 +142,7 @@
   $effect(() => {
     const next = tabToView(initialTab);
     if (isMediaView(next)) sharedTab = next;
-    if (next !== untrack(() => view)) {
-      if (next === 'search') searchAutofocus = true;
-      view = next;
-    }
+    if (next !== untrack(() => view)) view = next;
   });
 
   const title = $derived(
@@ -155,9 +150,7 @@
       ? t('room-info-panel-details')
       : view === 'members'
         ? t('room-info-panel-members-2')
-        : view === 'search'
-          ? t('room-search-panel-search-in-room')
-          : MEDIA_TITLE[view]
+        : MEDIA_TITLE[view]
   );
 
   const details = $derived(roomInfo.details(roomId));
@@ -466,7 +459,130 @@
     await navigator.clipboard.writeText(roomId).catch(() => undefined);
   }
 
+  // Search. One field searches this room's people, messages and shared files at once. It replaces
+  // the active tab's content while it holds a value or a sender filter; clearing it returns to
+  // the tab that was open.
+  const searching = $derived(query.trim().length > 0 || roomSearch.sender !== null);
+
+  $effect(() => {
+    const id = roomId;
+    untrack(() => {
+      roomSearch.bind(id);
+      roomSearch.clear();
+      query = '';
+    });
+    return () => roomSearch.stop();
+  });
+
+  // The shell's search button and shortcut ask for the field; the panel is loaded lazily, so the
+  // first request usually arrives with the mount.
+  $effect(() => {
+    if (!searchFocusRequest) return;
+    untrack(() => {
+      searchInput?.focus();
+      searchInput?.select();
+    });
+  });
+
+  const people = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    return members
+      .filter(
+        (m) => memberLabel(m).toLowerCase().includes(q) || m.user_id.toLowerCase().includes(q)
+      )
+      .sort(byName);
+  });
+
+  /**
+   * Shared files and links whose name, title or URL matches. Only the pages the panel has already
+   * loaded are searched; no extra engine call is made for this group.
+   */
+  const sharedHits = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const matches = (item: RoomMediaItem) => {
+      const text = item.kind === 'link' ? `${item.body ?? ''} ${linkOf(item)}` : (item.body ?? '');
+      return text.toLowerCase().includes(q);
+    };
+    return [...mediaState.files.items, ...mediaState.links.items].filter(matches);
+  });
+
+  const resultCount = $derived(people.length + roomSearch.results.length + sharedHits.length);
+
+  // Searching reads the shared lists even on the tabs that do not show them.
+  $effect(() => {
+    if (!searching) return;
+    const id = roomId;
+    untrack(() => {
+      void roomMedia.load(id, 'Files');
+      void roomMedia.load(id, 'Links');
+    });
+  });
+
+  function onSearchInput(value: string) {
+    query = value;
+    roomSearch.setQuery(value);
+  }
+
+  function clearSearch(refocus = true) {
+    query = '';
+    roomSearch.clear();
+    onsearchclear?.();
+    if (refocus) searchInput?.focus();
+  }
+
+  function onSearchKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && (query || roomSearch.sender)) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearSearch();
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      const first = resultsEl?.querySelector<HTMLButtonElement>('[data-result]');
+      if (first) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  }
+
+  /** Arrow keys move focus across every result row, whichever group it belongs to. */
+  function onResultsKeydown(e: KeyboardEvent) {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const rows = Array.from(
+      (e.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[data-result]')
+    );
+    if (rows.length === 0) return;
+    const at = rows.indexOf(document.activeElement as HTMLButtonElement);
+    const next = e.key === 'ArrowDown' ? Math.min(at + 1, rows.length - 1) : Math.max(at - 1, 0);
+    e.preventDefault();
+    rows[next < 0 ? 0 : next]?.focus();
+  }
+
 </script>
+
+{#snippet memberRow(m: RoomMemberDto)}
+  <button type="button" class="member" data-result data-user-id={m.user_id} onclick={(e) => openMemberProfile(e, m.user_id)} use:contextmenu={{ items: () => memberItems(m), options: () => ({ ariaLabel: t('room-info-panel-open-profile', { name: memberLabel(m) }) }) }}>
+    <Avatar userId={m.user_id} displayName={m.display_name} size="sm" decorative />
+    <span class="member-name">{memberLabel(m)}</span>
+    {#if m.role}<span class="role">{m.role}</span>{/if}
+  </button>
+{/snippet}
+
+{#snippet mediaTile(item: RoomMediaItem)}
+  <button type="button" class="tile" data-result disabled={busyItem === item.event_id} onclick={() => void openMedia(item)}>
+    {#if thumbSrc[item.event_id]}
+      <img src={thumbSrc[item.event_id]} alt="" loading="lazy" />
+    {:else}
+      <span class="tile-icon" aria-hidden="true"><Icon icon={item.kind === 'link' ? ExternalLink : item.kind === 'audio' ? Download : File} size={20} /></span>
+    {/if}
+    <span class="tile-name">{item.kind === 'link' ? hostOf(linkOf(item)) : item.body}</span>
+    <span class="tile-meta">{formatDay(item.timestamp_millis)}{#if item.size_bytes} · {formatBytes(item.size_bytes)}{/if}</span>
+    <span class="sr-only">, {t('room-info-panel-open-item')}</span>
+  </button>
+{/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <aside
@@ -488,10 +604,30 @@
       onclick={onclose}
     />
     <h2 class="title">{title}</h2>
-    {#if onsearch && view === 'overview'}
-      <Button variant="ghost" size="sm" onclick={onsearch}>{t('chat-header-search-in-room')}</Button>
-    {/if}
   </header>
+
+  <div class="search-row">
+    <TextField
+      bind:el={searchInput}
+      class="search-field"
+      type="search"
+      icon={Search}
+      placeholder={t('room-info-panel-search-this-room')}
+      aria-label={t('room-info-panel-search-this-room')}
+      value={query}
+      oninput={(e) => onSearchInput(e.currentTarget.value)}
+      onkeydown={onSearchKeydown}
+    />
+    {#if query}
+      <IconButton
+        icon={X}
+        size="sm"
+        ariaLabel={t('room-info-panel-search-clear')}
+        title={t('room-info-panel-search-clear')}
+        onclick={() => clearSearch()}
+      />
+    {/if}
+  </div>
 
   <div class="inspector-tabs" role="tablist" aria-label={t('room-info-panel-room-info')} bind:this={tablistEl}>
     {#each INSPECTOR_TABS as tab, i (tab.id)}
@@ -502,7 +638,7 @@
         class="inspector-tab"
         tabindex={rovingTabindex(i, activeTabIndex)}
         aria-selected={selected}
-        onclick={() => selectInspectorTab(tab.id, true)}
+        onclick={() => selectInspectorTab(tab.id)}
         onkeydown={(e) => onInspectorTabKey(e, i)}
       >
         {tab.label}
@@ -510,14 +646,54 @@
     {/each}
   </div>
 
-  {#if view === 'search'}
-    <RoomSearchPanel
-      embedded
-      {roomId}
-      title={room ? roomTitle(room) : ''}
-      autofocus={searchAutofocus}
-      {onclose}
-    />
+  {#if searching}
+    <div
+      class="body"
+      role="region"
+      aria-label={t('room-search-panel-search-results')}
+      bind:this={resultsEl}
+      onkeydown={onResultsKeydown}
+    >
+      {#if !roomSearch.loading}
+        <p class="sr-only" role="status">
+          {t('room-info-panel-search-results-count', { count: resultCount })}
+        </p>
+      {/if}
+
+      {#if people.length > 0}
+        <section class="block" aria-label={t('room-info-panel-search-people')}>
+          <h3>
+            {t('room-info-panel-search-people')}
+            <span class="section-count">{people.length}</span>
+          </h3>
+          <ul class="members">
+            {#each people as m (m.user_id)}
+              <li>{@render memberRow(m)}</li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
+
+      <RoomSearchPanel {roomId} {query} {onclose} />
+
+      {#if sharedHits.length > 0}
+        <section class="block" aria-label={t('room-info-panel-search-files-and-links')}>
+          <h3>
+            {t('room-info-panel-search-files-and-links')}
+            <span class="section-count">{sharedHits.length}</span>
+          </h3>
+          <ul class="tiles full">
+            {#each sharedHits as item (item.event_id)}
+              <li>{@render mediaTile(item)}</li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
+
+      {#if !roomSearch.loading && !roomSearch.error && resultCount === 0}
+        <p class="hint">{t('room-info-panel-search-nothing-found')}</p>
+      {/if}
+    </div>
   {:else}
   <div class="body">
     {#if view === 'overview'}
@@ -594,18 +770,7 @@
           </div>
           <ul class="tiles">
             {#each previewRows(sharedTab) as item (item.event_id)}
-              <li>
-                <button type="button" class="tile" disabled={busyItem === item.event_id} onclick={() => void openMedia(item)}>
-                  {#if thumbSrc[item.event_id]}
-                    <img src={thumbSrc[item.event_id]} alt="" loading="lazy" />
-                  {:else}
-                    <span class="tile-icon" aria-hidden="true"><Icon icon={item.kind === 'link' ? ExternalLink : File} size={20} /></span>
-                  {/if}
-                  <span class="tile-name">{item.kind === 'link' ? hostOf(linkOf(item)) : item.body}</span>
-                  <span class="tile-meta">{formatDay(item.timestamp_millis)}{#if item.size_bytes} · {formatBytes(item.size_bytes)}{/if}</span>
-                  <span class="sr-only">, {t('room-info-panel-open-item')}</span>
-                </button>
-              </li>
+              <li>{@render mediaTile(item)}</li>
             {/each}
           </ul>
           <Button variant="ghost" size="sm" onclick={() => switchView(sharedTab)}>
@@ -620,13 +785,7 @@
         {#each groups.slice(0, 1) as group (group.title)}
           <ul class="members">
             {#each group.members.slice(0, PREVIEW.members) as m (m.user_id)}
-              <li>
-                <button type="button" class="member" data-user-id={m.user_id} onclick={(e) => openMemberProfile(e, m.user_id)} use:contextmenu={{ items: () => memberItems(m), options: () => ({ ariaLabel: t('room-info-panel-open-profile', { name: memberLabel(m) }) }) }}>
-                  <Avatar userId={m.user_id} displayName={m.display_name} size="sm" decorative />
-                  <span class="member-name">{memberLabel(m)}</span>
-                  {#if m.role}<span class="role">{m.role}</span>{/if}
-                </button>
-              </li>
+              <li>{@render memberRow(m)}</li>
             {/each}
           </ul>
         {/each}
@@ -648,13 +807,7 @@
             <h3>{group.title}<span class="section-count">{group.members.length}</span></h3>
             <ul class="members">
               {#each group.members as m (m.user_id)}
-                <li>
-                  <button type="button" class="member" data-user-id={m.user_id} onclick={(e) => openMemberProfile(e, m.user_id)} use:contextmenu={{ items: () => memberItems(m), options: () => ({ ariaLabel: t('room-info-panel-open-profile', { name: memberLabel(m) }) }) }}>
-                    <Avatar userId={m.user_id} displayName={m.display_name} size="sm" decorative />
-                    <span class="member-name">{memberLabel(m)}</span>
-                    {#if m.role}<span class="role">{m.role}</span>{/if}
-                  </button>
-                </li>
+                <li>{@render memberRow(m)}</li>
               {/each}
             </ul>
           </section>
@@ -680,18 +833,7 @@
       {:else}
         <ul class="tiles full">
           {#each current.items as item (item.event_id)}
-            <li>
-              <button type="button" class="tile" disabled={busyItem === item.event_id} onclick={() => void openMedia(item)}>
-                {#if thumbSrc[item.event_id]}
-                  <img src={thumbSrc[item.event_id]} alt="" loading="lazy" />
-                {:else}
-                  <span class="tile-icon" aria-hidden="true"><Icon icon={item.kind === 'link' ? ExternalLink : item.kind === 'audio' ? Download : File} size={20} /></span>
-                {/if}
-                <span class="tile-name">{item.kind === 'link' ? hostOf(linkOf(item)) : item.body}</span>
-                <span class="tile-meta">{formatDay(item.timestamp_millis)}{#if item.size_bytes} · {formatBytes(item.size_bytes)}{/if}</span>
-                <span class="sr-only">, {t('room-info-panel-open-item')}</span>
-              </button>
-            </li>
+            <li>{@render mediaTile(item)}</li>
           {/each}
         </ul>
         {#if current.loading}<p class="hint" role="status">{t('room-info-panel-loading')}</p>{/if}
@@ -729,6 +871,18 @@
     white-space: nowrap;
     font-size: var(--alloy-typography-size-lg);
     font-weight: var(--alloy-typography-weight-semibold);
+  }
+  .search-row {
+    display: flex;
+    align-items: center;
+    gap: var(--alloy-spacing-scale-2);
+    padding: var(--alloy-spacing-scale-2) var(--alloy-layout-gutter);
+    border-bottom: 1px solid var(--alloy-glass-rim);
+    flex-shrink: 0;
+  }
+  .search-row :global(.search-field) {
+    flex: 1;
+    min-width: 0;
   }
   .inspector-tabs {
     display: flex;

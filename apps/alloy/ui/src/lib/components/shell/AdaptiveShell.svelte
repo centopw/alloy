@@ -98,14 +98,12 @@
   // Only a conversation accepts typed input: a forum itself has no composer, a topic does.
   const composerOpen = $derived(activeId !== null && !(active?.is_forum ?? false));
 
-  // Room search and room info share the side slot. Opening one closes the other in the ui store.
-  const infoPanel = $derived<'room-search' | 'room-info' | 'none'>(
-    !activeId ? 'none' : ui.roomSearchOpen ? 'room-search' : ui.roomInfoOpen ? 'room-info' : 'none'
-  );
+  // The room info panel owns the side slot; its search field lives inside it, on every tab.
+  const infoOpen = $derived(activeId !== null && ui.roomInfoOpen);
   // Wide: a side column. Medium: a rounded overlay over the chat. Narrow: the same overlay, shown
   // only while a chat is open (the list pane has no chat).
   const infoMode = $derived<'column' | 'overlay' | 'none'>(
-    infoPanel === 'none'
+    !infoOpen
       ? 'none'
       : breakpoint === 'wide'
         ? 'column'
@@ -244,7 +242,6 @@
     void activeId;
     untrack(() => {
       if (ui.roomInfoOpen) ui.closeRoomInfo();
-      if (ui.roomSearchOpen) ui.closeRoomSearch();
     });
   });
 
@@ -507,8 +504,10 @@
       {#await loadRoomInfoPanel() then RoomInfoPanel}
         <RoomInfoPanel
           roomId={activeId}
-          initialTab={infoPanel === 'room-search' ? 'search' : ui.roomInfoTab}
+          initialTab={ui.roomInfoTab}
+          searchFocusRequest={ui.searchFocusRequest}
           ontabchange={(tab) => ui.openRoomInfo(tab)}
+          onsearchclear={() => ui.searchCleared()}
           onclose={() => ui.closeRoomInfo()}
         />
       {/await}
