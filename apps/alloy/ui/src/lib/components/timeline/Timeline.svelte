@@ -421,6 +421,10 @@
   }
 
   function toBottom() {
+    if (rows.length === 0) return;
+    sticky = true;
+    unseen = 0;
+    mentionIds = [];
     // A11Y-22: no animation when the OS or the app asks for reduced motion.
     vlist?.scrollToIndex(rows.length - 1, { align: 'end', smooth: allowSmoothScroll() });
   }
@@ -708,6 +712,7 @@
   }
   .viewport {
     position: relative;
+    isolation: isolate;
     flex: 1;
     min-height: 0;
   }
@@ -782,6 +787,7 @@
     position: absolute;
     right: var(--alloy-layout-gutter);
     bottom: var(--alloy-spacing-scale-4);
+    z-index: 2;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -792,14 +798,27 @@
     width: 40px;
     height: 40px;
     border-radius: var(--alloy-radii-full);
-    border: 1px solid var(--alloy-glass-rim);
-    background: var(--alloy-glass-fill-strong);
+    border: 1px solid var(--alloy-color-border-prominent);
+    background: var(--alloy-color-surface-elevated);
     color: var(--alloy-color-text-primary);
     display: grid;
     place-items: center;
     cursor: pointer;
-    box-shadow: var(--alloy-glass-shadow-soft);
+    box-shadow: var(--alloy-elevation-md);
+    transition:
+      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
+      border-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
     animation: alloy-fab-in var(--alloy-motion-duration-fast) var(--alloy-motion-easing-spring, ease-out) backwards;
+  }
+  .fab:hover {
+    background: var(--alloy-color-surface-hover);
+  }
+  .fab:active {
+    background: var(--alloy-color-surface-active);
+  }
+  .fab:focus-visible {
+    outline: 2px solid var(--alloy-color-accent-primary);
+    outline-offset: 2px;
   }
   @keyframes alloy-fab-in {
     from {
@@ -834,6 +853,7 @@
     position: absolute;
     left: 50%;
     bottom: var(--alloy-spacing-scale-4);
+    z-index: 3;
     transform: translateX(-50%);
     background: var(--alloy-danger-fill, var(--alloy-color-status-error));
     color: var(--alloy-danger-text);
