@@ -15,9 +15,10 @@ use alloy_connector::fake::{
     FAKE_TOPIC_GENERAL, FAKE_TOPIC_RELEASE_NOTES, FakeConnector,
 };
 use alloy_connector::{
-    Capabilities, Connector, ConnectorError, ConnectorEvent, HistoryCapabilities, HistoryEnrolment,
-    LoginInput, LoginStep, MediaRef, MessageKind as ConnectorMessageKind, Network, OutgoingMessage,
-    Page, RemoteChat, RemoteMember, RemoteMessage, RemoteUser, SendAck, SessionBlob,
+    BackfillAnchor, Capabilities, Connector, ConnectorError, ConnectorEvent, HistoryCapabilities,
+    HistoryEnrolment, LoginInput, LoginStep, MediaRef, MessageKind as ConnectorMessageKind,
+    Network, OutgoingMessage, Page, RemoteChat, RemoteMember, RemoteMessage, RemoteUser, SendAck,
+    SessionBlob,
 };
 use alloy_engine::accounts::start_with_connector;
 use alloy_engine::factory::ConnectorFactory;
@@ -253,13 +254,13 @@ impl Connector for OlderConnector {
     async fn backfill(
         &self,
         remote_chat_id: &str,
-        before: Option<String>,
+        before: Option<BackfillAnchor>,
         limit: usize,
     ) -> Result<Page<RemoteMessage>, ConnectorError> {
         self.backfill_anchors
             .lock()
             .expect("backfill lock")
-            .push(before.clone());
+            .push(before.as_ref().map(|a| a.remote_msg_id.clone()));
         self.backfill_chats
             .lock()
             .expect("backfill lock")
@@ -270,10 +271,13 @@ impl Connector for OlderConnector {
         let scripted = {
             let pages = self.scripted_pages.lock().expect("scripted pages lock");
             pages.get(remote_chat_id).map(|by_anchor| {
-                by_anchor.get(&before).cloned().unwrap_or(Page {
-                    items: Vec::new(),
-                    next_cursor: None,
-                })
+                by_anchor
+                    .get(&before.as_ref().map(|a| a.remote_msg_id.clone()))
+                    .cloned()
+                    .unwrap_or(Page {
+                        items: Vec::new(),
+                        next_cursor: None,
+                    })
             })
         };
         if let Some(page) = scripted {
@@ -672,7 +676,7 @@ async fn chat_with_network_only_history(harness: &Harness) -> alloy_protocol::Ro
 #[tokio::test]
 async fn an_empty_chat_asks_the_network_for_its_newest_history() {
     let fake = logged_in_fake().await;
-    let connector = Arc::new(OlderConnector::new(fake));
+    let connector = Arc::new(OlderConnector::new(fake.clone()));
     // A start fetches no history at all, so the chat is known but empty locally.
     let harness = harness(connector.clone(), HistoryCapabilities::default()).await;
     let room = chat_with_network_only_history(&harness).await;
@@ -728,6 +732,28 @@ async fn an_empty_chat_asks_the_network_for_its_newest_history() {
             "Talk tomorrow.",
         ],
         "the network's history must reach the open timeline"
+    );
+
+    let stored = harness
+        .store
+        .page_messages(&room.0, None, 10)
+        .await
+        .unwrap();
+    let oldest = stored.iter().min_by_key(|m| m.sent_at).unwrap();
+    harness
+        .engine
+        .handle(EngineCommand::PaginateBackwards {
+            room_id: room,
+            count: 10,
+        })
+        .await
+        .expect("page past stored history");
+    assert_eq!(
+        fake.last_backfill_anchor().await,
+        Some(BackfillAnchor {
+            remote_msg_id: oldest.remote_msg_id.clone().unwrap(),
+            sent_at: Some(oldest.sent_at),
+        })
     );
 }
 

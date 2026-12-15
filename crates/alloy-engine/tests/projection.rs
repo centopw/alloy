@@ -10,9 +10,10 @@ use std::time::Duration;
 
 use alloy_connector::fake::{FAKE_CODE, FakeConnector};
 use alloy_connector::{
-    Capabilities, Connector, ConnectorError, ConnectorEvent, HistoryCapabilities, LoginInput,
-    LoginStep, MediaRef, MessageKind as ConnectorMessageKind, Network as ConnectorNetwork,
-    OutgoingMessage, Page, RemoteChat, RemoteMessage, RemoteUser, SendAck, SessionBlob,
+    BackfillAnchor, Capabilities, Connector, ConnectorError, ConnectorEvent, HistoryCapabilities,
+    LoginInput, LoginStep, MediaRef, MessageKind as ConnectorMessageKind,
+    Network as ConnectorNetwork, OutgoingMessage, Page, RemoteChat, RemoteMessage, RemoteUser,
+    SendAck, SessionBlob,
 };
 use alloy_engine::EngineContext;
 use alloy_engine::accounts::start_with_connector;
@@ -769,7 +770,7 @@ impl Connector for DelayedBackfillConnector {
     async fn backfill(
         &self,
         _remote_chat_id: &str,
-        _before: Option<String>,
+        _before: Option<BackfillAnchor>,
         _limit: usize,
     ) -> Result<Page<RemoteMessage>, ConnectorError> {
         self.entered.notify_one();

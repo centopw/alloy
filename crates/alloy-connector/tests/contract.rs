@@ -9,10 +9,10 @@ use alloy_connector::fake::{
     FAKE_TOPIC_GENERAL, FAKE_TOPIC_RELEASE_NOTES, FAKE_USER_ID, FakeConnector, MAX_PINNED_CHATS,
 };
 use alloy_connector::{
-    ChallengeKind, ChatKind, CodeChannel, ConnectionState, Connector, ConnectorError,
-    ConnectorEvent, Frame, LoginAlternative, LoginFailure, LoginInput, LoginStep, MediaRef,
-    MessageKind, Network, OutgoingMessage, PROTOCOL_VERSION, RemoteChat, RemoteMessage, RemoteUser,
-    SessionBlob, decode_frame, encode_frame,
+    BackfillAnchor, ChallengeKind, ChatKind, CodeChannel, ConnectionState, Connector,
+    ConnectorError, ConnectorEvent, Frame, LoginAlternative, LoginFailure, LoginInput, LoginStep,
+    MediaRef, MessageKind, Network, OutgoingMessage, PROTOCOL_VERSION, RemoteChat, RemoteMessage,
+    RemoteUser, SessionBlob, decode_frame, encode_frame,
 };
 use tokio::sync::mpsc::Receiver;
 
@@ -731,7 +731,12 @@ async fn backfill_pagination_covers_every_seeded_message_exactly_once() {
             assert!(page.items.len() <= 2);
             paged.extend(page.items);
             match page.next_cursor {
-                Some(next) => cursor = Some(next),
+                Some(next) => {
+                    cursor = Some(BackfillAnchor {
+                        remote_msg_id: next,
+                        sent_at: None,
+                    })
+                }
                 None => break,
             }
         }

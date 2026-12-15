@@ -11,9 +11,9 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use alloy_connector::{
-    Capabilities, ConnectionState, Connector, ConnectorError, ConnectorEvent, LocalAttachment,
-    LoginFailure, LoginInput, LoginStep, MediaRef, Network, OutgoingMessage, Page, RemoteChat,
-    RemoteMember, RemoteMessage, RemoteUser, SendAck, SessionBlob,
+    BackfillAnchor, Capabilities, ConnectionState, Connector, ConnectorError, ConnectorEvent,
+    LocalAttachment, LoginFailure, LoginInput, LoginStep, MediaRef, Network, OutgoingMessage, Page,
+    RemoteChat, RemoteMember, RemoteMessage, RemoteUser, SendAck, SessionBlob,
 };
 use async_trait::async_trait;
 use grammers_client::client::{Client, PasswordToken, UpdateStream};
@@ -1812,7 +1812,7 @@ impl Connector for TelegramConnector {
     async fn backfill(
         &self,
         remote_chat_id: &str,
-        before: Option<String>,
+        before: Option<BackfillAnchor>,
         limit: usize,
     ) -> Result<Page<RemoteMessage>, ConnectorError> {
         if limit == 0 {
@@ -1821,7 +1821,7 @@ impl Connector for TelegramConnector {
             });
         }
         let before = before
-            .map(|value| mapping::parse_msg_id(&value))
+            .map(|anchor| mapping::parse_msg_id(&anchor.remote_msg_id))
             .transpose()?;
         self.require_login()?;
         let handle = self.client().await?;

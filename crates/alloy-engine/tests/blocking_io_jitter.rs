@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use alloy_connector::fake::FakeConnector;
 use alloy_connector::{
-    Capabilities, Connector, ConnectorError, ConnectorEvent, LoginInput, LoginStep, MediaRef,
-    Network as ConnectorNetwork, OutgoingMessage, Page, RemoteChat, RemoteMessage, RemoteUser,
-    SendAck, SessionBlob,
+    BackfillAnchor, Capabilities, Connector, ConnectorError, ConnectorEvent, LoginInput, LoginStep,
+    MediaRef, Network as ConnectorNetwork, OutgoingMessage, Page, RemoteChat, RemoteMessage,
+    RemoteUser, SendAck, SessionBlob,
 };
 use alloy_engine::factory::ConnectorFactory;
 use alloy_engine::{AppEngine, Engine, EngineContext};
@@ -60,7 +60,7 @@ impl Connector for LargeUploadConnector {
     async fn backfill(
         &self,
         remote_chat_id: &str,
-        before: Option<String>,
+        before: Option<BackfillAnchor>,
         limit: usize,
     ) -> Result<Page<RemoteMessage>, ConnectorError> {
         self.inner.backfill(remote_chat_id, before, limit).await
