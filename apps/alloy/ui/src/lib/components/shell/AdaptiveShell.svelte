@@ -26,7 +26,7 @@
   import { roomsStore, roomTitle } from '$lib/stores/rooms.svelte';
   import { tags } from '$lib/stores/tags.svelte';
   import { roomInfo } from '$lib/stores/roomInfo.svelte';
-  import { layout, LAYOUT_LIMITS } from '$lib/stores/layout.svelte';
+  import { layout, LAYOUT_LIMITS, SIDEBAR_RAIL_WIDTH } from '$lib/stores/layout.svelte';
   import { ui } from '$lib/stores/ui.svelte';
   import { prefs, installPrefsEffects } from '$lib/stores/prefs.svelte';
   import { notifier } from '$lib/stores/notifier.svelte';
@@ -123,10 +123,11 @@
   const unreadTotal = $derived(roomsStore.unreadChatCount);
 
   // Skip links: only offer a pane that is actually on screen. On phones the list and the
-  // conversation replace each other, so the link to the hidden pane is not rendered at all. The
-  // desktop conversation pane is always mounted (it carries the empty state when no room is open).
-  const roomListVisible = $derived(!phone ? !layout.sidebarCollapsed : pane === 'list');
+  // conversation replace each other, so the link to the hidden pane is not rendered at all. On
+  // desktop the collapsed list becomes a compact avatar rail, so both panes stay on screen.
+  const roomListVisible = $derived(!phone || pane === 'list');
   const conversationVisible = $derived(phone ? pane === 'chat' : true);
+  const sidebarCompact = $derived(breakpoint !== 'narrow' && layout.sidebarCollapsed);
 
   // The room menu opens one chat's background picker at a time; the dialog lives in the shell so it
   // sits above the panes and keeps the phone sheet behaviour of every other dialog.
@@ -394,11 +395,18 @@
   data-side={infoMode}
   data-sidebar={layout.sidebarCollapsed ? 'collapsed' : 'expanded'}
   style:--sidebar-width="{layout.sidebarWidth}px"
+  style:--sidebar-rail-width="{SIDEBAR_RAIL_WIDTH}px"
   style:--details-width="{layout.detailsWidth}px"
 >
   <div class="nav">
     <div class="list-body" id="room-list" tabindex="-1">
-      <Sidebar onselect={pick} onsettings={openSettings} />
+      <Sidebar
+        compact={sidebarCompact}
+        onselect={pick}
+        onsettings={openSettings}
+        onexpand={() => layout.setSidebarCollapsed(false)}
+        onsearch={() => (paletteOpen = true)}
+      />
     </div>
     {#if phone}
       <MobileTabBar
@@ -423,6 +431,8 @@
         edge="end"
         collapseBelow={LAYOUT_LIMITS.sidebarWidth.min - 40}
         collapsed={layout.sidebarCollapsed}
+        collapsedWidth={SIDEBAR_RAIL_WIDTH}
+        collapsedText={t('resize-handle-compact')}
         onexpand={() => layout.setSidebarCollapsed(false)}
         onchange={(v) => {
           if (layout.sidebarCollapsed) layout.setSidebarCollapsed(false);
@@ -622,25 +632,14 @@
   .shell[data-side='column'] {
     grid-template-columns: var(--sidebar-width, 240px) minmax(0, 1fr) var(--details-width, 320px);
   }
-  /* The chat list collapsed: the conversation takes the freed pixels. */
+  /* The chat list collapsed to a compact avatar rail: the conversation takes the freed pixels. */
   .shell[data-layout='wide'][data-sidebar='collapsed'],
   .shell[data-layout='medium'][data-sidebar='collapsed'] {
-    grid-template-columns: 0 minmax(0, 1fr);
+    grid-template-columns: var(--sidebar-rail-width, 72px) minmax(0, 1fr);
   }
   .shell[data-layout='wide'][data-sidebar='collapsed'][data-side='column'],
   .shell[data-layout='medium'][data-sidebar='collapsed'][data-side='column'] {
-    grid-template-columns: 0 minmax(0, 1fr) var(--details-width, 320px);
-  }
-  .shell[data-layout='wide'][data-sidebar='collapsed'] .nav,
-  .shell[data-layout='medium'][data-sidebar='collapsed'] .nav {
-    display: none;
-  }
-  /* The hidden list leaves its grid track empty (it is `display: none`), so the conversation has to
-     name its column; auto-placement would put it in the 0px track. */
-  .shell[data-layout='wide'][data-sidebar='collapsed'] .chat,
-  .shell[data-layout='medium'][data-sidebar='collapsed'] .chat {
-    grid-column: 2;
-    margin-left: var(--alloy-spacing-scale-2);
+    grid-template-columns: var(--sidebar-rail-width, 72px) minmax(0, 1fr) var(--details-width, 320px);
   }
   /* Handles straddle the hairline; the wrapper gives them a hit area without a gutter between panes. */
   .split {
@@ -654,11 +653,10 @@
   .split-sidebar {
     left: calc(var(--sidebar-width, 240px) - 5px);
   }
-  /* Hidden list: the handle sits on the left edge, the boundary the drag collapsed to, so the
-     same edge that closed the list is the one that opens it. */
+  /* Collapsed rail: the handle stays on the rail's trailing edge so dragging right opens the list. */
   .shell[data-layout='wide'][data-sidebar='collapsed'] .split-sidebar,
   .shell[data-layout='medium'][data-sidebar='collapsed'] .split-sidebar {
-    left: 0;
+    left: calc(var(--sidebar-rail-width, 72px) - 5px);
   }
   .split-details {
     right: calc(var(--details-width, 320px) - 5px);
@@ -713,20 +711,6 @@
     min-width: 0;
     min-height: 0;
     overflow: hidden;
-  }
-  /* Collapsed list: the conversation starts at the window's left edge, under the traffic lights. */
-  .shell[data-layout='wide'][data-sidebar='collapsed'] .chat,
-  .shell[data-layout='medium'][data-sidebar='collapsed'] .chat {
-    --chat-header-lead: var(--alloy-titlebar-lights-inset);
-  }
-  /* The forum rail starts at that same edge, so its first topic clears the lights row. */
-  :root[data-titlebar='overlay']:not([data-fullscreen='true'])
-    .shell[data-layout='wide'][data-sidebar='collapsed']
-    .chat,
-  :root[data-titlebar='overlay']:not([data-fullscreen='true'])
-    .shell[data-layout='medium'][data-sidebar='collapsed']
-    .chat {
-    --chat-rail-lead: calc(var(--alloy-titlebar-lights-inset) / 4 + 14px);
   }
   /* macOS overlay title bar: the empty pane has no header, so this strip keeps the window draggable
      and the lights over empty space. Other platforms keep their native title bar. */

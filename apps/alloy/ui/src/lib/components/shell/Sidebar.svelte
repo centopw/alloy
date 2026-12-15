@@ -7,7 +7,7 @@
   import Icon from '$lib/icons/Icon.svelte';
   import NetworkIcon from '$lib/icons/NetworkIcon.svelte';
   import AlloyLogo from '$lib/brand/AlloyLogo.svelte';
-  import { Archive, ArchiveRestore, ArrowUpDown, Bell, BellOff, CheckCheck, ChevronDown, ChevronUp, Copy, Ellipsis, Info, Mail, Palette, Pencil, Pin, PinOff, Plus, RefreshCw, Search, Settings, SlidersHorizontal, StickyNote, Tag, Trash2 } from '$lib/icons';
+  import { Archive, ArchiveRestore, ArrowUpDown, Bell, BellOff, CheckCheck, ChevronDown, ChevronUp, Copy, Ellipsis, Info, Mail, Palette, PanelLeft, Pencil, Pin, PinOff, Plus, RefreshCw, Search, Settings, SlidersHorizontal, StickyNote, Tag, Trash2 } from '$lib/icons';
   import { contextmenu } from '$lib/platform/contextmenu';
   import { pullToRefresh } from '$lib/platform/pullToRefresh';
   import { shortcutLabel } from '$lib/platform/shortcuts';
@@ -41,10 +41,14 @@
 
   import { t } from '$lib/i18n';
   interface Props {
+    compact?: boolean;
     onselect?: (roomId: string) => void;
     onsettings?: (section?: 'tags' | 'account') => void;
+    onexpand?: () => void;
+    onsearch?: () => void;
   }
-  let { onselect, onsettings }: Props = $props();
+  let { compact = false, onselect, onsettings, onexpand, onsearch }: Props = $props();
+  const uid = $props.id();
 
   type RoomItem = (typeof roomsStore.rooms)[number];
 
@@ -62,6 +66,7 @@
 
   type SidebarListItem =
     | { kind: 'tag-header'; key: string; name: string; count: number }
+    | { kind: 'pin-divider'; key: 'pin-divider' }
     | { kind: 'room'; key: string; room: RoomItem };
 
   let vlist: VListHandle | undefined = $state();
@@ -421,7 +426,8 @@
   const tagById = $derived(new Map(tagDefs.map((d) => [d.id, d] as const)));
   const tagChips = $derived(tagDefs.map((def) => ({ def, count: tagCounts.get(def.id) ?? 0 })));
 
-  // Flattened virtual list entries: in tag-grouped mode, section headings sit inline ahead of their rooms.
+  // Flattened virtual list entries: tag-grouped mode puts section headings ahead of each group,
+  // while flat mode separates pinned chats from unpinned chats with a single hairline divider.
   const virtualItems = $derived.by((): SidebarListItem[] => {
     const list = flat;
     if (prefs.roomSort === 'tag') {
@@ -440,7 +446,18 @@
       }
       return items;
     }
-    return list.map((room): SidebarListItem => ({ kind: 'room', key: `room:${room.id}`, room }));
+    const items: SidebarListItem[] = pinned.map((room) => ({
+      kind: 'room',
+      key: `room:${room.id}`,
+      room,
+    }));
+    if (pinned.length > 0 && unpinned.length > 0) {
+      items.push({ kind: 'pin-divider', key: 'pin-divider' });
+    }
+    for (const room of unpinned) {
+      items.push({ kind: 'room', key: `room:${room.id}`, room });
+    }
+    return items;
   });
 
   // Roving tabindex: the desktop room list is a single Tab stop and arrows move between rows. The
@@ -613,10 +630,41 @@
     if (filter !== null && !tagById.has(filter)) roomsStore.tagFilter = null;
   });
 
+  // The compact rail hides search, the filter strip and tag chips, so entering compact mode clears
+  // any active query or filter instead of leaving a silently narrowed list (or trapping the user in
+  // archive) with no visible way to clear it.
+  $effect(() => {
+    if (!compact) return;
+    untrack(() => {
+      if (roomsStore.query !== '') roomsStore.query = '';
+      if (roomsStore.tagFilter !== null) roomsStore.tagFilter = null;
+      if (roomsStore.filter !== 'all') roomsStore.filter = 'all';
+      if (roomsStore.networkFilter !== null) roomsStore.networkFilter = null;
+      if (roomsStore.accountFilter !== null) roomsStore.accountFilter = null;
+    });
+  });
+
   // Drafts survive a restart: the list shows them once the rooms are known.
   $effect(() => {
     if (roomsStore.loaded) untrack(() => void draftsStore.loadAll());
   });
+
+  /** Accessible name for a compact rail avatar button: chat name, unread state, mute and pin state. */
+  function compactRoomLabel(
+    r: RoomItem,
+    unread: number,
+    muted: boolean,
+    markedUnread: boolean,
+    showPinned: boolean,
+    until: string | null,
+  ): string {
+    const parts = [roomTitle(r)];
+    if (unread > 0) parts.push(`${unread} ${t('sidebar-unread')}`);
+    else if (markedUnread) parts.push(t('sidebar-marked-as-unread'));
+    if (muted) parts.push(until ?? t('sidebar-notifications-muted'));
+    if (showPinned) parts.push(t('sidebar-pinned'));
+    return parts.join(', ');
+  }
 
   const renameTag = $derived(tags.defs.find((d) => d.id === renameTagId) ?? null);
   const tagDeleteMessage = $derived(
@@ -651,7 +699,8 @@
     r.muted_until !== null && r.muted_until < MUTE_FOREVER
       ? muteEndLabel(r.muted_until, Date.now(), (ms) => formatListTime(ms))
       : null}
-  {@const reorderable = r.pinned && !viewport.isPhone && prefs.roomSort !== 'tag'}
+  {@const showPinned = r.pinned && roomsStore.filter !== 'archive'}
+  {@const reorderable = showPinned && !viewport.isPhone && prefs.roomSort !== 'tag'}
   {@const firstTag = r.tags.length > 0 ? tagById.get(r.tags[0]) : undefined}
   {@const tagLabel = firstTag
     ? t('sidebar-tags-label', { tags: r.tags.map((id) => tagById.get(id)?.name ?? id).join(', ') })
@@ -661,20 +710,32 @@
   <!-- Same clock the list sorts by: the network's activity time stands in for a chat this device
        has no history for, so its row is dated instead of blank. 0 means no known time. -->
   {@const at = activityOf(r)}
+  {@const compactLabelId = `${uid}-rail-${r.id}`}
   <div
     class="row-wrap"
     class:dragging={dragging?.roomId === r.id}
     class:drop-before={dropBefore}
     class:drop-after={dropAfter}
   >
+    {#if compact}
+      <!-- Kept outside the button and wired with aria-labelledby so TooltipLayer still shows the
+           chat name tooltip even for read, unpinned chats (where textContent would otherwise match
+           data-tooltip) while keeping a single shared button element without label-in-name drift. -->
+      <span id={compactLabelId} class="visually-hidden">
+        {compactRoomLabel(r, unread, muted, markedUnread, showPinned, until)}
+      </span>
+    {/if}
     <button
       type="button"
       class="row"
+      class:compact-row={compact}
       class:active
       class:unread={(unread > 0 || markedUnread) && !muted}
       class:muted
       data-room-id={r.id}
       aria-current={active ? 'true' : undefined}
+      aria-labelledby={compact ? compactLabelId : undefined}
+      data-tooltip={compact ? roomTitle(r) : undefined}
       aria-keyshortcuts={reorderable ? 'Shift+F10 Alt+ArrowUp Alt+ArrowDown' : 'Shift+F10'}
       tabindex={viewport.isPhone ? undefined : r.id === rovingStopId ? 0 : -1}
       draggable={reorderable ? 'true' : undefined}
@@ -688,44 +749,78 @@
       ondragleave={(e) => onRowDragLeave(e, r)}
       ondrop={(e) => onRowDrop(e, r)}
     >
-      <span class="pinned avatar">
-        <RoomAvatar roomId={r.id} displayName={roomTitle(r)} source={r.avatar} size={32} shape={r.is_direct ? 'circle' : 'rounded'} />
-        {#if multipleAccounts}
-          <span class="net" data-network={r.network}><NetworkIcon network={r.network} label={networkName(r.network)} /></span>
-        {/if}
-      </span>
-      <span class="text">
-        <span class="title">{roomTitle(r)}</span>
-        {#if draft}
-          <span class="preview"><span class="draft">{t('sidebar-draft')}</span> {draft}</span>
-        {:else if opts.preview !== undefined}
-          {#if opts.preview}<span class="preview">{opts.preview}</span>{/if}
-        {:else if prefs.roomListPreviews && r.latest_event}
-          <span class="preview">{r.latest_event.body}</span>
-        {/if}
-      </span>
-      <!-- Time over at most one mark: unread badge, else mute, else marked-unread dot, else the
-           first tag's colour. Two marks never share the column. -->
-      <span class="meta">
-        {#if at > 0}
-          <time class="time" datetime={new Date(at).toISOString()}>{formatListTime(at)}</time>
-        {/if}
-        {#if unread > 0 || muted || markedUnread || firstTag}
-          <span class="mark">
-            {#if unread > 0}
+      {#if compact}
+        <span class="pinned avatar" aria-hidden="true">
+          <RoomAvatar
+            roomId={r.id}
+            displayName={roomTitle(r)}
+            source={r.avatar}
+            size={40}
+            shape={r.is_direct ? 'circle' : 'rounded'}
+          />
+          {#if multipleAccounts}
+            <span class="net" data-network={r.network}><NetworkIcon network={r.network} label={networkName(r.network)} /></span>
+          {/if}
+          {#if unread > 0}
+            <span class="rail-badge">
               <Badge count={unread} variant={muted ? 'muted' : 'default'} />
-            {:else if muted}
-              <Icon icon={BellOff} size={16} label={until ?? t('sidebar-notifications-muted')} />
-            {:else if markedUnread}
-              <span class="dot accent" role="img" aria-label={t('sidebar-marked-as-unread')}></span>
-            {:else if firstTag}
-              <span class="tag-dot" role="img" aria-label={tagLabel} style:background={TAG_COLOUR_VARS[firstTag.colour ?? 'grey']}></span>
-            {/if}
-          </span>
+            </span>
+          {:else if markedUnread}
+            <span class="rail-badge">
+              <span class="dot accent"></span>
+            </span>
+          {/if}
+        </span>
+      {:else}
+        <span class="pinned avatar">
+          <RoomAvatar roomId={r.id} displayName={roomTitle(r)} source={r.avatar} size={32} shape={r.is_direct ? 'circle' : 'rounded'} />
+          {#if multipleAccounts}
+            <span class="net" data-network={r.network}><NetworkIcon network={r.network} label={networkName(r.network)} /></span>
+          {/if}
+        </span>
+        <span class="text">
+          <span class="title">{roomTitle(r)}</span>
+          {#if draft}
+            <span class="preview"><span class="draft">{t('sidebar-draft')}</span> {draft}</span>
+          {:else if opts.preview !== undefined}
+            {#if opts.preview}<span class="preview">{opts.preview}</span>{/if}
+          {:else if prefs.roomListPreviews && r.latest_event}
+            <span class="preview">{r.latest_event.body}</span>
+          {/if}
+        </span>
+        {#if showPinned}
+          <span class="visually-hidden">{t('sidebar-pinned')}</span>
         {/if}
-      </span>
+        {#if muted && showPinned && unread === 0}
+          <span class="visually-hidden">{until ?? t('sidebar-notifications-muted')}</span>
+        {/if}
+        <!-- Time over at most one mark: unread badge, else marked-unread dot, else pin glyph, else
+             mute, else the first tag's colour. Two marks never share the column. -->
+        <span class="meta">
+          {#if at > 0}
+            <time class="time" datetime={new Date(at).toISOString()}>{formatListTime(at)}</time>
+          {/if}
+          {#if unread > 0 || markedUnread || showPinned || muted || firstTag}
+            <span class="mark">
+              {#if unread > 0}
+                <Badge count={unread} variant={muted ? 'muted' : 'default'} />
+              {:else if markedUnread}
+                <span class="dot accent" role="img" aria-label={t('sidebar-marked-as-unread')}></span>
+              {:else if showPinned}
+                <span class="pin-mark">
+                  <Icon icon={Pin} size={16} />
+                </span>
+              {:else if muted}
+                <Icon icon={BellOff} size={16} label={until ?? t('sidebar-notifications-muted')} />
+              {:else if firstTag}
+                <span class="tag-dot" role="img" aria-label={tagLabel} style:background={TAG_COLOUR_VARS[firstTag.colour ?? 'grey']}></span>
+              {/if}
+            </span>
+          {/if}
+        </span>
+      {/if}
     </button>
-    {#if !viewport.isPhone}
+    {#if !compact && !viewport.isPhone}
       <button
         type="button"
         class="more"
@@ -784,7 +879,7 @@
     bind:this={vlist}
     data={virtualItems}
     getKey={(item: SidebarListItem) => item.key}
-    itemSize={50}
+    itemSize={compact ? 54 : 50}
     bufferSize={250}
     ssrCount={15}
     keepMounted={rovingStopIndex}
@@ -793,12 +888,18 @@
   >
     {#snippet children(item: SidebarListItem)}
       {#if item.kind === 'tag-header'}
-        <div class="vlist-header" role="presentation">
-          <h4>
-            <span>{item.name}</span>
-            <span class="section-count">{item.count}</span>
-          </h4>
-        </div>
+        {#if !compact}
+          <div class="vlist-header" role="presentation">
+            <h4>
+              <span>{item.name}</span>
+              <span class="section-count">{item.count}</span>
+            </h4>
+          </div>
+        {:else if virtualItems[0]?.key !== item.key}
+          <div class="pin-divider" role="presentation"><span aria-hidden="true"></span></div>
+        {/if}
+      {:else if item.kind === 'pin-divider'}
+        <div class="pin-divider" role="presentation"><span aria-hidden="true"></span></div>
       {:else}
         <div class="vlist-row" role="listitem">
           {@render listRow(item.room)}
@@ -808,95 +909,119 @@
   </VList>
 {/snippet}
 
-<section class="sidebar" aria-label={t('sidebar-rooms')}>
-  <!-- Top bar beside the traffic lights: quiet chrome with only the small muted overflow button. -->
+<section class="sidebar" class:compact aria-label={t('sidebar-rooms')}>
+  <!-- Top bar beside (or below, in the compact rail) the traffic lights. -->
   <header class="head" data-tauri-drag-region use:contextmenu={paneItems}>
-    {#if viewport.isPhone}
-      <!-- Phones keep the view's h1 for landmarks; the visible brand sits directly below. -->
-      <h1 class="visually-hidden">{t('sidebar-chats')}</h1>
+    {#if compact}
+      <button
+        type="button"
+        class="icon rail-expand"
+        aria-label={t('sidebar-expand')}
+        data-tooltip={t('sidebar-expand')}
+        onclick={() => onexpand?.()}
+      >
+        <Icon icon={PanelLeft} size={16} />
+      </button>
+      <button
+        type="button"
+        class="icon rail-search"
+        aria-label={t('sidebar-search-rooms-and-messages')}
+        data-tooltip={t('common-search')}
+        data-shortcut={shortcutLabel('K')}
+        onclick={() => onsearch?.()}
+      >
+        <Icon icon={Search} size={16} />
+      </button>
+    {:else}
+      {#if viewport.isPhone}
+        <!-- Phones keep the view's h1 for landmarks; the visible brand sits directly below. -->
+        <h1 class="visually-hidden">{t('sidebar-chats')}</h1>
+      {/if}
+      {@render paneMore()}
     {/if}
-    {@render paneMore()}
   </header>
 
-  <!-- Compact horizontal Alloy logo above search, left-aligned with the search field. -->
-  <div class="brand-bar" data-tauri-drag-region>
-    <AlloyLogo />
-  </div>
-
-  {#if refreshStore.busy}
-    <p class="refreshing" role="status">{t('sidebar-refreshing-hellip')}</p>
-  {:else if refreshStore.error && !connectivity.offline}
-    <p class="error" role="alert">{refreshStore.error}</p>
-  {/if}
-
-  <!-- Search field plus the single filter/network/sort menu control. -->
-  <div class="search-row">
-    <div class="search">
-      <Icon icon={Search} size={16} />
-      <!-- Short placeholder: at 200px the long one clipped to "Search e". Full name stays on the input. -->
-      <input
-        type="search"
-        placeholder={t('common-search')}
-        aria-label={t('sidebar-search-rooms-and-messages')}
-        bind:value={roomsStore.query}
-      />
-      {#if !viewport.isPhone}<kbd>{shortcutLabel('K')}</kbd>{/if}
+  {#if !compact}
+    <!-- Compact horizontal Alloy logo above search, left-aligned with the search field. -->
+    <div class="brand-bar" data-tauri-drag-region>
+      <AlloyLogo />
     </div>
-    <button
-      type="button"
-      class="filter-open"
-      class:on={hasActiveFilter}
-      aria-pressed={hasActiveFilter}
-      aria-haspopup="menu"
-      aria-label={hasActiveFilter ? t('sidebar-room-list-options-filter', { filter: activeFilterSummary }) : t('sidebar-room-list-options')}
-      data-tooltip={t('sidebar-filter-and-sort')}
-      use:contextmenu={filterMenuItems}
-      onclick={(e) => openMenuFrom(e.currentTarget as HTMLElement, filterMenuItems(), t('sidebar-room-list-options'))}
-    >
-      <Icon icon={SlidersHorizontal} size={16} />
-      {#if hasActiveFilter}
-        <span class="filter-dot" aria-hidden="true"></span>
-      {/if}
-    </button>
-  </div>
 
-  {#if hasActiveFilter}
-    <!-- The active room/network filter and the one press that clears it; shown only while filtering. -->
-    <div class="filter-context">
-      <span class="filter-context-label">{activeFilterSummary}</span>
-      <button type="button" class="filter-reset" onclick={resetFilters}>
-        {t('room-filter-all')}
+    {#if refreshStore.busy}
+      <p class="refreshing" role="status">{t('sidebar-refreshing-hellip')}</p>
+    {:else if refreshStore.error && !connectivity.offline}
+      <p class="error" role="alert">{refreshStore.error}</p>
+    {/if}
+
+    <!-- Search field plus the single filter/network/sort menu control. -->
+    <div class="search-row">
+      <div class="search">
+        <Icon icon={Search} size={16} />
+        <!-- Short placeholder: at 200px the long one clipped to "Search e". Full name stays on the input. -->
+        <input
+          type="search"
+          placeholder={t('common-search')}
+          aria-label={t('sidebar-search-rooms-and-messages')}
+          bind:value={roomsStore.query}
+        />
+        {#if !viewport.isPhone}<kbd>{shortcutLabel('K')}</kbd>{/if}
+      </div>
+      <button
+        type="button"
+        class="filter-open"
+        class:on={hasActiveFilter}
+        aria-pressed={hasActiveFilter}
+        aria-haspopup="menu"
+        aria-label={hasActiveFilter ? t('sidebar-room-list-options-filter', { filter: activeFilterSummary }) : t('sidebar-room-list-options')}
+        data-tooltip={t('sidebar-filter-and-sort')}
+        use:contextmenu={filterMenuItems}
+        onclick={(e) => openMenuFrom(e.currentTarget as HTMLElement, filterMenuItems(), t('sidebar-room-list-options'))}
+      >
+        <Icon icon={SlidersHorizontal} size={16} />
+        {#if hasActiveFilter}
+          <span class="filter-dot" aria-hidden="true"></span>
+        {/if}
       </button>
     </div>
-  {/if}
 
-  {#if tagChips.length > 0}
-    <!-- Tags scroll sideways instead of wrapping into rows above the list. -->
-    <div class="tag-filter" role="toolbar" aria-label={t('sidebar-filter-rooms-by-tag')}>
-      {#each tagChips as chip (chip.def.id)}
-        <div class="tag-chip" use:contextmenu={() => tagItems(chip.def.id)}>
-          <TagChip
-            label={chip.def.name}
-            colour={chip.def.colour}
-            count={chip.count}
-            pressed={roomsStore.tagFilter === chip.def.id}
-            onclick={() => (roomsStore.tagFilter = roomsStore.tagFilter === chip.def.id ? null : chip.def.id)}
-          />
-        </div>
-      {/each}
-      <!-- Beside the chips, not only in the sort submenu: a menu toggle also loses the sort it
-           covered (#116). -->
-      <TagChip
-        label={t('sidebar-group')}
-        title={prefs.roomSort === 'tag' ? t('sidebar-show-one-list') : t('sidebar-group-rooms-by-tag')}
-        pressed={prefs.roomSort === 'tag'}
-        onclick={() => setSort(sortForGroupToggle(prefs.roomSort, sortBeforeGroup))}
-      />
-    </div>
-  {/if}
+    {#if hasActiveFilter}
+      <!-- The active room/network filter and the one press that clears it; shown only while filtering. -->
+      <div class="filter-context">
+        <span class="filter-context-label">{activeFilterSummary}</span>
+        <button type="button" class="filter-reset" onclick={resetFilters}>
+          {t('room-filter-all')}
+        </button>
+      </div>
+    {/if}
 
-  {#if tags.error && !connectivity.offline}
-    <p class="error" role="alert">{tags.error}</p>
+    {#if tagChips.length > 0}
+      <!-- Tags scroll sideways instead of wrapping into rows above the list. -->
+      <div class="tag-filter" role="toolbar" aria-label={t('sidebar-filter-rooms-by-tag')}>
+        {#each tagChips as chip (chip.def.id)}
+          <div class="tag-chip" use:contextmenu={() => tagItems(chip.def.id)}>
+            <TagChip
+              label={chip.def.name}
+              colour={chip.def.colour}
+              count={chip.count}
+              pressed={roomsStore.tagFilter === chip.def.id}
+              onclick={() => (roomsStore.tagFilter = roomsStore.tagFilter === chip.def.id ? null : chip.def.id)}
+            />
+          </div>
+        {/each}
+        <!-- Beside the chips, not only in the sort submenu: a menu toggle also loses the sort it
+             covered (#116). -->
+        <TagChip
+          label={t('sidebar-group')}
+          title={prefs.roomSort === 'tag' ? t('sidebar-show-one-list') : t('sidebar-group-rooms-by-tag')}
+          pressed={prefs.roomSort === 'tag'}
+          onclick={() => setSort(sortForGroupToggle(prefs.roomSort, sortBeforeGroup))}
+        />
+      </div>
+    {/if}
+
+    {#if tags.error && !connectivity.offline}
+      <p class="error" role="alert">{tags.error}</p>
+    {/if}
   {/if}
 
   <div
@@ -921,7 +1046,7 @@
       </section>
     {/if}
 
-    {#if searching}
+    {#if searching && !compact}
       <section class="group search-results" aria-label={t('sidebar-messages')}>
         <h3><span>{t('sidebar-messages')}</span><span class="section-count">{globalSearch.hits.length}</span></h3>
         {#if globalSearch.error}
@@ -951,14 +1076,16 @@
       </section>
     {/if}
 
-    {#if nothing}
+    {#if nothing && !compact}
       <p class="empty">
         {#if !roomsStore.loaded}{t('sidebar-loading-conversations')}{:else if roomsStore.query}{t('sidebar-no-matches')}{:else}{t('sidebar-nothing-here-yet')}{/if}
       </p>
     {/if}
   </div>
 
-  <UpdateNotice />
+  {#if !compact}
+    <UpdateNotice />
+  {/if}
 </section>
 
 {#if renameTag}
@@ -998,6 +1125,14 @@
   @media (min-width: 900px) {
     .head {
       padding-left: max(var(--alloy-spacing-scale-2), var(--alloy-titlebar-lights-inset));
+    }
+    /* Compact rail: the 72px column sits under the macOS traffic lights, so the top controls clear
+       them vertically instead of sitting beside them. */
+    .sidebar.compact .head {
+      justify-content: center;
+      height: auto;
+      padding: max(var(--alloy-spacing-scale-2), calc(var(--alloy-titlebar-lights-inset) / 2))
+        var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
     }
   }
   .brand-bar {
@@ -1252,6 +1387,21 @@
   .vlist-row {
     padding-bottom: 2px;
   }
+  /* Hairline between pinned chats and regular chats (uses padding, not margin, so VList measures it). */
+  .pin-divider {
+    display: flex;
+    align-items: center;
+    padding: var(--alloy-spacing-scale-1) var(--alloy-layout-row-inset);
+  }
+  .pin-divider > span {
+    display: block;
+    width: 100%;
+    height: 1px;
+    background: var(--alloy-color-border-hairline);
+  }
+  .sidebar.compact .pin-divider {
+    padding: var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-3);
+  }
   /* Small muted section label: quiet, aligned to the row content rail. */
   .group h3,
   .group h4 {
@@ -1337,6 +1487,49 @@
     background: var(--alloy-color-surface-elevated);
     border-color: var(--alloy-color-border-hairline);
     color: var(--alloy-color-text-primary);
+  }
+  /* Compact avatar rail item: centred avatar with corner unread badge and clear active highlight. */
+  button.row.compact-row {
+    --rail-item-surface: var(--alloy-color-surface-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 52px;
+    padding: var(--alloy-spacing-scale-1) 0;
+    border-radius: var(--alloy-radii-lg);
+    text-align: center;
+  }
+  button.row.compact-row.active {
+    --rail-item-surface: var(--alloy-color-accent-subtle);
+    background: var(--alloy-color-accent-subtle);
+    border-color: color-mix(in srgb, var(--alloy-color-accent-primary) 28%, transparent);
+  }
+  button.row.compact-row.active::before {
+    content: '';
+    position: absolute;
+    inset-block: var(--alloy-spacing-scale-3);
+    inset-inline-start: 0;
+    width: 3px;
+    border-radius: var(--alloy-radii-full);
+    background: var(--alloy-color-accent-primary);
+  }
+  button.row.compact-row .net {
+    background: var(--rail-item-surface);
+    box-shadow: 0 0 0 2px var(--rail-item-surface);
+  }
+  .rail-badge {
+    position: absolute;
+    top: -4px;
+    right: -6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--alloy-radii-full);
+    box-shadow: 0 0 0 2px var(--rail-item-surface);
+  }
+  .rail-badge .dot {
+    width: 10px;
+    height: 10px;
   }
   .row.unread {
     color: var(--alloy-color-text-primary);
@@ -1440,6 +1633,10 @@
   .mark {
     display: grid;
     place-items: center;
+  }
+  .pin-mark {
+    display: inline-flex;
+    color: var(--alloy-color-text-muted);
   }
   .note {
     margin: 0;
