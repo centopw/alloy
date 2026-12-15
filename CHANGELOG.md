@@ -6,6 +6,10 @@
 - **Messenger waits out a temporary ban at startup too.** If encrypted chats are temporarily banned while they are still connecting, Alloy now waits until the ban ends before it tries again, instead of retrying after a second or two and risking a longer ban.
 - **Windows reclaims database space.** Free disk space is now measured on Windows, so the background space reclaim runs there like on macOS and Linux instead of always being skipped.
 
+### Security
+- Updated DOMPurify to 3.5.1 for GHSA-hrxw-jjj6-2g2j. Alloy does not use the affected option, so it was not exposed.
+- Updated undici and ws, which are used only by the test tools.
+
 ## 0.6.4 (pre-release)
 
 ### Fixed
