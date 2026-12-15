@@ -3,9 +3,10 @@ import { flushSync, mount, unmount } from 'svelte';
 import type { RoomSummary } from '$lib/generated';
 
 /**
- * The room list's two top rows, mounted against the real stores: row one is the network switcher,
- * row two the search field with its filter control. Only IPC-backed stores and DOM plumbing are
- * stubbed, so a click here writes the same store field the app writes.
+ * The room list's top chrome, mounted against the real stores: quiet top bar with the overflow
+ * menu, full Alloy logo above search, and the search field with its unified filter/network/sort
+ * menu. Only IPC-backed stores and DOM plumbing are stubbed, so a click here writes the same store
+ * field the app writes.
  */
 
 // RoomSwipe measures its row; jsdom has no ResizeObserver and nothing here asserts on the swipe.
@@ -128,27 +129,53 @@ beforeEach(() => {
 });
 
 describe('sidebar top rows', () => {
-  it('makes row one the network switcher and leaves the title to the phone heading', () => {
+  it('renders the quiet top bar and full Alloy logo above search without desktop headings', () => {
     const { target, component } = render();
-    const nets = [...target.querySelectorAll<HTMLButtonElement>('.head .network')];
-    expect(nets.map((b) => b.getAttribute('aria-label'))).toEqual(['All', 'Telegram', 'Messenger']);
-    expect(nets[0].querySelector('svg.alloy-mark')).not.toBeNull();
-    expect(nets[1].querySelector('svg.network-icon')).not.toBeNull();
+    expect(target.querySelectorAll('.head .network')).toHaveLength(0);
+    expect(target.querySelector('.head .pane-more')).not.toBeNull();
+    const logos = [...target.querySelectorAll<HTMLImageElement>('.brand-bar img.alloy-logo')];
+    expect(logos).toHaveLength(2);
+    expect(logos.every((img) => img.getAttribute('alt') === 'Alloy')).toBe(true);
     expect(target.querySelector('h1, h2')).toBeNull();
     dispose(component, target);
   });
 
-  it('scopes the list to one network, clears the account scope and moves aria-pressed', () => {
+  it('puts the network filter inside the filter menu, updates active state and resets cleanly', () => {
     const { target, component } = render();
     roomsStore.accountFilter = 'account-9';
-    press(target, '.head .network[data-network="telegram"]');
+    press(target, '.search-row .filter-open');
+
+    const networkItems = menuRows(contextMenu.items).filter((item) => item.id.startsWith('network-'));
+    expect(networkItems.map((item) => item.id)).toEqual(['network-all', 'network-telegram', 'network-messenger']);
+    expect(networkItems.map((item) => item.label)).toEqual(['All networks', 'Telegram', 'Messenger']);
+
+    networkItems.find((item) => item.id === 'network-telegram')?.onselect?.();
+    flushSync();
+
     expect(roomsStore.networkFilter).toBe('telegram');
     expect(roomsStore.accountFilter).toBeNull();
-    expect([...target.querySelectorAll('.head .network')].map((b) => b.getAttribute('aria-pressed'))).toEqual([
-      'false',
-      'true',
-      'false',
-    ]);
+
+    const filterBtn = target.querySelector<HTMLButtonElement>('.search-row .filter-open')!;
+    expect(filterBtn.classList.contains('on')).toBe(true);
+    expect(filterBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(filterBtn.getAttribute('aria-label')).toContain('Telegram');
+    expect(target.querySelector('.filter-dot')).not.toBeNull();
+    expect(target.querySelector('.filter-context-label')?.textContent?.trim()).toBe('Telegram');
+
+    // Reopening the menu shows Telegram checked in the network group.
+    press(target, '.search-row .filter-open');
+    const reopened = menuRows(contextMenu.items).filter((item) => item.id.startsWith('network-'));
+    expect(reopened.map((item) => item.selected)).toEqual([false, true, false]);
+
+    // Combining a room filter and a network filter shows both and resets both in one press.
+    roomsStore.filter = 'unread';
+    flushSync();
+    expect(target.querySelector('.filter-context-label')?.textContent?.trim()).toBe('Unread · Telegram');
+    press(target, '.filter-reset');
+    expect(roomsStore.filter).toBe('all');
+    expect(roomsStore.networkFilter).toBeNull();
+    expect(roomsStore.accountFilter).toBeNull();
+    expect(filterBtn.classList.contains('on')).toBe(false);
     dispose(component, target);
   });
 
@@ -161,17 +188,14 @@ describe('sidebar top rows', () => {
     dispose(component, target);
   });
 
-  it('relabels the switcher and the sort menu on a live locale switch', async () => {
+  it('relabels the filter menu network group and sort menu on a live locale switch', async () => {
     const { target, component } = render();
     await setLocale('vi');
     flushSync();
     expect(target.querySelector('.search input')?.getAttribute('placeholder')).toBe('Tìm kiếm');
-    expect([...target.querySelectorAll('.head .network')].map((b) => b.getAttribute('aria-label'))).toEqual([
-      'Tất cả',
-      'Telegram',
-      'Messenger',
-    ]);
     press(target, '.search-row .filter-open');
+    const networkItems = menuRows(contextMenu.items).filter((item) => item.id.startsWith('network-'));
+    expect(networkItems.map((item) => item.label)).toEqual(['Tất cả mạng', 'Telegram', 'Messenger']);
     const submenu = menuRows(contextMenu.items).find((item) => item.id === 'sort')?.submenu;
     const sortItems = (typeof submenu?.items === 'function' ? submenu.items() : submenu?.items) ?? [];
     expect(menuRows(sortItems).map((item) => item.label)).toContain('Theo nhãn');

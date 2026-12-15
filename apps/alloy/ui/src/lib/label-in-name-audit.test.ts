@@ -14,7 +14,7 @@ import path from 'node:path';
 const ALLOWLIST: Record<string, string> = {
   'components/common/Button.svelte:44':
     'shared Button primitive forwards optional ariaLabel prop for icon-only callers',
-  'components/common/ContextMenu.svelte:748':
+  'components/common/ContextMenu.svelte:750':
     'aria-label matches visible t("common-more") label identically',
   'components/common/EmojiPicker.svelte:430':
     'emoji-only glyph button; aria-label provides the emoji name',

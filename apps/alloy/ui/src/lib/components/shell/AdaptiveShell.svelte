@@ -530,14 +530,14 @@
 {/if}
 
 <style>
-  /* The canvas is the material source: floating glass panes refract this wash (ADR 0014). */
+  /* The window frame shares its quiet chrome surface with the sidebar; the conversation sits
+     inside it as an inset card with a hairline rim and rounded corners. */
   .frame {
     display: flex;
     flex-direction: column;
     height: 100%;
     min-height: 0;
-    background: var(--alloy-canvas-art);
-    background-attachment: fixed;
+    background: var(--alloy-color-surface-subtle);
   }
   /* The offline banner already clears the status bar, so the shell does not add the inset twice. */
   .frame.offline .shell {
@@ -640,6 +640,7 @@
   .shell[data-layout='wide'][data-sidebar='collapsed'] .chat,
   .shell[data-layout='medium'][data-sidebar='collapsed'] .chat {
     grid-column: 2;
+    margin-left: var(--alloy-spacing-scale-2);
   }
   /* Handles straddle the hairline; the wrapper gives them a hit area without a gutter between panes. */
   .split {
@@ -663,15 +664,14 @@
     right: calc(var(--details-width, 320px) - 5px);
   }
 
-  /* Navigation chrome: the chat list surface. */
+  /* Navigation chrome: shares the window frame background, no hard divider against the inset card. */
   .nav {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     min-width: 0;
     min-height: 0;
     overflow: visible;
-    border-right: 1px solid var(--alloy-chat-rim);
-    background: var(--alloy-chrome-surface);
+    background: transparent;
   }
   .list-body {
     display: flex;
@@ -681,13 +681,17 @@
     overflow: hidden;
   }
 
-  /* Conversation: the only near-opaque surface, because reading must not depend on the wash. */
+  /* Conversation: an inset card on the window chrome with rounded corners and a hairline border. */
   .chat {
     display: flex;
     flex-direction: column;
     min-width: 0;
     min-height: 0;
     overflow: hidden;
+    margin: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) 0;
+    border: 1px solid var(--alloy-chat-rim);
+    border-radius: var(--alloy-radii-lg);
+    box-shadow: var(--alloy-elevation-sm);
     --alloy-layout-gutter: 12px;
     /* One vertical rail per conversation: the chat header, the pinned bar, the composer and the
        message bubbles all start at the same inset (the gutter plus the row's own padding). */
@@ -741,8 +745,11 @@
     min-width: 0;
     min-height: 0;
     overflow: hidden;
-    border-left: 1px solid var(--alloy-chat-rim);
+    margin: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) 0;
+    border: 1px solid var(--alloy-chat-rim);
+    border-radius: var(--alloy-radii-lg);
     background: var(--alloy-chrome-surface-strong);
+    box-shadow: var(--alloy-elevation-sm);
   }
   .shell[data-side='overlay'] .side {
     position: absolute;
@@ -751,6 +758,7 @@
     bottom: var(--alloy-shell-edge);
     z-index: 10;
     width: min(var(--details-width, 320px), calc(100% - 2 * var(--alloy-shell-edge)));
+    margin: 0;
     border: 1px solid var(--alloy-glass-rim);
     border-radius: var(--alloy-glass-radius-panel);
     box-shadow: var(--alloy-glass-shadow);
@@ -795,8 +803,12 @@
     border-radius: 0;
     box-shadow: none;
   }
-  /* Phones get the roomier phone gutter back; the desktop 12px is for a narrow chat column. */
+  /* Phones get the roomier phone gutter back and stay full-bleed (no desktop card inset). */
   .shell[data-layout='narrow'] .chat {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
     --alloy-layout-gutter: var(--alloy-spacing-scale-4);
     /* The phone rail is the gutter itself: rows are full-bleed, so their own padding lands here. */
     --conversation-rail: var(--alloy-layout-gutter);
@@ -810,7 +822,7 @@
     min-height: 0;
     border: 0;
     border-radius: 0;
-    background: var(--alloy-chrome-surface);
+    background: transparent;
     box-shadow: none;
   }
   .shell[data-layout='narrow'][data-pane='list'] .chat {
