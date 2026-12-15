@@ -27,6 +27,8 @@ bip39 = { version = "2.2", features = ["rand"] }
 chacha20poly1305 = "0.11"
 # The device's own Ed25519 identity, countersigned into the roster on enrolment.
 ed25519-dalek = "2.2"
+# Free-space measurement for the SQLite reclaim across unix and Windows.
+fs4 = { version = "1.0", default-features = false }
 getrandom = "0.3"
 # Blob ids are HMAC-SHA256(addr_key, slot), exactly as ADR 0020 defines them.
 hmac = "0.12"
@@ -43,11 +45,6 @@ tracing = "0.1"
 uuid = { version = "1.0", features = ["v4"] }
 # Key material is wiped when the recovery escrow and the device key drop.
 zeroize = "1.8"
-
-# Free-space measurement for the SQLite reclaim (already in the workspace lockfile). Unix only:
-# the Windows equivalent is an `unsafe` Win32 call and this crate forbids unsafe code.
-[target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", features = ["fs"] }
 
 [dev-dependencies]
 alloy-connector = { path = "../alloy-connector", features = ["testing"] }
