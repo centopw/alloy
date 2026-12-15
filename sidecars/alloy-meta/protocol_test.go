@@ -734,13 +734,15 @@ func TestDirectChatTitlePrefersContactName(t *testing.T) {
 		LSDeleteThenInsertThread: []*table.LSDeleteThenInsertThread{
 			{ThreadKey: 42, ThreadType: table.ONE_TO_ONE, ThreadName: "username"},
 			{ThreadKey: 44, ThreadType: table.ONE_TO_ONE, ThreadName: "username"},
+			{ThreadKey: 45, ThreadType: table.ONE_TO_ONE, ThreadName: "Trần An"},
 		},
 		LSVerifyContactRowExists: []*table.LSVerifyContactRowExists{
 			{ContactId: 42, Name: "Bùi Huỳnh Như"},
 		},
 	})
 	regular := m.chatForThreadLocked(m.threads[42])
-	unnamed := m.chatForThreadLocked(m.threads[44])
+	placeholder := m.chatForThreadLocked(m.threads[44])
+	threadNamed := m.chatForThreadLocked(m.threads[45])
 	encrypted := m.chatForThreadLocked(&threadInfo{
 		Key:  42,
 		JID:  waTypesJID("42"),
@@ -755,8 +757,11 @@ func TestDirectChatTitlePrefersContactName(t *testing.T) {
 	if encrypted.Title != "Bùi Huỳnh Như" {
 		t.Fatalf("encrypted direct chat title = %q, want the contact's name", encrypted.Title)
 	}
-	if unnamed.Title != "username" {
-		t.Fatalf("a direct chat with no known contact changed title: %q", unnamed.Title)
+	if placeholder.Title != "44" {
+		t.Fatalf("direct chat with placeholder name and no contact = %q, want fallback id 44", placeholder.Title)
+	}
+	if threadNamed.Title != "Trần An" {
+		t.Fatalf("direct chat with real thread name and no contact changed title: %q", threadNamed.Title)
 	}
 }
 
@@ -801,8 +806,8 @@ func TestE2EEDirectChatEventsUseContactName(t *testing.T) {
 	if got := titles["e2ee:42@msgr"]; len(got) != 1 || got[0] != "Bùi Huỳnh Như" {
 		t.Fatalf("known-contact e2ee chat_upserted titles = %v, want [Bùi Huỳnh Như]", got)
 	}
-	if got := titles["e2ee:44@msgr"]; len(got) != 2 || got[0] != "username" || got[1] != "Trần Minh" {
-		t.Fatalf("late-contact e2ee chat_upserted titles = %v, want [username Trần Minh]", got)
+	if got := titles["e2ee:44@msgr"]; len(got) != 2 || got[0] != "44" || got[1] != "Trần Minh" {
+		t.Fatalf("late-contact e2ee chat_upserted titles = %v, want [44 Trần Minh]", got)
 	}
 }
 

@@ -515,6 +515,16 @@ func (m *Messenger) e2eeSupervisorSleep(ctx context.Context, d time.Duration) bo
 	if !sleepCtx(ctx, d) {
 		return false
 	}
+	return m.waitE2EEBanFloor(ctx)
+}
+
+// waitE2EEBanFloor blocks until any active TemporaryBan cooldown (e2eeMinRetryAt) has elapsed,
+// re-reading the floor after each wake so a ban raised mid-sleep extends the wait. It returns
+// false as soon as ctx ends.
+func (m *Messenger) waitE2EEBanFloor(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	for {
 		m.e2eeMu.Lock()
 		floor := m.e2eeMinRetryAt
@@ -733,13 +743,21 @@ func (m *Messenger) topUpE2EEPreKeys(ctx context.Context, client *whatsmeow.Clie
 func (m *Messenger) ensureE2EEChat(jid waTypes.JID, isGroup bool, titleHint string) string {
 	chatID := "e2ee:" + jid.String()
 	m.mu.Lock()
-	if _, ok := m.e2eeThreads[chatID]; ok {
+	if t, ok := m.e2eeThreads[chatID]; ok {
+		fetchID, _ := m.missingContactIDLocked(t)
 		m.mu.Unlock()
+		if fetchID > 0 {
+			m.scheduleContactFetch(fetchID)
+		}
 		return chatID
 	}
 	if t := m.threads[int64(jid.UserInt())]; t != nil {
 		if t.chatID() == chatID {
+			fetchID, _ := m.missingContactIDLocked(t)
 			m.mu.Unlock()
+			if fetchID > 0 {
+				m.scheduleContactFetch(fetchID)
+			}
 			return chatID
 		}
 		// Table rows for encrypted chats carry only the numeric thread key; adopt the real JID
@@ -747,14 +765,21 @@ func (m *Messenger) ensureE2EEChat(jid waTypes.JID, isGroup bool, titleHint stri
 		if t.Type.IsWhatsApp() {
 			oldID := t.chatID()
 			t.JID = jid
+			fetchID, _ := m.missingContactIDLocked(t)
 			if oldID != chatID {
 				chat := m.chatForThreadLocked(t)
 				m.mu.Unlock()
 				m.emit(NewChatRemovedEvent(oldID))
 				m.emit(NewChatUpsertedEvent(chat))
+				if fetchID > 0 {
+					m.scheduleContactFetch(fetchID)
+				}
 				return chatID
 			}
 			m.mu.Unlock()
+			if fetchID > 0 {
+				m.scheduleContactFetch(fetchID)
+			}
 			return chatID
 		}
 	}
@@ -763,6 +788,9 @@ func (m *Messenger) ensureE2EEChat(jid waTypes.JID, isGroup bool, titleHint stri
 		threadType = table.ENCRYPTED_OVER_WA_GROUP
 	}
 	title := titleHint
+	if isPlaceholderName(title) {
+		title = ""
+	}
 	if title == "" {
 		title = jid.User
 	}
@@ -775,8 +803,12 @@ func (m *Messenger) ensureE2EEChat(jid waTypes.JID, isGroup bool, titleHint stri
 	}
 	m.e2eeThreads[chatID] = t
 	chat := m.chatForThreadLocked(t)
+	fetchID, _ := m.missingContactIDLocked(t)
 	m.mu.Unlock()
 	m.emit(NewChatUpsertedEvent(chat))
+	if fetchID > 0 {
+		m.scheduleContactFetch(fetchID)
+	}
 	return chatID
 }
 

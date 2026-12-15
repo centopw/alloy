@@ -56,11 +56,16 @@ func (m *Messenger) listChats(ctx context.Context, params json.RawMessage) (any,
 		m.mu.Unlock()
 		return nil, errUnauthorized()
 	}
+	var missing []int64
 	all := make([]RemoteChat, 0, len(m.threads)+len(m.e2eeThreads))
 	for _, t := range m.allThreadsLocked() {
 		all = append(all, m.chatForThreadLocked(t))
+		if id, ok := m.missingContactIDLocked(t); ok {
+			missing = append(missing, id)
+		}
 	}
 	m.mu.Unlock()
+	m.scheduleContactFetches(missing)
 
 	sort.SliceStable(all, func(i, j int) bool {
 		leftTS, leftKey := chatSortKey(all[i])

@@ -24,6 +24,7 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/securehistory"
+	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/whatsmeow"
@@ -124,6 +125,16 @@ type Messenger struct {
 	// contacts holds what contact rows say about people: one-to-one threads carry no name or
 	// picture of their own, so both come from the other person's contact row.
 	contacts map[int64]contactInfo
+	// contactFetchSeen records every contact id whose missing profile has already been scheduled
+	// in this session, so each id is fetched at most once regardless of outcome. contactQueue and
+	// contactWorker serialize those lookups one at a time; contactSession invalidates stale work
+	// across stop/restart/logout; contactRateLimited drops remaining lookups after a rate limit.
+	contactFetchSeen   map[int64]bool
+	contactQueue       []int64
+	contactWorker      bool
+	contactRateLimited bool
+	contactSession     uint64
+	contactFetchSem    chan struct{}
 	// members holds who is in each group thread, by thread key then contact id; the value says
 	// whether that person is an admin.
 	members          map[int64]map[int64]bool
@@ -166,6 +177,10 @@ type Messenger struct {
 
 	// loadPage is a test seam for the inbox request; production leaves it nil.
 	loadPage func(context.Context) (types.UserInfo, *table.LSTable, error)
+	// executeTasks is a test seam for messagix.Client.ExecuteTasks; production leaves it nil.
+	executeTasks func(context.Context, ...socket.Task) (*table.LSTable, error)
+	// waitSocket is a test seam for waitThreadSocket during contact lookups; production leaves it nil.
+	waitSocket func(context.Context, *messagix.Client) bool
 
 	// historyMu guards in-memory reads and pointer swaps of the enrolled encrypted-archive
 	// device (historyDev); it is never held across network I/O.
@@ -193,6 +208,9 @@ func newMessenger(log zerolog.Logger, out *writer, cfg settings) *Messenger {
 		settings:         cfg,
 		threads:          make(map[int64]*threadInfo),
 		contacts:         make(map[int64]contactInfo),
+		contactFetchSeen: make(map[int64]bool),
+		contactSession:   1,
+		contactFetchSem:  make(chan struct{}, 1),
 		members:          make(map[int64]map[int64]bool),
 		e2eeThreads:      make(map[string]*threadInfo),
 		messages:         make(map[string]*msgMeta),
@@ -460,6 +478,7 @@ func (m *Messenger) connectFailed() {
 	m.mu.Lock()
 	m.online = false
 	m.started = false
+	m.resetContactFetchLocked()
 	cancel := m.cancel
 	m.cancel = nil
 	m.mu.Unlock()
@@ -527,6 +546,7 @@ func (m *Messenger) stop() *WireError {
 	m.online = false
 	m.offlineAttempts = 0
 	m.messagixZeroBased = false
+	m.resetContactFetchLocked()
 	if wasStarted && cancel == nil {
 		stoppedCtx, stopCancel := context.WithCancel(context.Background())
 		stopCancel()
@@ -589,6 +609,7 @@ func (m *Messenger) logout(ctx context.Context) {
 	m.messagesByThread = make(map[int64][]*msgMeta)
 	m.threads = make(map[int64]*threadInfo)
 	m.contacts = make(map[int64]contactInfo)
+	m.resetContactFetchLocked()
 	m.members = make(map[int64]map[int64]bool)
 	m.e2eeThreads = make(map[string]*threadInfo)
 	m.pinned = nil
@@ -731,6 +752,8 @@ func (m *Messenger) chatForThreadLocked(t *threadInfo) RemoteChat {
 		contact := m.contacts[t.Key]
 		if contact.Name != "" {
 			title = contact.Name
+		} else if isPlaceholderName(title) {
+			title = ""
 		}
 		if picture == "" {
 			picture = contact.Picture
@@ -935,7 +958,7 @@ func (m *Messenger) profileLocked(id int64) *RemoteUser {
 // upsertContactLocked remembers a person's name and picture; empty fields keep what is known.
 func (m *Messenger) upsertContactLocked(id int64, name, picture string) {
 	contact := m.contacts[id]
-	if name != "" {
+	if name != "" && !isPlaceholderName(name) {
 		contact.Name = name
 	}
 	if picture != "" {
@@ -979,7 +1002,12 @@ func (m *Messenger) applyTable(ctx context.Context, tbl *table.LSTable) {
 		return
 	}
 	var events []any
+	var missing []int64
 	m.mu.Lock()
+	if m.loggedOut || (ctx != nil && ctx.Err() != nil) {
+		m.mu.Unlock()
+		return
+	}
 	emitting := m.started
 	touched := make(map[int64]bool, len(tbl.LSDeleteThenInsertThread)+len(tbl.LSUpdateOrInsertThread))
 	for _, row := range tbl.LSDeleteThenInsertThread {
@@ -1020,6 +1048,9 @@ func (m *Messenger) applyTable(ctx context.Context, tbl *table.LSTable) {
 		if before[key] != chatSnapshot(chat) {
 			events = append(events, NewChatUpsertedEvent(chat))
 		}
+		if id, ok := m.missingContactIDLocked(t); ok {
+			missing = append(missing, id)
+		}
 	}
 	for id, prev := range beforeE2EE {
 		t := m.e2eeThreads[id]
@@ -1029,6 +1060,9 @@ func (m *Messenger) applyTable(ctx context.Context, tbl *table.LSTable) {
 		chat := m.chatForThreadLocked(t)
 		if prev != chatSnapshot(chat) {
 			events = append(events, NewChatUpsertedEvent(chat))
+		}
+		if cid, ok := m.missingContactIDLocked(t); ok {
+			missing = append(missing, cid)
 		}
 	}
 	for _, row := range tbl.LSDeleteThread {
@@ -1043,14 +1077,14 @@ func (m *Messenger) applyTable(ctx context.Context, tbl *table.LSTable) {
 	events = append(events, m.messageEventsLocked(tbl)...)
 	m.mu.Unlock()
 
-	if !emitting {
-		return
-	}
-	for _, evt := range events {
-		if evt != nil {
-			m.emit(evt)
+	if emitting {
+		for _, evt := range events {
+			if evt != nil {
+				m.emit(evt)
+			}
 		}
 	}
+	m.scheduleContactFetches(missing)
 	_ = ctx
 }
 
