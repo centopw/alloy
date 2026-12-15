@@ -9,10 +9,14 @@ import type { TimelineItemDto } from '$lib/generated';
  * in `MessageRow.mentions.test.ts`; here the behaviour and the accessible name are pinned.
  */
 
-const mocks = vi.hoisted(() => ({ jumpTo: vi.fn() }));
+const mocks = vi.hoisted(() => ({ jumpTo: vi.fn(), hasEvent: vi.fn((_id: string) => true) }));
 
 vi.mock('$lib/stores/timeline.svelte', () => ({
-  timelineStore: { roomId: 'room-1', hasEvent: () => true, jumpTo: mocks.jumpTo },
+  timelineStore: {
+    roomId: 'room-1',
+    hasEvent: (id: string) => mocks.hasEvent(id),
+    jumpTo: mocks.jumpTo,
+  },
 }));
 vi.mock('$lib/stores/members.svelte', () => ({
   membersStore: { displayNameOf: () => null, membersOf: () => [] },
@@ -63,22 +67,68 @@ function render(props: {
 afterEach(() => {
   for (const destroy of teardown.splice(0)) destroy();
   document.body.replaceChildren();
+  mocks.hasEvent.mockReturnValue(true);
   vi.clearAllMocks();
 });
 
 describe('reply quote inside the bubble', () => {
-  it('names the quoted sender, then jumps to the original when activated', () => {
+  it('names the quoted sender, uses the shared quote contract, and jumps to the original when activated', () => {
     const target = render({ replyTo: quoted() });
 
-    const text = target.querySelector('.reply-quote');
-    expect(text?.textContent).toContain('Priya Nair');
-    expect(text?.textContent).toContain('The rooms are tagged');
+    const button = target.querySelector<HTMLButtonElement>('button.reply-quote');
+    expect(button).not.toBeNull();
+    expect(button!.type).toBe('button');
+    expect(button!.classList.contains('alloy-quote')).toBe(true);
+    expect(button!.classList.contains('alloy-quote--own')).toBe(false);
+    expect(button!.style.getPropertyValue('--alloy-quote-color')).toBeTruthy();
+
+    const sender = button!.querySelector<HTMLElement>('.alloy-quote-sender.sender');
+    const excerpt = button!.querySelector<HTMLElement>('.alloy-quote-excerpt.excerpt');
+    expect(sender?.textContent).toBe('Priya Nair');
+    // Sender colour flows from `--alloy-quote-color` rather than an inline `color` override.
+    expect(sender?.style.color).toBe('');
+    expect(excerpt?.textContent).toContain('The rooms are tagged');
     // The accessible name says what activating it does and whose message it lands on, so several
     // quotes in a thread are not several identically named buttons.
-    expect(text?.textContent).toContain(t('reply-quote-jump-to-message', { name: 'Priya Nair' }));
+    expect(button!.textContent).toContain(t('reply-quote-jump-to-message', { name: 'Priya Nair' }));
 
-    target.querySelector<HTMLElement>('button.reply-quote')!.click();
+    button!.click();
     expect(mocks.jumpTo).toHaveBeenCalledWith('$ev-0');
+  });
+
+  it('applies the own-bubble quote modifier without an inline sender colour override', () => {
+    const target = render({ replyTo: quoted(), inOwnBubble: true });
+
+    const quote = target.querySelector<HTMLElement>('.reply-quote');
+    const sender = quote?.querySelector<HTMLElement>('.sender');
+    expect(quote?.classList.contains('alloy-quote')).toBe(true);
+    expect(quote?.classList.contains('alloy-quote--own')).toBe(true);
+    expect(sender?.style.color).toBe('');
+  });
+
+  it('renders a non-interactive container when the original event is not loaded in the timeline', () => {
+    mocks.hasEvent.mockReturnValue(false);
+    const target = render({ replyTo: quoted() });
+
+    expect(target.querySelector('button.reply-quote')).toBeNull();
+    const container = target.querySelector<HTMLElement>('div.reply-quote.alloy-quote');
+    expect(container).not.toBeNull();
+    expect(container?.textContent).toContain('Priya Nair');
+  });
+
+  it('colours mentions inside quoted text without nesting a button inside the quote control', () => {
+    const target = render({
+      replyTo: quoted({
+        content: {
+          kind: 'TextMessage',
+          data: { body: 'Ping @alex about the release', formatted_body: null, html_sanitized: false },
+        },
+      }),
+    });
+
+    const quote = target.querySelector('.reply-quote');
+    expect(quote?.querySelector('span.alloy-pill')?.textContent).toBe('@alex');
+    expect(quote?.querySelector('button.alloy-pill')).toBeNull();
   });
 
   it('keeps the quote readable when the original is gone', () => {

@@ -6,6 +6,11 @@
   import { prefs } from '$lib/stores/prefs.svelte';
   import Icon from '$lib/icons/Icon.svelte';
   import { File, Image, ImagePlus, Pencil, Play, Plus, Reply, Send, Smile, Type, X } from '$lib/icons';
+  // Functional composer icons not yet re-exported from `$lib/icons` (unowned in this swarm).
+  import { List, ListIndentDecrease, ListIndentIncrease, ListOrdered, Maximize2 } from '@lucide/svelte';
+  import { pushBack } from '$lib/platform/backstack';
+  import { handleModalTabKey } from '$lib/platform/focusTrap';
+  import { shortcutLabel } from '$lib/platform/shortcuts';
   import {
     canPickFiles,
     importPastedImagePath,
@@ -44,7 +49,7 @@
   import AttachmentPreview from './AttachmentPreview.svelte';
   import FormatToolbar from './FormatToolbar.svelte';
   import { wrapKindForKey, wrapSelection, type WrapKind, type WrapResult } from '$lib/content/markdownWrap';
-  import { continueList, indentListLines } from '$lib/content/listEdit';
+  import { continueList, indentListLines, toggleListLines, type ListKind } from '$lib/content/listEdit';
   import { Button, Modal, TextField } from '../common';
 
   import { t } from '$lib/i18n';
@@ -60,7 +65,10 @@
 
   let text = $state('');
   let field: HTMLTextAreaElement | undefined = $state();
+  let surface: HTMLDivElement | undefined = $state();
   let multiline = $state(false);
+  let expanded = $state(false);
+  const expandShortcut = shortcutLabel('Shift+E');
   let mention = $state<ActiveMention | null>(null);
   // Key (`start:query`) of a mention dismissed with Escape; it reopens once the query changes.
   let mentionDismissed = $state<string | null>(null);
@@ -102,12 +110,13 @@
   );
 
   // Formatting: a floating toolbar over a selection on desktop, an "Aa" row on phones, plus shortcuts.
+  // The expanded editor already puts FormatToolbar in its top bar, so hide the floating duplicate.
   let selected = $state(false);
   let formatOpen = $state(false);
   let linkOpen = $state(false);
   let linkUrl = $state('');
   let linkRange = { start: 0, end: 0 };
-  const showFormat = $derived(!recording && (viewport.isPhone ? formatOpen : selected));
+  const showFormat = $derived(!expanded && !recording && (viewport.isPhone ? formatOpen : selected));
 
   function syncSelection() {
     selected = !!field && field.selectionEnd > field.selectionStart;
@@ -165,6 +174,57 @@
     if (url && url !== 'https://') void applyWrap('link', url, linkRange);
     else field?.focus();
   }
+
+  function onToggleList(kind: ListKind) {
+    if (!field) return;
+    const r = toggleListLines(text, field.selectionStart, field.selectionEnd, kind);
+    void applyEdit(r);
+  }
+
+  function onIndentList(direction: 'indent' | 'outdent') {
+    if (!field) return;
+    const r = indentListLines(text, field.selectionStart, field.selectionEnd, direction);
+    if (r) void applyEdit(r);
+    else field.focus();
+  }
+
+  function openExpanded() {
+    if (recording || expanded) return;
+    const start = field?.selectionStart ?? text.length;
+    const end = field?.selectionEnd ?? text.length;
+    formatOpen = false;
+    expanded = true;
+    void tick().then(() => {
+      if (!field) return;
+      field.style.height = '';
+      field.focus();
+      field.setSelectionRange(start, end);
+    });
+  }
+
+  function collapseEditor() {
+    if (!expanded) return;
+    const start = field?.selectionStart ?? text.length;
+    const end = field?.selectionEnd ?? text.length;
+    expanded = false;
+    void tick().then(() => {
+      if (!field) return;
+      resize();
+      field.focus();
+      field.setSelectionRange(start, end);
+    });
+  }
+
+  // On phones the expanded editor is a full-screen sheet, so system Back collapses it.
+  $effect(() => {
+    if (!expanded || !viewport.isPhone) return;
+    return pushBack(() => collapseEditor());
+  });
+
+  // Voice recording takes over the inline field; leave expanded mode if recording starts.
+  $effect(() => {
+    if (recording && expanded) expanded = false;
+  });
   const roomName = $derived.by(() => {
     const active = roomsStore.active;
     return active && active.id === roomId ? roomTitle(active) : null;
@@ -238,6 +298,7 @@
     const id = roomId;
     text = '';
     multiline = false;
+    expanded = false;
     staged = [];
     draftReady = false;
     preEditDraft = null;
@@ -369,7 +430,7 @@
   });
 
   function resize() {
-    if (!field) return;
+    if (!field || expanded) return;
     field.style.height = 'auto';
     const contentHeight = field.scrollHeight;
     field.style.height = `${Math.min(contentHeight, 160)}px`;
@@ -415,12 +476,15 @@
     }
     if (!canSend) return;
     const body = text;
+    const wasExpanded = expanded;
     text = '';
     preEditDraft = null;
     mention = null;
+    if (wasExpanded) expanded = false;
     clearTimeout(typingTimer);
     setTyping(false);
     await tickResize();
+    if (wasExpanded) field?.focus();
     await timelineStore.send(body);
   }
 
@@ -486,9 +550,15 @@
     if (refused.length > 0) reportOverUploadLimit(refused);
     if (items.length === 0) return;
     const caption = (captionOverride ?? text).trim();
+    const wasExpanded = expanded;
     // The refused files stay staged so the user can remove them; only the accepted batch leaves.
     staged = refused;
+    if (wasExpanded) expanded = false;
     if (captionOverride === undefined) clearCaption();
+    if (wasExpanded) {
+      await tickResize();
+      field?.focus();
+    }
     for (const [index, item] of items.entries()) {
       await timelineStore.sendFile(item.path, null, index === 0 && caption ? caption : null);
     }
@@ -644,6 +714,13 @@
       void sendStaged();
       return;
     }
+    // Ctrl/Cmd+Shift+E toggles the expanded editor.
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && !e.isComposing && e.key.toLowerCase() === 'e') {
+      e.preventDefault();
+      if (expanded) collapseEditor();
+      else openExpanded();
+      return;
+    }
     // Ctrl/Cmd shortcuts for formatting the selection.
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.isComposing) {
       const kind = wrapKindForKey(e.key, e.shiftKey);
@@ -720,7 +797,26 @@
       }
     } else if (e.key === 'Escape') {
       if (emojiPicker.isOpen) emojiPicker.close();
+      else if (expanded) collapseEditor();
       else if (replying || editing) cancelActiveCompose();
+    }
+  }
+
+  function onExpandedKeydown(e: KeyboardEvent) {
+    if (!expanded || e.defaultPrevented || e.isComposing) return;
+    if (handleModalTabKey(e, surface, document.activeElement)) {
+      e.preventDefault();
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (emojiPicker.isOpen || contextMenu.isOpen || linkOpen || previewOpen || pickerOpen) return;
+      e.preventDefault();
+      collapseEditor();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') {
+      e.preventDefault();
+      collapseEditor();
     }
   }
 
@@ -765,13 +861,15 @@
   }
 
   let emojiButton: HTMLButtonElement | undefined = $state();
+  let expandedEmojiButton: HTMLButtonElement | undefined = $state();
 
-  function toggleEmoji() {
+  function toggleEmoji(e?: MouseEvent) {
     if (emojiPicker.isOpen) {
       emojiPicker.close();
       return;
     }
-    const anchor = emojiButton?.getBoundingClientRect();
+    const target = (e?.currentTarget as HTMLElement | null) ?? (expanded ? expandedEmojiButton : emojiButton);
+    const anchor = target?.getBoundingClientRect();
     if (!anchor) return;
     emojiPicker.open({ anchor, onpick: addEmoji });
   }
@@ -831,195 +929,338 @@
 
 <div
   class="composer"
+  class:expanded
   class:attached={composing}
   class:glued={composing && staged.length === 0}
-  class:multiline={multiline && !recording}
+  class:multiline={multiline && !recording && !expanded}
   class:dropped={dropActive}
 >
-  {#if showFormat}
-    <div class="format" class:floating={!viewport.isPhone}>
-      <FormatToolbar onwrap={onWrap} />
-    </div>
-  {/if}
-  {#if composing}
-    <div class="banner" class:editing={!!editing}>
-      <span class="banner-icon">
-        <Icon icon={editing ? Pencil : Reply} size={16} />
-      </span>
-      <div class="banner-quote" style="--quote-border-color: {quoteColor};">
-        <span class="banner-label">
-          {editing ? t('composer-editing-message') : t('composer-replying-to', { name: quoteName })}
-        </span>
-        <span class="banner-preview">{banner()}</span>
-      </div>
-      <button
-        type="button"
-        class="round"
-        aria-label={editing ? t('composer-cancel-edit') : t('composer-cancel-reply')}
-        data-shortcut="Esc"
-        onclick={cancelActiveCompose}
-      >
-        <Icon icon={X} size={16} />
-      </button>
-    </div>
+  {#if expanded}
+    <!-- Holds the dock height in flow so the chat card above does not jump while expanded. -->
+    <div class="dock-spacer" aria-hidden="true"></div>
+    <div class="expanded-scrim" role="presentation" onclick={collapseEditor}></div>
   {/if}
 
-  {#if staged.length > 0}
-    <div class="staged" role="group" aria-label={t('composer-attachments-ready-to-send')}>
-      {#each staged as item (item.path)}
-        <div class="picture">
+  <div
+    bind:this={surface}
+    class="composer-surface"
+    role={expanded ? 'dialog' : undefined}
+    aria-modal={expanded && viewport.isPhone ? 'true' : undefined}
+    aria-label={expanded ? t('composer-expanded-editor') : undefined}
+    onkeydown={onExpandedKeydown}
+  >
+    {#if expanded}
+      <div class="expanded-toolbar" role="toolbar" aria-label={t('composer-editor-toolbar')}>
+        <button
+          type="button"
+          class="toolbar-circle"
+          aria-label={t('composer-collapse-editor')}
+          data-tooltip={t('composer-collapse-editor')}
+          data-shortcut="Esc"
+          onclick={collapseEditor}
+        >
+          <Icon icon={X} size={20} />
+        </button>
+
+        <div class="tool-pill">
           <button
             type="button"
-            class="picture-preview"
-            aria-label={t('attachment-preview-picture-alt', { name: item.name })}
-            onclick={() => (previewOpen = true)}
+            class="tool-btn"
+            aria-label={t('composer-add-attachment')}
+            data-tooltip={t('common-add')}
+            aria-haspopup="menu"
+            onpointerdown={(e) => e.preventDefault()}
+            onclick={openAttachMenu}
+            use:contextmenu={attachItems}
           >
-            {#if item.preview && item.kind === 'video'}
-              <!-- svelte-ignore a11y_media_has_caption -->
-              <video
-                src={`${item.preview}#t=0.1`}
-                muted
-                playsinline
-                preload="metadata"
-                aria-label={item.name}
-                onloadedmetadata={(e) => {
-                  const v = e.currentTarget;
-                  if (Number.isFinite(v.duration) && v.duration > 0) v.currentTime = Math.min(0.1, v.duration / 2);
-                }}
-                onerror={() => (item.preview = null)}
-              ></video>
-            {:else if item.preview}
-              <img src={item.preview} alt="" onerror={() => (item.preview = null)} />
-            {:else}
-              <span class="picture-icon" aria-hidden="true">
-                <Icon icon={item.kind === 'video' ? Play : item.kind === 'image' ? Image : File} size={20} />
-              </span>
-            {/if}
-            <span class="picture-name">{item.name}</span>
+            <Icon icon={Plus} size={16} />
           </button>
-          <button type="button" class="round" aria-label={t('composer-remove-attachment', { name: item.name })} data-tooltip={t('common-remove')} onclick={() => unstage(item.path)}>
-            <Icon icon={X} size={16} />
+
+          <span class="tool-sep" aria-hidden="true"></span>
+
+          <button
+            type="button"
+            class="tool-btn"
+            aria-label={t('composer-list-bulleted')}
+            data-tooltip={t('composer-list-bulleted')}
+            onpointerdown={(e) => e.preventDefault()}
+            onclick={() => onToggleList('bullet')}
+          >
+            <Icon icon={List} size={16} />
+          </button>
+          <button
+            type="button"
+            class="tool-btn"
+            aria-label={t('composer-list-numbered')}
+            data-tooltip={t('composer-list-numbered')}
+            onpointerdown={(e) => e.preventDefault()}
+            onclick={() => onToggleList('ordered')}
+          >
+            <Icon icon={ListOrdered} size={16} />
+          </button>
+          <button
+            type="button"
+            class="tool-btn"
+            aria-label={t('composer-list-indent')}
+            data-tooltip={t('composer-list-indent')}
+            data-shortcut="Tab"
+            onpointerdown={(e) => e.preventDefault()}
+            onclick={() => onIndentList('indent')}
+          >
+            <Icon icon={ListIndentIncrease} size={16} />
+          </button>
+          <button
+            type="button"
+            class="tool-btn"
+            aria-label={t('composer-list-outdent')}
+            data-tooltip={t('composer-list-outdent')}
+            data-shortcut="Shift+Tab"
+            onpointerdown={(e) => e.preventDefault()}
+            onclick={() => onIndentList('outdent')}
+          >
+            <Icon icon={ListIndentDecrease} size={16} />
+          </button>
+
+          <span class="tool-sep" aria-hidden="true"></span>
+
+          <FormatToolbar embedded onwrap={onWrap} />
+
+          <span class="tool-sep" aria-hidden="true"></span>
+
+          <button
+            bind:this={expandedEmojiButton}
+            type="button"
+            class="tool-btn"
+            aria-label={t('composer-insert-emoji')}
+            aria-expanded={emojiPicker.isOpen}
+            data-tooltip={t('composer-insert-emoji')}
+            onpointerdown={(e) => e.preventDefault()}
+            use:contextmenu={emojiMenu}
+            onclick={toggleEmoji}
+          >
+            <Icon icon={Smile} size={16} />
           </button>
         </div>
-      {/each}
-      <span class="staged-hint">{text.trim() ? t('composer-your-text-becomes-the-caption') : t('composer-press-enter-to-send')}</span>
-      <Button size="sm" onclick={() => void sendStaged()}>
-        {staged.length === 1 ? t('composer-send-attachment') : t('composer-send-attachments-count', { count: staged.length })}
-      </Button>
-    </div>
-  {/if}
 
-  <AttachmentPreview
-    open={previewOpen}
-    items={staged}
-    bind:caption={text}
-    onclose={() => {
-      previewOpen = false;
-      void tickResize();
-    }}
-    onsend={(caption) => {
-      previewOpen = false;
-      // The caption box is bound to the composer draft, so that draft is spent by this send rather
-      // than left behind to look like a second, unsent message.
-      clearCaption();
-      void sendStaged(caption);
-    }}
-    onremove={(path) => unstage(path)}
-  />
-
-  <div class="field" class:recording class:multiline={multiline && !recording}>
-    <button
-      type="button"
-      class="round"
-      aria-label={t('composer-add-attachment')}
-      data-tooltip={t('common-add')}
-      aria-haspopup="menu"
-      onclick={openAttachMenu}
-      use:contextmenu={attachItems}
-    >
-      <Icon icon={Plus} size={20} />
-    </button>
-
-    <textarea
-      bind:this={field}
-      bind:value={text}
-      rows="1"
-      data-composer-field
-      {placeholder}
-      aria-label={fieldLabel}
-      data-shortcut="Enter"
-      {...fieldAria}
-      oninput={onFieldInput}
-      onkeydown={onKeydown}
-      onpaste={onPaste}
-      onkeyup={onFieldKeyup}
-      onclick={syncMention}
-      onselect={syncSelection}
-      onpointerup={syncSelection}
-      onblur={() => {
-        mention = null;
-        selected = false;
-      }}
-    ></textarea>
-
-    {#if viewport.isPhone}
-      <!-- `mousedown` (not `pointerdown`) keeps the field's selection without suppressing the
-           touch-generated click that opens the row. -->
-      <button
-        type="button"
-        class="round"
-        aria-label={t('composer-text-formatting')}
-        aria-pressed={formatOpen}
-        data-tooltip={t('composer-formatting')}
-        onmousedown={(e) => e.preventDefault()}
-        onclick={() => (formatOpen = !formatOpen)}
-      >
-        <Icon icon={Type} size={20} />
-      </button>
-    {/if}
-    <button
-      bind:this={emojiButton}
-      type="button"
-      class="round"
-      aria-label={t('composer-insert-emoji')}
-      aria-expanded={emojiPicker.isOpen}
-      title={t('composer-insert-emoji')}
-      use:contextmenu={emojiMenu}
-      onclick={toggleEmoji}
-    >
-      <Icon icon={Smile} size={20} />
-    </button>
-    {#if !viewport.isPhone || canSend || !canRecord}
-      <button
-        type="button"
-        class="send"
-        aria-label={t('composer-send-message')}
-        title={t('common-send')}
-        use:contextmenu={sendMenu}
-        disabled={!canSend}
-        onpointerdown={(e) => e.preventDefault()}
-        onclick={() => void submit()}
-      >
-        <Icon icon={Send} size={20} />
-      </button>
-    {/if}
-    {#if canRecord || recording}
-      <div class="voice-slot" class:recording>
-        <VoiceRecorder bind:recording onsend={(clip) => timelineStore.sendVoice(clip)} onerror={(m) => timelineStore.setMessage(m)} />
+        <button
+          type="button"
+          class="send expanded-send"
+          aria-label={t('composer-send-message')}
+          data-tooltip={t('common-send')}
+          use:contextmenu={sendMenu}
+          disabled={!canSend}
+          onpointerdown={(e) => e.preventDefault()}
+          onclick={() => void submit()}
+        >
+          <Icon icon={Send} size={20} />
+        </button>
       </div>
     {/if}
 
-    {#if pickerOpen}
-      <MentionPicker
-        id={pickerId}
-        {candidates}
-        {highlighted}
-        onpick={(m) => void pickMention(m)}
-        onhover={(i) => (mentionIndex = i)}
-      />
+    {#if showFormat}
+      <div class="format" class:floating={!viewport.isPhone}>
+        <FormatToolbar onwrap={onWrap} />
+      </div>
     {/if}
+    {#if composing}
+      <div class="banner" class:editing={!!editing}>
+        <span class="banner-icon">
+          <Icon icon={editing ? Pencil : Reply} size={16} />
+        </span>
+        <div
+          class="alloy-quote banner-quote"
+          class:alloy-quote--muted={!!editing}
+          style="--alloy-quote-color: {quoteColor};"
+        >
+          <span class="alloy-quote-sender">
+            {editing ? t('composer-editing-message') : t('composer-replying-to', { name: quoteName })}
+          </span>
+          <span class="alloy-quote-excerpt">{banner()}</span>
+        </div>
+        <button
+          type="button"
+          class="round"
+          aria-label={editing ? t('composer-cancel-edit') : t('composer-cancel-reply')}
+          data-shortcut="Esc"
+          onclick={cancelActiveCompose}
+        >
+          <Icon icon={X} size={16} />
+        </button>
+      </div>
+    {/if}
+
+    {#if staged.length > 0}
+      <div class="staged" role="group" aria-label={t('composer-attachments-ready-to-send')}>
+        {#each staged as item (item.path)}
+          <div class="picture">
+            <button
+              type="button"
+              class="picture-preview"
+              aria-label={t('attachment-preview-picture-alt', { name: item.name })}
+              onclick={() => (previewOpen = true)}
+            >
+              {#if item.preview && item.kind === 'video'}
+                <!-- svelte-ignore a11y_media_has_caption -->
+                <video
+                  src={`${item.preview}#t=0.1`}
+                  muted
+                  playsinline
+                  preload="metadata"
+                  aria-label={item.name}
+                  onloadedmetadata={(e) => {
+                    const v = e.currentTarget;
+                    if (Number.isFinite(v.duration) && v.duration > 0) v.currentTime = Math.min(0.1, v.duration / 2);
+                  }}
+                  onerror={() => (item.preview = null)}
+                ></video>
+              {:else if item.preview}
+                <img src={item.preview} alt="" onerror={() => (item.preview = null)} />
+              {:else}
+                <span class="picture-icon" aria-hidden="true">
+                  <Icon icon={item.kind === 'video' ? Play : item.kind === 'image' ? Image : File} size={20} />
+                </span>
+              {/if}
+              <span class="picture-name">{item.name}</span>
+            </button>
+            <button type="button" class="round" aria-label={t('composer-remove-attachment', { name: item.name })} data-tooltip={t('common-remove')} onclick={() => unstage(item.path)}>
+              <Icon icon={X} size={16} />
+            </button>
+          </div>
+        {/each}
+        <span class="staged-hint">{text.trim() ? t('composer-your-text-becomes-the-caption') : t('composer-press-enter-to-send')}</span>
+        <Button size="sm" onclick={() => void sendStaged()}>
+          {staged.length === 1 ? t('composer-send-attachment') : t('composer-send-attachments-count', { count: staged.length })}
+        </Button>
+      </div>
+    {/if}
+
+    <div class="field" class:recording class:multiline={multiline && !recording && !expanded}>
+      {#if !expanded}
+        <button
+          type="button"
+          class="round"
+          aria-label={t('composer-add-attachment')}
+          data-tooltip={t('common-add')}
+          aria-haspopup="menu"
+          onclick={openAttachMenu}
+          use:contextmenu={attachItems}
+        >
+          <Icon icon={Plus} size={20} />
+        </button>
+      {/if}
+
+      <textarea
+        bind:this={field}
+        bind:value={text}
+        rows="1"
+        data-composer-field
+        {placeholder}
+        aria-label={fieldLabel}
+        data-shortcut="Enter"
+        {...fieldAria}
+        oninput={onFieldInput}
+        onkeydown={onKeydown}
+        onpaste={onPaste}
+        onkeyup={onFieldKeyup}
+        onclick={syncMention}
+        onselect={syncSelection}
+        onpointerup={syncSelection}
+        onblur={() => {
+          mention = null;
+          selected = false;
+        }}
+      ></textarea>
+
+      {#if !expanded}
+        {#if viewport.isPhone}
+          <!-- `mousedown` (not `pointerdown`) keeps the field's selection without suppressing the
+               touch-generated click that opens the row. -->
+          <button
+            type="button"
+            class="round"
+            aria-label={t('composer-text-formatting')}
+            aria-pressed={formatOpen}
+            data-tooltip={t('composer-formatting')}
+            onmousedown={(e) => e.preventDefault()}
+            onclick={() => (formatOpen = !formatOpen)}
+          >
+            <Icon icon={Type} size={20} />
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="round"
+          aria-label={t('composer-expand-editor')}
+          data-tooltip={t('composer-expand-editor')}
+          data-shortcut={expandShortcut}
+          onpointerdown={(e) => e.preventDefault()}
+          onclick={openExpanded}
+        >
+          <Icon icon={Maximize2} size={16} />
+        </button>
+        <button
+          bind:this={emojiButton}
+          type="button"
+          class="round"
+          aria-label={t('composer-insert-emoji')}
+          aria-expanded={emojiPicker.isOpen}
+          title={t('composer-insert-emoji')}
+          use:contextmenu={emojiMenu}
+          onclick={toggleEmoji}
+        >
+          <Icon icon={Smile} size={20} />
+        </button>
+        {#if !viewport.isPhone || canSend || !canRecord}
+          <button
+            type="button"
+            class="send"
+            aria-label={t('composer-send-message')}
+            title={t('common-send')}
+            use:contextmenu={sendMenu}
+            disabled={!canSend}
+            onpointerdown={(e) => e.preventDefault()}
+            onclick={() => void submit()}
+          >
+            <Icon icon={Send} size={20} />
+          </button>
+        {/if}
+        {#if canRecord || recording}
+          <div class="voice-slot" class:recording>
+            <VoiceRecorder bind:recording onsend={(clip) => timelineStore.sendVoice(clip)} onerror={(m) => timelineStore.setMessage(m)} />
+          </div>
+        {/if}
+      {/if}
+
+      {#if pickerOpen}
+        <MentionPicker
+          id={pickerId}
+          {candidates}
+          {highlighted}
+          onpick={(m) => void pickMention(m)}
+          onhover={(i) => (mentionIndex = i)}
+        />
+      {/if}
+    </div>
   </div>
 </div>
+
+<AttachmentPreview
+  open={previewOpen}
+  items={staged}
+  bind:caption={text}
+  onclose={() => {
+    previewOpen = false;
+    void tickResize();
+  }}
+  onsend={(caption) => {
+    previewOpen = false;
+    // The caption box is bound to the composer draft, so that draft is spent by this send rather
+    // than left behind to look like a second, unsent message.
+    clearCaption();
+    void sendStaged(caption);
+  }}
+  onremove={(path) => unstage(path)}
+/>
 
 <Modal open={linkOpen} title={t('composer-add-link')} onclose={() => (linkOpen = false)} width="420px">
   <form
@@ -1040,19 +1281,140 @@
 <style>
   .composer {
     position: relative;
-    padding: var(--alloy-spacing-scale-2) var(--conversation-rail, var(--alloy-layout-gutter))
-      var(--alloy-spacing-scale-3);
+    padding: 0 var(--conversation-rail, var(--alloy-layout-gutter));
     background: transparent;
-    /* The banner and the field both read this, so focus outlines the whole composer at once. */
-    --composer-border-color: var(--alloy-chat-rim);
+    /* Quiet inset field blended into the window chrome (same 4% tint + hairline recipe as the
+       sidebar search field); the banner and the field both read these tokens. */
+    --composer-surface: color-mix(in srgb, var(--alloy-color-text-primary) 4%, transparent);
+    --composer-border-color: var(--alloy-color-border-hairline);
   }
-  .composer:has(.field:focus-within) {
+  @media (hover: hover) {
+    .composer:not(.expanded):has(.field:hover):not(:has(.field:focus-within)) {
+      --composer-surface: color-mix(in srgb, var(--alloy-color-text-primary) 6%, transparent);
+    }
+  }
+  /* Quiet focus indicator: 1px accent border (no glow; >= 5.5:1 against light and dark chrome)
+     paired with a slightly stronger inset fill. */
+  .composer:not(.expanded):has(.field:focus-within) {
+    --composer-surface: color-mix(in srgb, var(--alloy-color-text-primary) 7%, transparent);
     --composer-border-color: var(--alloy-color-accent-primary);
+  }
+  .composer.expanded {
+    position: static;
+  }
+  .composer-surface {
+    display: contents;
+  }
+  .dock-spacer {
+    min-height: 44px;
+  }
+  .expanded-scrim {
+    position: absolute;
+    top: var(--alloy-composer-expand-top, 0px);
+    right: var(--alloy-composer-expand-right, 0px);
+    bottom: var(--alloy-composer-expand-bottom, 0px);
+    left: var(--alloy-composer-expand-left, 0px);
+    z-index: var(--alloy-z-drawer, 30);
+    border-radius: 0 0 var(--alloy-radii-lg) var(--alloy-radii-lg);
+    background: color-mix(in srgb, var(--alloy-color-scrim) 36%, transparent);
+  }
+  .composer.expanded .composer-surface {
+    position: absolute;
+    left: var(--alloy-composer-expand-left, 0px);
+    right: var(--alloy-composer-expand-right, 0px);
+    bottom: var(--alloy-composer-expand-bottom, 0px);
+    height: min(
+      76%,
+      calc(100% - var(--alloy-composer-expand-top, 0px) - var(--alloy-composer-expand-bottom, 0px))
+    );
+    min-height: 280px;
+    z-index: var(--alloy-z-drawer, 30);
+    display: flex;
+    flex-direction: column;
+    background: var(--alloy-color-surface-panel);
+    border: 1px solid var(--alloy-color-border-floating);
+    border-radius: var(--alloy-radii-xl);
+    box-shadow: var(--alloy-elevation-lg);
+    overflow: hidden;
+  }
+  .expanded-toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--alloy-spacing-scale-2);
+    flex: none;
+    padding: var(--alloy-spacing-scale-3) var(--alloy-spacing-scale-4);
+    border-bottom: 1px solid var(--alloy-chat-rim);
+    background: var(--alloy-color-surface-panel);
+  }
+  .toolbar-circle {
+    border: 1px solid var(--alloy-color-border-floating);
+    background: var(--alloy-color-surface-subtle);
+    color: var(--alloy-color-text-secondary);
+    border-radius: var(--alloy-radii-full);
+    width: 36px;
+    height: 36px;
+    display: inline-grid;
+    place-items: center;
+    cursor: pointer;
+    flex: none;
+  }
+  .tool-pill {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 2px var(--alloy-spacing-scale-1);
+    border: 1px solid var(--alloy-color-border-floating);
+    border-radius: var(--alloy-radii-full);
+    background: var(--alloy-color-surface-subtle);
+  }
+  .tool-btn {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--alloy-radii-md);
+    background: transparent;
+    color: var(--alloy-color-text-secondary);
+    cursor: pointer;
+  }
+  .tool-sep {
+    flex: none;
+    width: 1px;
+    height: 18px;
+    margin: 0 2px;
+    background: var(--alloy-chat-rim);
+  }
+  .expanded-send {
+    margin-left: auto;
+    width: 36px;
+    height: 36px;
+  }
+  @media (hover: hover) {
+    .toolbar-circle:hover,
+    .tool-btn:hover {
+      background: var(--alloy-glass-control-hover);
+      color: var(--alloy-color-text-primary);
+    }
+  }
+  .toolbar-circle:focus-visible,
+  .tool-btn:focus-visible,
+  .send:focus-visible {
+    outline: 2px solid var(--alloy-color-accent-primary);
+    outline-offset: 2px;
+  }
+  .tool-btn:focus-visible {
+    outline-offset: 1px;
   }
   .format.floating {
     position: absolute;
     right: var(--alloy-layout-gutter);
-    bottom: calc(100% - var(--alloy-spacing-scale-2));
+    bottom: calc(100% + var(--alloy-spacing-scale-2));
     z-index: 5;
   }
   .format:not(.floating) {
@@ -1087,6 +1449,9 @@
     background: var(--alloy-glass-fill-strong);
     border: 1px solid var(--alloy-glass-rim);
     border-radius: var(--alloy-radii-2xl);
+  }
+  .composer.expanded .staged {
+    margin: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-4) 0;
   }
   .picture {
     display: flex;
@@ -1152,22 +1517,30 @@
     align-items: center;
     gap: var(--alloy-spacing-scale-2);
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
-    background: var(--alloy-color-surface-panel);
+    background: var(--composer-surface);
     border: 1px solid var(--composer-border-color);
     border-radius: var(--alloy-radii-2xl) var(--alloy-radii-2xl) 0 0;
   }
+  .composer.expanded .banner {
+    margin: 0;
+    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-4);
+    border: 0;
+    border-bottom: 1px solid var(--alloy-chat-rim);
+    border-radius: 0;
+    background: var(--alloy-color-surface-subtle);
+  }
   /* Staged attachments sit between the banner and the field, so there the banner is its own strip. */
-  .attached:not(.glued) .banner {
+  .composer:not(.expanded).attached:not(.glued) .banner {
     margin-bottom: var(--alloy-spacing-scale-2);
     border-bottom-color: var(--composer-border-color);
     border-radius: var(--alloy-radii-2xl);
   }
   /* The seam between the two halves is a hairline, never the focus colour. */
-  .glued .banner {
+  .composer:not(.expanded).glued .banner {
     border-bottom: 1px solid var(--alloy-chat-rim);
   }
   /* The field's top radius widens with the many-line mode; the banner keeps the same corner. */
-  .glued.multiline .banner {
+  .composer:not(.expanded).glued.multiline .banner {
     border-top-left-radius: var(--alloy-radii-xl);
     border-top-right-radius: var(--alloy-radii-xl);
   }
@@ -1176,44 +1549,10 @@
     flex: none;
     color: var(--alloy-color-accent-primary);
   }
-  /* The same plate the bubble draws for a reply (`ReplyQuote.svelte`): a 3px spine in the quoted
-     sender's colour over a 10% tint of it, so the banner and the in-bubble quote read as one thing. */
+  /* Shares `.alloy-quote` from `layout.css` with in-bubble quotes; only fills the banner flex row. */
   .banner-quote {
-    display: flex;
     flex: 1 1 auto;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-    padding: var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
-    border-left: 3px solid var(--quote-border-color, var(--alloy-color-border-prominent));
-    border-radius: var(--alloy-radii-sm);
-    background: color-mix(
-      in srgb,
-      var(--quote-border-color, var(--alloy-color-border-prominent)) 10%,
-      transparent
-    );
-  }
-  .banner-label {
-    overflow: hidden;
-    color: var(--quote-border-color, var(--alloy-color-text-secondary));
-    font-size: var(--alloy-typography-size-xs);
-    font-weight: var(--alloy-typography-weight-semibold);
-    line-height: var(--alloy-typography-line-height-tight);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  /* Editing names no one, so the label keeps the muted text colour instead of a sender colour. */
-  .editing .banner-label {
-    color: var(--alloy-color-text-secondary);
-  }
-  /* The quoted line keeps `ReplyQuote.svelte`'s `.excerpt` metrics: same size, same line height. */
-  .banner-preview {
-    overflow: hidden;
-    color: var(--alloy-color-text-secondary);
-    font-size: var(--alloy-typography-size-sm);
-    line-height: var(--alloy-typography-line-height-normal);
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    width: auto;
   }
   /* One field holds the whole composer: attachment, text, emoji and send sit on the field's centre
      line, 4px apart, at a 32px target on desktop and 44px on a phone (the mobile guardrail). */
@@ -1224,9 +1563,10 @@
     gap: var(--alloy-spacing-scale-1);
     min-height: 44px;
     padding: var(--alloy-spacing-scale-1);
-    background: var(--alloy-color-surface-panel);
+    background: var(--composer-surface);
     border: 1px solid var(--composer-border-color);
     border-radius: var(--alloy-radii-full);
+    box-shadow: none;
     transition:
       border-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
       background var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
@@ -1238,10 +1578,28 @@
     border-radius: var(--alloy-radii-xl);
   }
   /* Glued to the banner: the shared left and right edges continue, so the seam is the only line. */
-  .glued .field {
+  .composer:not(.expanded).glued .field {
     border-top: 0;
     border-top-left-radius: 0;
     border-top-right-radius: 0;
+  }
+  .composer.expanded .field {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    overflow: hidden;
+  }
+  .composer.expanded .field :global(.picker) {
+    bottom: var(--alloy-spacing-scale-2);
+    left: var(--alloy-spacing-scale-4);
+    right: var(--alloy-spacing-scale-4);
   }
   /* While a voice message is recorded its bar takes over the whole field. */
   .voice-slot {
@@ -1268,9 +1626,22 @@
     max-height: 160px;
     line-height: var(--alloy-typography-line-height-normal);
   }
+  .composer.expanded textarea {
+    flex: 1 1 0;
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    min-height: 0;
+    overflow-y: auto;
+    padding-block: var(--alloy-spacing-scale-4);
+    /* Keeps long drafts at a comfortable reading measure while letting the whole canvas accept clicks. */
+    padding-inline: max(var(--alloy-spacing-scale-5), calc((100% - 72ch) / 2));
+    font-size: var(--alloy-typography-size-base);
+    line-height: var(--alloy-typography-line-height-relaxed);
+  }
   /* Empty field: keep the placeholder on one line, so a long room hint cannot wrap under the
      field's rounded rim and clip. Real text still wraps, so growth is unchanged. */
-  textarea:placeholder-shown {
+  .composer:not(.expanded) textarea:placeholder-shown {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1315,7 +1686,7 @@
   }
   .send:disabled {
     background: transparent;
-    color: var(--alloy-color-text-muted);
+    color: var(--alloy-color-text-secondary);
     cursor: default;
   }
   .banner .round {
@@ -1337,6 +1708,38 @@
       padding: var(--alloy-spacing-scale-2) var(--conversation-rail, var(--alloy-layout-gutter))
         calc(var(--alloy-spacing-scale-2) + var(--alloy-safe-area-bottom));
     }
+    .composer.expanded {
+      padding: 0;
+    }
+    .composer.expanded .expanded-scrim {
+      display: none;
+    }
+    .composer.expanded .composer-surface {
+      position: fixed;
+      inset: 0;
+      height: 100%;
+      max-height: none;
+      min-height: 0;
+      border: 0;
+      border-radius: 0;
+      box-shadow: none;
+      padding-top: var(--alloy-safe-area-top);
+      padding-bottom: var(--alloy-safe-area-bottom);
+    }
+    .expanded-toolbar {
+      padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
+    }
+    .toolbar-circle,
+    .tool-btn,
+    .expanded-send {
+      width: 44px;
+      height: 44px;
+    }
+    .composer.expanded textarea {
+      font-size: var(--alloy-typography-size-lg);
+      padding-block: var(--alloy-spacing-scale-4);
+      padding-inline: var(--alloy-spacing-scale-4);
+    }
     /* Phones keep the 44px touch target the mobile guardrail requires; the 44px field grows to
        hold them and the text keeps its 16px token. */
     .round,
@@ -1351,7 +1754,7 @@
     .picture-preview {
       min-height: 44px;
     }
-    textarea {
+    .composer:not(.expanded) textarea {
       box-sizing: border-box;
       flex: 1 1 0;
       width: 100%;

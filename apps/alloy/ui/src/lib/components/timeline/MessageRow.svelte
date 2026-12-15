@@ -1780,6 +1780,13 @@
   .bubble-time {
     display: none;
   }
+  .reply-slot {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .row[data-layout='modern'] .reply-slot {
+    margin-bottom: var(--alloy-spacing-scale-1);
+  }
   .block {
     min-width: 0;
   }
@@ -1867,6 +1874,9 @@
     gap: 2px;
     width: 400px;
     max-width: 100%;
+  }
+  .row[data-layout='bubbles'] .reply-slot {
+    margin-bottom: 2px;
   }
   .row[data-layout='bubbles'] .bubble {
     position: relative;

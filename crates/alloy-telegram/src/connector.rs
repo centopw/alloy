@@ -1183,7 +1183,10 @@ impl TelegramConnector {
             tl::enums::Message::Message(message) => message.media.as_ref(),
             _ => None,
         };
-        Ok(media.and_then(mapping::location_for))
+        media
+            .and_then(|media| mapping::refreshed_pointer(media, pointer))
+            .map(|fresh| mapping::pointer_location(&fresh, peer))
+            .transpose()
     }
 
     /// Reads a local attachment and uploads it under a per-chunk idle timeout, deciding its mime

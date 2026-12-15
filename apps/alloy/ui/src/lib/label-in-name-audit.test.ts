@@ -26,7 +26,7 @@ const ALLOWLIST: Record<string, string> = {
     'aria-label matches visible {opt.label} identically',
   'components/common/Select.svelte:112':
     'aria-label includes both field label and visible {selectedLabel}',
-  'components/composer/Composer.svelte:871':
+  'components/composer/Composer.svelte:1096':
     'attachment preview aria-label includes fallback visible {item.name}',
   'components/settings/controls/SettingQuickReactions.svelte:38':
     'emoji-only quick-reaction glyph button; aria-label names the slot',
@@ -36,7 +36,7 @@ const ALLOWLIST: Record<string, string> = {
     'aria-label matches visible t("common-settings") label identically',
   'components/shell/TopicsRail.svelte:151':
     'labelOf() starts with visible topic {name} and appends unread/mute state',
-  'components/timeline/MediaView.svelte:172':
+  'components/timeline/MediaView.svelte:228':
     'media frame button renders image/placeholder snippet, not visible button text',
   'components/timeline/MessageRow.svelte:930':
     'reaction chip aria-label includes both visible emoji {r.key} and {r.count}',
