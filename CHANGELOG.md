@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.7 (pre-release)
+
+### Fixed
+- **Messenger stays connected when a download fails.** A failed download of a file from an encrypted chat made Alloy restart the Messenger connection. The failure is now reported only for that file.
+- **Encrypted chats scroll back after a reconnect.** Loading older messages in a Messenger encrypted chat could fail with "unknown message id" after the connection restarted. Alloy now tells Messenger when the oldest message you have was sent.
+- **Encrypted direct chats show the person's name.** Some Messenger encrypted chats were titled "username". A one-to-one chat now always shows the other person's name.
+
 ## 0.6.6 (pre-release)
 
 ### Fixed
