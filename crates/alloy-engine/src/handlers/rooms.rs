@@ -96,6 +96,7 @@ impl GroupHandler for RoomsHandler {
                         },
                         user_id: UserId(participant.remote_user_id),
                         display_name: participant.display_name,
+                        username: participant.username,
                         avatar: participant
                             .avatar_media_id
                             .map(|media_id| MediaSource { media_id }),
@@ -317,6 +318,7 @@ async fn refresh_members(
                 &member.user.remote_user_id,
                 // An empty name is a member the network has not named yet; keep the stored one.
                 Some(member.user.display_name).filter(|name| !name.is_empty()),
+                member.user.username,
                 avatar,
                 member.role.clone(),
             )

@@ -547,6 +547,7 @@ pub(crate) async fn apply_messages_batch(
             sender: message.sender.map(|sender| BatchSender {
                 remote_user_id: sender.remote_user_id,
                 display_name: sender.display_name,
+                username: sender.username,
                 avatar: sender
                     .avatar
                     .as_ref()
@@ -610,6 +611,7 @@ async fn remember_sender(
         .map_err(map_store)?;
     if known.is_some_and(|known| {
         known.display_name.as_deref() == Some(sender.display_name.as_str())
+            && (sender.username.is_none() || known.username == sender.username)
             && (avatar.is_none() || known.avatar_media_id == avatar)
     }) {
         return Ok(());
@@ -619,6 +621,7 @@ async fn remember_sender(
             chat_id,
             &sender.remote_user_id,
             Some(sender.display_name.clone()),
+            sender.username.clone(),
             avatar,
             None,
         )
@@ -962,6 +965,7 @@ mod tests {
             sender: Some(RemoteUser {
                 remote_user_id: format!("u-{}", idx % 3),
                 display_name: format!("User {}", idx % 3),
+                username: Some(format!("handle_{idx}")),
                 avatar: None,
             }),
             is_own: idx.is_multiple_of(4),

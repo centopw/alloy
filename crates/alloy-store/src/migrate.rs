@@ -11,7 +11,7 @@ use crate::error::StoreError;
 use crate::model::now_ms;
 
 /// Highest schema version this binary knows how to produce.
-pub const CURRENT_SCHEMA_VERSION: u32 = 8;
+pub const CURRENT_SCHEMA_VERSION: u32 = 9;
 
 struct Migration {
     version: u32,
@@ -67,6 +67,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 8,
         name: "0008_mirror_time_index",
         sql: include_str!("../migrations/0008_mirror_time_index.sql"),
+    },
+    Migration {
+        version: 9,
+        name: "0009_participant_username",
+        sql: include_str!("../migrations/0009_participant_username.sql"),
     },
 ];
 
@@ -233,6 +238,19 @@ mod tests {
         format!("{:x}", sha2::Sha256::digest(sql.as_bytes()))
     }
 
+    #[test]
+    fn existing_participants_have_no_username_after_upgrade() {
+        let mut conn = at_version(8);
+        seed(&conn);
+        conn.execute("INSERT INTO participants (chat_id, remote_user_id, display_name) VALUES ('c1', 'u1', 'Ada')", []).expect("seed participant");
+        migrate(&mut conn).expect("upgrade");
+        let username: Option<String> = conn.query_row(
+            "SELECT username FROM participants WHERE chat_id = 'c1' AND remote_user_id = 'u1' AND display_name = 'Ada'",
+            [], |row| row.get(0),
+        ).expect("preserved participant");
+        assert_eq!(username, None);
+    }
+
     /// 0008 is a `CREATE INDEX` on a table devices already have: it must apply on top of 0007
     /// without touching a row, and it must be recorded like every other migration.
     #[test]
@@ -333,6 +351,10 @@ mod tests {
         (
             "0008_mirror_time_index",
             "f0ab5ee8433a5ad0e28ce5fe81c48058142db536c2321620ae2a18f1bab4a61f",
+        ),
+        (
+            "0009_participant_username",
+            "366b5217c5be16c4f64d39d0111d0ab3e2a4dd93fee1e5d24f86e432ce881863",
         ),
     ];
 

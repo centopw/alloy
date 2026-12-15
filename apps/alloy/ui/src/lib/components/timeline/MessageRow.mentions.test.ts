@@ -11,12 +11,20 @@ import type { RoomMemberDto, TimelineItemDto } from '$lib/generated';
 
 const mocks = vi.hoisted(() => ({
   openProfile: vi.fn(),
-  members: [] as RoomMemberDto[],
+  interceptLinks: vi.fn(),
+  invoke: vi.fn(),
+  roomId: 'room-1' as string | null,
+  rooms: [
+    { id: 'room-1', kind: 'group' as const, is_direct: false },
+    { id: 'dm-1', kind: 'direct' as const, is_direct: true },
+  ] as Array<{ id: string; kind: 'direct' | 'group' | 'channel'; is_direct: boolean }>,
 }));
 
 vi.mock('$lib/stores/timeline.svelte', () => ({
   timelineStore: {
-    roomId: 'room-1',
+    get roomId() {
+      return mocks.roomId;
+    },
     capabilities: { read_receipts: true, reactions: false, replies: true, edit: true, delete: true },
     readers: new Map<string, string[]>(),
     highlightedEventId: null,
@@ -41,9 +49,15 @@ vi.mock('$lib/stores/timeline.svelte', () => ({
   transactionIdOf: () => null,
 }));
 
-vi.mock('$lib/stores/members.svelte', () => ({
-  membersStore: { membersOf: () => mocks.members, displayNameOf: () => null },
-  memberLabel: (member: { display_name?: string | null }) => member.display_name ?? 'member',
+vi.mock('$lib/stores/rooms.svelte', () => ({
+  roomsStore: {
+    get active() {
+      return mocks.rooms.find((r) => r.id === mocks.roomId) ?? null;
+    },
+    get rooms() {
+      return mocks.rooms;
+    },
+  },
 }));
 
 vi.mock('$lib/stores/prefs.svelte', () => ({
@@ -77,7 +91,7 @@ vi.mock('$lib/platform/swipe', () => ({ swipe: () => ({ destroy() {} }) }));
 vi.mock('$lib/platform/typeToFocus', () => ({ focusComposer: vi.fn() }));
 vi.mock('$lib/platform/portal', () => ({ portal: () => ({ destroy() {} }) }));
 vi.mock('$lib/platform/names', () => ({ displayNameFor: () => 'Lena Fischer' }));
-vi.mock('$lib/platform/links', () => ({ interceptLinks: vi.fn() }));
+vi.mock('$lib/platform/links', () => ({ interceptLinks: mocks.interceptLinks }));
 vi.mock('$lib/platform/files', () => ({ localFileUrl: async () => '' }));
 vi.mock('$lib/platform/clipboard', () => ({ canCopyImage: () => false, copyImageFromUrl: vi.fn() }));
 vi.mock('$lib/platform/saveFile', () => ({
@@ -85,11 +99,17 @@ vi.mock('$lib/platform/saveFile', () => ({
   fetchMediaPath: vi.fn(),
   saveMediaFile: vi.fn(),
 }));
-vi.mock('$lib/ipc', () => ({ client: { invoke: vi.fn(async () => ({ type: 'Media', payload: {} })) } }));
+vi.mock('$lib/ipc', () => ({ client: { invoke: mocks.invoke } }));
+vi.mock('$lib/ipc/index.js', () => ({ client: { invoke: mocks.invoke } }));
 
+import { membersStore } from '$lib/stores/members.svelte';
 import MessageRow from './MessageRow.svelte';
 
-function textMessage(body: string, overrides: Partial<TimelineItemDto> = {}): TimelineItemDto {
+function textMessage(
+  body: string,
+  overrides: Partial<TimelineItemDto> = {},
+  formatted_body: string | null = null
+): TimelineItemDto {
   return {
     internal_id: 'item-1',
     event_id: '$ev-1',
@@ -97,7 +117,7 @@ function textMessage(body: string, overrides: Partial<TimelineItemDto> = {}): Ti
     sender_display_name: 'Lena Fischer',
     sender_avatar: null,
     timestamp_millis: 1_700_000_000_000,
-    content: { kind: 'TextMessage', data: { body, formatted_body: null } },
+    content: { kind: 'TextMessage', data: { body, formatted_body } },
     send_state: { status: 'Sent', data: { event_id: '$ev-1' } },
     is_own: false,
     reply_to: null,
@@ -107,6 +127,20 @@ function textMessage(body: string, overrides: Partial<TimelineItemDto> = {}): Ti
     transaction_id: null,
     ...overrides,
   } as unknown as TimelineItemDto;
+}
+
+function member(
+  user_id: string,
+  display_name: string | null,
+  username: string | null = null
+): RoomMemberDto {
+  return { user_id, display_name, username, avatar: null, role: null };
+}
+
+async function seedMembers(members: RoomMemberDto[], roomId = 'room-1'): Promise<void> {
+  mocks.invoke.mockResolvedValueOnce({ type: 'RoomMembers', payload: { members } });
+  await membersStore.loadMembers(roomId, true);
+  mocks.invoke.mockClear();
 }
 
 const teardown: Array<() => void> = [];
@@ -123,13 +157,16 @@ function render(item: TimelineItemDto): HTMLElement {
 afterEach(() => {
   for (const destroy of teardown.splice(0)) destroy();
   document.body.replaceChildren();
-  mocks.members = [];
+  membersStore.reset();
+  mocks.roomId = 'room-1';
+  mocks.invoke.mockReset();
+  mocks.invoke.mockResolvedValue({ type: 'RoomMembers', payload: { members: [] } });
   vi.clearAllMocks();
 });
 
 describe('mentions in a message body', () => {
-  it('renders a member mention as a chip button and opens their profile card', () => {
-    mocks.members = [{ user_id: 'u-lena', display_name: 'Lena Fischer', avatar: null, role: null }];
+  it('renders a member mention as a chip button and opens their profile card', async () => {
+    await seedMembers([member('u-lena', 'Lena Fischer')]);
     const target = render(textMessage('hey @Lena Fischer, look'));
 
     const chip = target.querySelector<HTMLButtonElement>('.body button.alloy-pill');
@@ -142,16 +179,27 @@ describe('mentions in a message body', () => {
     expect(mocks.openProfile).toHaveBeenCalledWith('u-lena', 'room-1', { x: 0, y: 0 });
   });
 
-  it('colours a token that names nobody without making it a control', () => {
-    mocks.members = [{ user_id: 'u-lena', display_name: 'Lena Fischer', avatar: null, role: null }];
+  it('colours a token that names nobody without making it a control', async () => {
+    await seedMembers([member('u-lena', 'Lena Fischer')]);
     const target = render(textMessage('hey @ghost, look'));
 
     expect(target.querySelector('.body span.alloy-pill')?.textContent).toBe('@ghost');
     expect(target.querySelector('.body button.alloy-pill')).toBeNull();
   });
 
-  it('matches across the whole name, not just its first word', () => {
-    mocks.members = [{ user_id: 'u-mara', display_name: 'Mara Vogel', avatar: null, role: null }];
+  it('colours @mentions before the roster has loaded without making them clickable', () => {
+    mocks.invoke.mockReturnValue(new Promise(() => {}));
+    const plain = render(textMessage('đúng không @hodtien'));
+    expect(plain.querySelector('.body span.alloy-pill')?.textContent).toBe('@hodtien');
+    expect(plain.querySelector('.body button.alloy-pill')).toBeNull();
+
+    const formatted = render(textMessage('đúng không @hodtien', {}, '<b>đúng không @hodtien</b>'));
+    expect(formatted.querySelector('.body.html b > span.alloy-pill')?.textContent).toBe('@hodtien');
+    expect(formatted.querySelector('.body.html button.alloy-pill')).toBeNull();
+  });
+
+  it('matches across the whole name, not just its first word', async () => {
+    await seedMembers([member('u-mara', 'Mara Vogel')]);
     const target = render(textMessage('@Mara Vogel hi'));
 
     const chips = [...target.querySelectorAll('.body .alloy-pill')];
@@ -159,8 +207,8 @@ describe('mentions in a message body', () => {
     expect(chips[0].textContent).toBe('@Mara Vogel');
   });
 
-  it('keeps an email address and any markup in the body as plain text', () => {
-    mocks.members = [{ user_id: 'u-lena', display_name: 'Lena Fischer', avatar: null, role: null }];
+  it('keeps an email address and any markup in the body as plain text', async () => {
+    await seedMembers([member('u-lena', 'Lena Fischer')]);
     const body = 'mail a@b.com about <b>@Lena Fischer</b>';
     const target = render(textMessage(body));
 
@@ -172,8 +220,8 @@ describe('mentions in a message body', () => {
     expect(rendered?.querySelectorAll('.alloy-pill')).toHaveLength(1);
   });
 
-  it('chips a mention in a picture caption', () => {
-    mocks.members = [{ user_id: 'u-lena', display_name: 'Lena Fischer', avatar: null, role: null }];
+  it('chips a mention in a picture caption', async () => {
+    await seedMembers([member('u-lena', 'Lena Fischer')]);
     const target = render(
       textMessage('', {
         content: {
@@ -197,8 +245,8 @@ describe('mentions in a message body', () => {
     expect(caption?.querySelector('button.alloy-pill')?.textContent).toBe('@Lena Fischer');
   });
 
-  it('chips a mention in the quoted text without nesting a control inside the quote', () => {
-    mocks.members = [{ user_id: 'u-lena', display_name: 'Lena Fischer', avatar: null, role: null }];
+  it('chips a mention in the quoted text without nesting a control inside the quote', async () => {
+    await seedMembers([member('u-lena', 'Lena Fischer', 'lenaf')]);
     const target = render(
       textMessage('agreed', { reply_to: textMessage('ask @Lena Fischer', { event_id: '$ev-0' }) })
     );
@@ -207,10 +255,23 @@ describe('mentions in a message body', () => {
     expect(quote?.querySelector('span.alloy-pill')?.textContent).toBe('@Lena Fischer');
     // The quote is itself a button when the original is loaded; a button inside it would be invalid.
     expect(quote?.querySelector('button.alloy-pill')).toBeNull();
+
+    const formattedReply = render(
+      textMessage('agreed', {
+        reply_to: textMessage(
+          'alo Khánh Tuấn ơi @lenaf',
+          { event_id: '$ev-0' },
+          'alo <a href="tg://user?id=55">Khánh Tuấn</a> ơi <b>@lenaf</b>'
+        ),
+      })
+    );
+    const pills = [...formattedReply.querySelectorAll('.reply-quote span.alloy-pill')];
+    expect(pills.map((el) => el.textContent)).toEqual(['Khánh Tuấn', '@lenaf']);
+    expect(formattedReply.querySelector('.reply-quote button.alloy-pill')).toBeNull();
   });
 
-  it('draws the quote as the bubble’s first band, not as a second surface above it', () => {
-    mocks.members = [{ user_id: 'u-lena', display_name: 'Lena Fischer', avatar: null, role: null }];
+  it('draws the quote as the bubble’s first band, not as a second surface above it', async () => {
+    await seedMembers([member('u-lena', 'Lena Fischer')]);
     const target = render(
       textMessage('agreed', { reply_to: textMessage('ask @Lena Fischer', { event_id: '$ev-0' }) })
     );
@@ -220,5 +281,86 @@ describe('mentions in a message body', () => {
     // One quoted band for one message: no card stacked above the bubble, no separate header line.
     expect(target.querySelectorAll('.reply-quote')).toHaveLength(1);
     expect(target.querySelector('.reply-header')).toBeNull();
+  });
+
+  it('opens profileCard on click, Enter and Space for formatted-body username and tg://user mentions', async () => {
+    await seedMembers([member('u101', 'Hồ Tiến', 'hodtien')]);
+    const target = render(
+      textMessage(
+        'alo Khánh Tuấn ơi @hodtien',
+        {},
+        'alo <a href="tg://user?id=12345">Khánh Tuấn</a> ơi <b>@hodtien</b> <code>@hodtien</code>'
+      )
+    );
+
+    const buttons = [...target.querySelectorAll<HTMLButtonElement>('.body.html button.alloy-pill')];
+    expect(buttons.map((b) => b.textContent)).toEqual(['Khánh Tuấn', '@hodtien']);
+    // `@hodtien` inside <code> stays plain code text.
+    expect(target.querySelector('.body.html code .alloy-pill')).toBeNull();
+    expect(target.querySelector('.body.html code')?.textContent).toBe('@hodtien');
+
+    buttons[1].click();
+    expect(mocks.openProfile).toHaveBeenLastCalledWith('u101', 'room-1', { x: 0, y: 0 });
+    expect(mocks.interceptLinks).not.toHaveBeenCalled();
+
+    buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(mocks.openProfile).toHaveBeenLastCalledWith('u12345', 'room-1', { x: 0, y: 0 });
+
+    buttons[1].dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    expect(mocks.openProfile).toHaveBeenLastCalledWith('u101', 'room-1', { x: 0, y: 0 });
+    expect(mocks.openProfile).toHaveBeenCalledTimes(3);
+  });
+
+  it('loads the group roster once per chat only when an @ is present and upgrades pills on arrival', async () => {
+    // Messages without `@` do not touch the network.
+    render(textMessage('hello world without mentions'));
+    expect(mocks.invoke).not.toHaveBeenCalled();
+
+    // Direct chats never trigger a group roster load even when an `@` is present.
+    mocks.roomId = 'dm-1';
+    render(textMessage('hi @hodtien'));
+    expect(mocks.invoke).not.toHaveBeenCalled();
+
+    // First `@` message in a group chat loads the roster once; a second `@` row reuses it.
+    mocks.roomId = 'room-1';
+    let resolveMembers!: (value: unknown) => void;
+    mocks.invoke.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveMembers = resolve;
+      })
+    );
+
+    const formattedRow = render(
+      textMessage('đúng không @hodtien', { internal_id: 'item-a' }, '<b>đúng không @hodtien</b>')
+    );
+    const plainRow = render(textMessage('@hodtien ơi', { internal_id: 'item-b' }));
+
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    expect(mocks.invoke).toHaveBeenCalledWith({
+      action: 'GetRoomMembers',
+      params: { room_id: 'room-1' },
+    });
+    expect(formattedRow.querySelector('.body.html span.alloy-pill')?.textContent).toBe('@hodtien');
+    expect(formattedRow.querySelector('.body.html button.alloy-pill')).toBeNull();
+    expect(plainRow.querySelector('.body span.alloy-pill')?.textContent).toBe('@hodtien');
+    expect(plainRow.querySelector('.body button.alloy-pill')).toBeNull();
+
+    // Once the roster resolves, both rows reactively upgrade to clickable mention buttons.
+    resolveMembers({
+      type: 'RoomMembers',
+      payload: { members: [member('u101', 'Hồ Tiến', 'hodtien')] },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+
+    const upgraded = formattedRow.querySelector<HTMLButtonElement>('.body.html button.alloy-pill');
+    expect(upgraded?.textContent).toBe('@hodtien');
+    expect(plainRow.querySelector<HTMLButtonElement>('.body button.alloy-pill')?.textContent).toBe(
+      '@hodtien'
+    );
+
+    upgraded!.click();
+    expect(mocks.openProfile).toHaveBeenCalledWith('u101', 'room-1', { x: 0, y: 0 });
   });
 });

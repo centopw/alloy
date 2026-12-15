@@ -1,4 +1,6 @@
 import DOMPurify from 'dompurify';
+import type { RoomMemberDto } from '../generated/index.js';
+import { mentionSegments, telegramMentionUserId } from '../stores/mentions.js';
 
 const ALLOWED_TAGS = [
   'a','b','strong','i','em','u','s','del','code','pre','blockquote','p','br','ul','ol','li',
@@ -11,22 +13,52 @@ export const SPOILER_SELECTOR = 'span[data-mx-spoiler]';
 /** The class a mention carries, in a body and in a quote alike. */
 export const PILL_CLASS = 'alloy-pill';
 
+/** Data attribute carrying the resolved member `user_id` on a clickable formatted-body mention. */
+export const MENTION_USER_ATTR = 'data-mention-user';
+
+/** Selector for clickable mention pills inside sanitized message HTML. */
+export const MENTION_SELECTOR = `[${MENTION_USER_ATTR}]`;
+
+/** Elements whose text must not be scanned for `@mention` tokens. */
+const SKIP_MENTION_TAGS = new Set(['CODE', 'PRE', 'A', 'BUTTON']);
+
 /**
  * A Matrix mention as the servers send it: the identifier sits in the `matrix.to` fragment, either
  * plain (`#/@user:server`) or percent-encoded (`#/%40user%3Aserver`).
  */
 const MATRIX_TO = /^https?:\/\/matrix\.to\/#\/[!#@%]/i;
 
+const tgMentionTargets = new WeakMap<Element, string>();
+
 // `ALLOW_DATA_ATTR: false` drops every data-* attribute; the spoiler marker is the one exception.
+// Telegram inline-name mentions (`tg://user?id=N`) are captured here before DOMPurify rejects the
+// non-http(s) scheme, so their href is always dropped and no other `tg://` URL is ever allowed.
 DOMPurify.addHook('uponSanitizeAttribute', (node, data) => {
-  if (data.attrName === 'data-mx-spoiler' && node.nodeName === 'SPAN') data.forceKeepAttr = true;
+  if (data.attrName === 'data-mx-spoiler' && node.nodeName === 'SPAN') {
+    data.forceKeepAttr = true;
+    return;
+  }
+  if (data.attrName === 'href' && node.nodeName === 'A') {
+    const userId = telegramMentionUserId(data.attrValue);
+    if (userId) {
+      tgMentionTargets.set(node as Element, userId);
+      data.keepAttr = false;
+    }
+  }
 });
 
-// A name in a sentence that is really a person should read as one, so a mention is marked here and
-// drawn as a chip by CSS. Marking it in the sanitizer means the body and a quoted message agree.
-DOMPurify.addHook('afterSanitizeElements', (node) => {
+// Runs after DOMPurify has stripped untrusted data-* attributes, so author-supplied
+// `data-mention-user` can never survive and only links captured above receive it.
+// Marking mentions in the sanitizer means the body and a quoted message agree.
+DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   if (node.nodeName !== 'A') return;
   const anchor = node as Element;
+  const tgUserId = tgMentionTargets.get(anchor);
+  if (tgUserId) {
+    tgMentionTargets.delete(anchor);
+    anchor.setAttribute(MENTION_USER_ATTR, tgUserId);
+    return;
+  }
   const href = anchor.getAttribute('href');
   if (href && MATRIX_TO.test(href)) anchor.classList.add(PILL_CLASS);
 });
@@ -41,26 +73,100 @@ const BASE_OPTIONS = {
 };
 
 /**
+ * Walks text nodes inside `root` (skipping `code`, `pre`, links and existing pills) and wraps
+ * `@tokens` using `mentionSegments` and DOM APIs only — never building HTML strings from text.
+ */
+function wrapMentions(
+  root: Element,
+  members: readonly RoomMemberDto[],
+  interactive: boolean,
+): void {
+  const textNodes: Text[] = [];
+  const collect = (node: Node) => {
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        if (child.nodeValue?.includes('@')) textNodes.push(child as Text);
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        const el = child as Element;
+        if (SKIP_MENTION_TAGS.has(el.nodeName) || el.classList.contains(PILL_CLASS)) continue;
+        collect(el);
+      }
+    }
+  };
+  collect(root);
+
+  for (const textNode of textNodes) {
+    const value = textNode.nodeValue ?? '';
+    const segments = mentionSegments(value, members);
+    if (!segments.some((segment) => segment.kind === 'mention')) continue;
+    const fragment = document.createDocumentFragment();
+    for (const segment of segments) {
+      if (segment.kind === 'text') {
+        fragment.appendChild(document.createTextNode(segment.text));
+      } else if (interactive && segment.userId) {
+        const button = document.createElement('button');
+        button.setAttribute('type', 'button');
+        button.setAttribute('class', PILL_CLASS);
+        button.setAttribute(MENTION_USER_ATTR, segment.userId);
+        button.textContent = segment.text;
+        fragment.appendChild(button);
+      } else {
+        const span = document.createElement('span');
+        span.setAttribute('class', PILL_CLASS);
+        span.textContent = segment.text;
+        fragment.appendChild(span);
+      }
+    }
+    textNode.replaceWith(fragment);
+  }
+}
+
+/**
  * Sanitize server-provided `formatted_body`. Links are forced to open externally.
+ *
+ * Telegram `tg://user?id=N` links become clickable mention pills (dropping `href`), and `@tokens`
+ * in text nodes outside `code`, `pre` and existing links are wrapped via `mentionSegments`.
  *
  * Matrix spoilers (`span[data-mx-spoiler]`) are post-processed after DOMPurify runs with
  * `ALLOW_ARIA_ATTR: false`, so untrusted HTML cannot inject ARIA attributes while spoilers still
- * expose button semantics, an accessible name, and keyboard focusability. Nested links stay out of
- * the tab order until the spoiler is revealed.
+ * expose button semantics, an accessible name, and keyboard focusability. Nested interactive
+ * controls stay out of the tab order until the spoiler is revealed.
  */
-export function sanitizeHtml(html: string): string {
+export function sanitizeHtml(html: string, members: readonly RoomMemberDto[] = []): string {
   const clean = DOMPurify.sanitize(html, BASE_OPTIONS);
-  if (!clean.includes('data-mx-spoiler')) return clean;
+  if (
+    !clean.includes('data-mx-spoiler') &&
+    !clean.includes(MENTION_USER_ATTR) &&
+    !clean.includes('@')
+  ) {
+    return clean;
+  }
   const host = document.createElement('div');
   host.innerHTML = clean;
+
+  for (const anchor of Array.from(host.querySelectorAll(`a[${MENTION_USER_ATTR}]`))) {
+    const userId = anchor.getAttribute(MENTION_USER_ATTR);
+    if (!userId) continue;
+    const button = document.createElement('button');
+    button.setAttribute('type', 'button');
+    button.setAttribute('class', PILL_CLASS);
+    button.setAttribute(MENTION_USER_ATTR, userId);
+    while (anchor.firstChild) button.appendChild(anchor.firstChild);
+    anchor.replaceWith(button);
+  }
+
+  wrapMentions(host, members, true);
+
   for (const spoiler of Array.from(host.querySelectorAll(SPOILER_SELECTOR))) {
     spoiler.setAttribute('tabindex', '0');
     spoiler.setAttribute('role', 'button');
     spoiler.setAttribute('aria-expanded', 'false');
     const reason = spoiler.getAttribute('data-mx-spoiler')?.trim();
     spoiler.setAttribute('aria-label', reason ? `Reveal spoiler: ${reason}` : 'Reveal spoiler');
-    for (const link of Array.from(spoiler.querySelectorAll('a[href]'))) {
-      link.setAttribute('tabindex', '-1');
+    for (const control of Array.from(
+      spoiler.querySelectorAll(`a[href], button[${MENTION_USER_ATTR}]`),
+    )) {
+      control.setAttribute('tabindex', '-1');
     }
   }
   return host.innerHTML;
@@ -75,9 +181,13 @@ export function revealSpoiler(spoiler: HTMLElement): boolean {
   spoiler.setAttribute('data-revealed', '');
   spoiler.setAttribute('aria-expanded', 'true');
   spoiler.removeAttribute('aria-label');
-  for (const link of Array.from(spoiler.querySelectorAll<HTMLElement>('a[tabindex="-1"]'))) {
-    if (!link.closest(`${SPOILER_SELECTOR}:not([data-revealed])`)) {
-      link.removeAttribute('tabindex');
+  for (const control of Array.from(
+    spoiler.querySelectorAll<HTMLElement>(
+      `a[tabindex="-1"], button[${MENTION_USER_ATTR}][tabindex="-1"]`,
+    ),
+  )) {
+    if (!control.closest(`${SPOILER_SELECTOR}:not([data-revealed])`)) {
+      control.removeAttribute('tabindex');
     }
   }
   return true;
@@ -99,18 +209,23 @@ const QUOTE_TAGS = [
  * their look but lose their target; a mention still reads as a pill. Block tags are dropped for the
  * same reason: the excerpt has to stay a run of inline text.
  */
-export function sanitizeQuoteHtml(html: string): string {
+export function sanitizeQuoteHtml(html: string, members: readonly RoomMemberDto[] = []): string {
   // Sanitize to a string first, then re-read it as DOM: what is walked here is already inert.
   const clean = DOMPurify.sanitize(html, { ...BASE_OPTIONS, ALLOWED_TAGS: QUOTE_TAGS });
   const host = document.createElement('div');
   host.innerHTML = clean;
   for (const anchor of Array.from(host.querySelectorAll('a'))) {
     const span = document.createElement('span');
+    const isTgMention = anchor.hasAttribute(MENTION_USER_ATTR);
     for (const attr of Array.from(anchor.attributes)) {
-      if (attr.name !== 'href') span.setAttribute(attr.name, attr.value);
+      if (attr.name !== 'href' && attr.name !== MENTION_USER_ATTR) {
+        span.setAttribute(attr.name, attr.value);
+      }
     }
+    if (isTgMention) span.classList.add(PILL_CLASS);
     while (anchor.firstChild) span.appendChild(anchor.firstChild);
     anchor.replaceWith(span);
   }
+  wrapMentions(host, members, false);
   return host.innerHTML;
 }

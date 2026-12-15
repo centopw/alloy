@@ -224,6 +224,7 @@ pub struct ParticipantRecord {
     pub chat_id: String,
     pub remote_user_id: String,
     pub display_name: Option<String>,
+    pub username: Option<String>,
     pub avatar_media_id: Option<String>,
     pub role: Option<String>,
 }
@@ -402,6 +403,7 @@ pub struct NewEvent {
 /// Sender profile attached to a message in [`BatchMessageItem`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchSender {
+    pub username: Option<String>,
     pub remote_user_id: String,
     pub display_name: String,
     pub avatar: Option<NewMedia>,

@@ -38,7 +38,7 @@ const ALLOWLIST: Record<string, string> = {
     'labelOf() starts with visible topic {name} and appends unread/mute state',
   'components/timeline/MediaView.svelte:172':
     'media frame button renders image/placeholder snippet, not visible button text',
-  'components/timeline/MessageRow.svelte:864':
+  'components/timeline/MessageRow.svelte:930':
     'reaction chip aria-label includes both visible emoji {r.key} and {r.count}',
 };
 

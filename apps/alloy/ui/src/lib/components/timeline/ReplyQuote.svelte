@@ -42,7 +42,9 @@
   const excerptHtml = $derived.by(() => {
     if (isUnavailable || !replyTo || replyTo.content.kind !== 'TextMessage') return null;
     const formatted = replyTo.content.data.formatted_body;
-    return formatted ? sanitizeQuoteHtml(formatted) : null;
+    if (!formatted) return null;
+    const members = formatted.includes('@') ? membersStore.membersOf(roomId) : [];
+    return sanitizeQuoteHtml(formatted, members);
   });
 
   const isInteractive = $derived(
@@ -80,7 +82,7 @@
     <!-- A mention in the quoted text is a person, not a URL. It keeps the chip and its colour, but
          not the click: the quote is itself the control that jumps to the original, and a control
          inside a control is neither valid nor operable. -->
-    {#each mentionSegments(excerptText, membersStore.membersOf(roomId)) as segment}
+    {#each mentionSegments(excerptText, excerptText.includes('@') ? membersStore.membersOf(roomId) : []) as segment}
       {#if segment.kind === 'text'}
         {segment.text}
       {:else}

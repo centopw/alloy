@@ -16,6 +16,14 @@ use alloy_connector::{
 };
 use tokio::sync::mpsc::Receiver;
 
+#[test]
+fn messenger_user_without_username_round_trips() {
+    let wire = serde_json::json!({"remote_user_id": "123", "display_name": "Ada", "avatar": null});
+    let user: RemoteUser = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(user.username, None);
+    assert_eq!(serde_json::to_value(user).unwrap(), wire);
+}
+
 fn direct_chat() -> RemoteChat {
     RemoteChat {
         remote_chat_id: "chat-1".to_string(),
@@ -42,6 +50,7 @@ fn text_message() -> RemoteMessage {
         sender: Some(RemoteUser {
             remote_user_id: "user-1".to_string(),
             display_name: "Ada".to_string(),
+            username: None,
             avatar: None,
         }),
         is_own: true,

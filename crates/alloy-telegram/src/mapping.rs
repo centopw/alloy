@@ -226,6 +226,20 @@ pub(crate) fn raw_date(raw: &tl::enums::Message) -> Option<i32> {
     }
 }
 
+pub(crate) fn user_handle(user: &tl::types::User) -> Option<&str> {
+    user.username
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            user.usernames
+                .as_ref()?
+                .iter()
+                .find_map(|tl::enums::Username::Username(name)| {
+                    (name.active && !name.username.is_empty()).then_some(name.username.as_str())
+                })
+        })
+}
+
 /// Display name of a TL user: first plus last name, falling back to the username.
 fn user_full_name(user: &tl::types::User) -> String {
     let first = user.first_name.as_deref().unwrap_or_default();
@@ -235,7 +249,7 @@ fn user_full_name(user: &tl::types::User) -> String {
     if !full.is_empty() {
         return full.to_string();
     }
-    match user.username.as_deref() {
+    match user_handle(user) {
         Some(username) => format!("@{username}"),
         None => "Telegram account".to_string(),
     }
@@ -637,6 +651,8 @@ pub(crate) struct PeerEntry {
     pub chat_kind: ChatKind,
     /// Display title.
     pub title: String,
+    /// Username without @.
+    pub username: Option<String>,
     /// Avatar pointer, when the peer has a picture.
     pub avatar: Option<MediaRef>,
     /// Whether this peer is a forum: its topics are chats of their own.
@@ -648,6 +664,7 @@ impl From<PeerEntry> for RemoteUser {
         Self {
             remote_user_id: entry.id,
             display_name: entry.title,
+            username: entry.username,
             avatar: entry.avatar,
         }
     }
@@ -696,6 +713,7 @@ pub(crate) fn entry_from_user(user: &tl::enums::User) -> Option<PeerEntry> {
         kind,
         auth,
         title: user_full_name(user),
+        username: user_handle(user).map(str::to_owned),
         is_forum: false,
     })
 }
@@ -716,6 +734,7 @@ pub(crate) fn entry_from_chat(chat: &tl::enums::Chat) -> Option<PeerEntry> {
                 kind: PeerKindTag::Chat,
                 auth: 0,
                 title: group.title.clone(),
+                username: None,
                 is_forum: false,
             })
         }
@@ -729,6 +748,7 @@ pub(crate) fn entry_from_chat(chat: &tl::enums::Chat) -> Option<PeerEntry> {
                 kind: PeerKindTag::Chat,
                 auth: 0,
                 title: group.title.clone(),
+                username: None,
                 is_forum: false,
             })
         }
@@ -750,6 +770,7 @@ pub(crate) fn entry_from_chat(chat: &tl::enums::Chat) -> Option<PeerEntry> {
                     channel.access_hash.unwrap_or_default()
                 },
                 title: channel.title.clone(),
+                username: None,
                 is_forum: channel.forum,
             })
         }
@@ -767,6 +788,7 @@ pub(crate) fn entry_from_chat(chat: &tl::enums::Chat) -> Option<PeerEntry> {
                 kind: PeerKindTag::Channel,
                 auth: channel.access_hash,
                 title: channel.title.clone(),
+                username: None,
                 is_forum: false,
             })
         }
@@ -1388,6 +1410,7 @@ mod tests {
             auth: 1,
             chat_kind: ChatKind::Direct,
             title: "Ada Lovelace".to_string(),
+            username: None,
             avatar: None,
             is_forum: false,
         }
@@ -1682,6 +1705,7 @@ mod tests {
             auth: 1,
             chat_kind: ChatKind::Direct,
             title: "Ada Lovelace".to_string(),
+            username: None,
             avatar: Some(avatar_ref("u7", 5)),
             is_forum: false,
         };

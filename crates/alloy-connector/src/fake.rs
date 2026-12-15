@@ -365,6 +365,7 @@ impl Connector for FakeConnector {
         let user = RemoteUser {
             remote_user_id: remote_user_id.to_string(),
             display_name: FAKE_DISPLAY_NAME.to_string(),
+            username: None,
             avatar: None,
         };
         let mut inner = self.inner.lock().await;
@@ -1238,6 +1239,7 @@ fn fake_user() -> RemoteUser {
     RemoteUser {
         remote_user_id: FAKE_USER_ID.to_string(),
         display_name: FAKE_DISPLAY_NAME.to_string(),
+        username: None,
         avatar: None,
     }
 }
@@ -1253,6 +1255,7 @@ fn fake_profile(remote_user_id: &str) -> Option<RemoteUser> {
     Some(RemoteUser {
         remote_user_id: remote_user_id.to_string(),
         display_name: display_name.to_string(),
+        username: Some(remote_user_id.replace("-", "_")),
         avatar: None,
     })
 }

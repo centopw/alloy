@@ -1714,7 +1714,7 @@ mod tests {
             .await
             .expect("chat");
         ctx.store
-            .upsert_participant(&chat_id, "user-1", None, Some(id.clone()), None)
+            .upsert_participant(&chat_id, "user-1", None, None, Some(id.clone()), None)
             .await
             .expect("name the participant avatar");
 
@@ -1850,6 +1850,7 @@ mod tests {
             .upsert_participant(
                 &chat_id,
                 "user",
+                None,
                 None,
                 Some("user-avatar".to_string()),
                 None,

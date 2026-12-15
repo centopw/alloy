@@ -872,6 +872,7 @@ pub async fn map_messages(
                 chat_id: chat.chat_id,
                 remote_user_id: chat.remote_chat_id,
                 display_name: chat.title,
+                username: None,
                 avatar_media_id: chat.avatar_media_id,
                 role: None,
             });

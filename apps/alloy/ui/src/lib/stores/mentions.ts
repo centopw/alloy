@@ -88,6 +88,7 @@ interface MentionCandidate {
   userId: string;
   label: string;
   labelLower: string;
+  isUsername: boolean;
 }
 
 // A room's member list is the same array for every message of that room, so the names a body can
@@ -97,24 +98,48 @@ const candidateLists = new WeakMap<readonly RoomMemberDto[], MentionCandidate[]>
 function mentionCandidates(members: readonly RoomMemberDto[]): MentionCandidate[] {
   const cached = candidateLists.get(members);
   if (cached) return cached;
-  const candidates = members
-    .map((member) => {
-      const label = memberLabel(member).trim();
-      return { userId: member.user_id, label, labelLower: label.toLowerCase() };
-    })
-    .filter((candidate) => candidate.label !== '')
-    // Longest name first, so a two-word name is not cut to its first word.
-    .sort((a, b) => b.label.length - a.label.length || a.label.localeCompare(b.label));
+  const candidates: MentionCandidate[] = [];
+  for (const member of members) {
+    const label = memberLabel(member).trim();
+    const labelLower = label.toLowerCase();
+    const username = member.username?.trim().replace(/^@+/, '') ?? '';
+    const usernameLower = username.toLowerCase();
+    if (label !== '') {
+      candidates.push({
+        userId: member.user_id,
+        label,
+        labelLower,
+        isUsername: usernameLower !== '' && usernameLower === labelLower,
+      });
+    }
+    if (username !== '' && usernameLower !== labelLower) {
+      candidates.push({
+        userId: member.user_id,
+        label: username,
+        labelLower: usernameLower,
+        isUsername: true,
+      });
+    }
+  }
+  // Longest match first so a two-word display name is not cut to its first word; on a length tie,
+  // an exact username beats a display name.
+  candidates.sort(
+    (a, b) =>
+      b.label.length - a.label.length ||
+      Number(b.isUsername) - Number(a.isUsername) ||
+      a.label.localeCompare(b.label) ||
+      a.userId.localeCompare(b.userId)
+  );
   candidateLists.set(members, candidates);
   return candidates;
 }
 
 /**
- * Splits a plain body into text and `@mention` runs. Every v2 network sends mentions as plain text,
- * so a token names a room member when the text after `@` is that member's display name; names have
- * spaces, so the longest name wins ("@Lena Fischer" over "@Lena"). A token that names nobody is
- * still a mention — it is coloured — just not one that can open a profile. An `@` inside an address
- * (`a@b.com`) is never a mention.
+ * Splits a plain body (or a formatted body's text node) into text and `@mention` runs. A token
+ * names a room member when the text after `@` matches that member's display name (longest first:
+ * "@Lena Fischer" over "@Lena") or Telegram username (exact, case-insensitive). Every `@token` is
+ * still returned as a mention even when it names nobody or the roster has not loaded — coloured,
+ * just not clickable. An `@` inside an address (`a@b.com`) is never a mention.
  */
 export function mentionSegments(
   text: string,
@@ -122,11 +147,9 @@ export function mentionSegments(
 ): MentionSegment[] {
   if (text === '') return [];
   if (!text.includes('@')) return [{ kind: 'text', text }];
-  // A room whose roster has not loaded cannot say whom a token names, so nothing is chipped yet:
-  // the body is one text run and no candidate list is built. `membersOf` hands back a fresh empty
-  // array for an unloaded room, so the candidate cache could never hit here anyway.
-  if (members.length === 0) return [{ kind: 'text', text }];
-  const candidates = mentionCandidates(members);
+  // `membersOf` hands back a fresh empty array for an unloaded room, so skip the WeakMap cache
+  // when empty while still colouring `@token`s as unclickable mentions.
+  const candidates = members.length === 0 ? [] : mentionCandidates(members);
 
   const segments: MentionSegment[] = [];
   let plain = '';
@@ -177,6 +200,19 @@ export function mentionSegments(
   }
   flush();
   return segments;
+}
+
+// Only exact positive integer user IDs from Telegram inline name mentions (`tg://user?id=N`).
+const TG_USER_HREF = /^tg:\/\/user\?id=([1-9]\d*)$/i;
+
+/**
+ * Maps a Telegram inline-mention link (`tg://user?id=12345`) to the member `user_id` the engine
+ * assigns (`u12345`, matching `alloy_telegram::mapping::encode_peer`). Returns null for any other
+ * URL or scheme.
+ */
+export function telegramMentionUserId(href: string): string | null {
+  const match = TG_USER_HREF.exec(href.trim());
+  return match ? `u${match[1]}` : null;
 }
 
 /** DOM id of the picker option at `index`, for `aria-activedescendant`. */

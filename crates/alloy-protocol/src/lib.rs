@@ -685,6 +685,9 @@ pub struct RoomSummary {
 pub struct RoomMemberDto {
     pub user_id: UserId,
     pub display_name: Option<String>,
+    /// Network handle without the leading @.
+    #[serde(default)]
+    pub username: Option<String>,
     pub avatar: Option<MediaSource>,
     /// Network role name such as `"admin"` or `"owner"`; `None` for an ordinary member.
     pub role: Option<String>,

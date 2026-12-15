@@ -11,7 +11,13 @@
     timelineStore,
     transactionIdOf,
   } from '$lib/stores/timeline.svelte';
-  import { revealSpoiler, sanitizeHtml, SPOILER_SELECTOR } from '$lib/content/html';
+  import {
+    MENTION_SELECTOR,
+    MENTION_USER_ATTR,
+    revealSpoiler,
+    sanitizeHtml,
+    SPOILER_SELECTOR,
+  } from '$lib/content/html';
   import { formatDay, formatTime, isEmojiOnly, isFileName } from '$lib/content/format';
   import { prefs } from '$lib/stores/prefs.svelte';
   import { themeStore } from '$lib/theme/theme.svelte';
@@ -26,6 +32,7 @@
   import { displayNameFor } from '$lib/platform/names';
   import { joinNames } from '$lib/content/reactors';
   import { membersStore } from '$lib/stores/members.svelte';
+  import { roomsStore } from '$lib/stores/rooms.svelte';
   import { mentionSegments } from '$lib/stores/mentions';
   import { forwardStore } from '$lib/stores/forward.svelte';
   import { resolveAvatar } from '$lib/stores/avatars.svelte';
@@ -443,24 +450,41 @@
     }, 650);
   }
 
-  /** A click on a hidden spoiler reveals it; every other click follows the link rules. */
+  /** A click on a hidden spoiler reveals it; a clickable mention opens its profile card; other clicks follow link rules. */
   function onBodyClick(e: MouseEvent) {
-    const spoiler = e.target instanceof Element ? e.target.closest<HTMLElement>(SPOILER_SELECTOR) : null;
+    const target = e.target instanceof Element ? e.target : null;
+    const spoiler = target?.closest<HTMLElement>(SPOILER_SELECTOR) ?? null;
     if (spoiler && revealSpoiler(spoiler)) {
       e.preventDefault();
+      return;
+    }
+    const mention = target?.closest<HTMLElement>(MENTION_SELECTOR) ?? null;
+    const userId = mention?.getAttribute(MENTION_USER_ATTR);
+    if (mention && userId) {
+      e.preventDefault();
+      openProfileAt(userId, e, mention);
       return;
     }
     interceptLinks(e);
   }
 
-  /** Enter or Space on a focused hidden spoiler reveals it without scrolling the timeline. */
+  /** Enter or Space reveals a focused hidden spoiler or opens a focused mention's profile card. */
   function onBodyKeyDown(e: KeyboardEvent) {
     if (e.key !== 'Enter' && e.key !== ' ') return;
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    const spoiler = e.target instanceof Element ? e.target.closest<HTMLElement>(SPOILER_SELECTOR) : null;
-    if (!spoiler || spoiler.hasAttribute('data-revealed')) return;
-    e.preventDefault();
-    revealSpoiler(spoiler);
+    const target = e.target instanceof Element ? e.target : null;
+    const spoiler = target?.closest<HTMLElement>(SPOILER_SELECTOR) ?? null;
+    if (spoiler && !spoiler.hasAttribute('data-revealed')) {
+      e.preventDefault();
+      revealSpoiler(spoiler);
+      return;
+    }
+    const mention = target?.closest<HTMLElement>(MENTION_SELECTOR) ?? null;
+    const userId = mention?.getAttribute(MENTION_USER_ATTR);
+    if (mention && userId) {
+      e.preventDefault();
+      profileCard.open(userId, timelineStore.roomId, centreOf(mention));
+    }
   }
 
   /** Reaction bar and mobile quick actions of the message menu. */
@@ -529,13 +553,17 @@
     };
   }
 
+  function centreOf(el: HTMLElement): { x: number; y: number } {
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  }
+
   /** Opens a profile card at the pointer, or centred on the control when activated from the keyboard. */
-  function openProfileAt(userId: string, e: MouseEvent) {
-    let at = { x: e.clientX, y: e.clientY };
-    if (e.detail === 0) {
-      const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-      at = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    }
+  function openProfileAt(userId: string, e: MouseEvent, anchor?: HTMLElement) {
+    const at =
+      e.detail === 0
+        ? centreOf(anchor ?? (e.currentTarget as HTMLElement))
+        : { x: e.clientX, y: e.clientY };
     profileCard.open(userId, timelineStore.roomId, at);
   }
 
@@ -552,11 +580,49 @@
     timelineStore.toggleSelect(item.event_id);
   }
 
-  const html = $derived(
-    item.content.kind === 'TextMessage' && item.content.data.formatted_body
-      ? sanitizeHtml(item.content.data.formatted_body)
-      : null
-  );
+  /** Whether this row renders text containing an `@`, warranting a one-time group roster load. */
+  const hasMentionToken = $derived.by(() => {
+    const c = item.content;
+    if (c.kind === 'TextMessage') {
+      if (c.data.body.includes('@') || c.data.formatted_body?.includes('@')) return true;
+    } else if (
+      c.kind === 'Media' &&
+      c.data.media_kind === 'image' &&
+      c.data.body &&
+      !isFileName(c.data.body) &&
+      c.data.body.includes('@')
+    ) {
+      return true;
+    }
+    const reply = item.reply_to?.content;
+    if (reply?.kind === 'TextMessage') {
+      return reply.data.body.includes('@') || Boolean(reply.data.formatted_body?.includes('@'));
+    }
+    return false;
+  });
+
+  const isGroupChat = $derived.by(() => {
+    const roomId = timelineStore.roomId;
+    if (!roomId) return false;
+    const room =
+      roomsStore.active?.id === roomId
+        ? roomsStore.active
+        : roomsStore.rooms.find((r) => r.id === roomId);
+    return Boolean(room && !room.is_direct && (room.kind === undefined || room.kind === 'group'));
+  });
+
+  $effect(() => {
+    const roomId = timelineStore.roomId;
+    if (!roomId || !hasMentionToken || !isGroupChat) return;
+    void membersStore.loadForMentions?.(roomId, true);
+  });
+
+  const html = $derived.by(() => {
+    if (item.content.kind !== 'TextMessage' || !item.content.data.formatted_body) return null;
+    const formatted = item.content.data.formatted_body;
+    const members = formatted.includes('@') ? membersStore.membersOf(timelineStore.roomId) : [];
+    return sanitizeHtml(formatted, members);
+  });
 
   /**
    * Block-level HTML endings (quotes, code blocks, paragraphs, lists, tables, rules) keep the
@@ -679,7 +745,7 @@
        and `@token`s. A token that names a member of this room opens their profile card, exactly as
        their avatar does; a token that names nobody is still a mention, just not a control. Rendered
        as nodes, never as HTML: nothing in a body can become markup. -->
-  {#each mentionSegments(body, membersStore.membersOf(timelineStore.roomId)) as segment}
+  {#each mentionSegments(body, body.includes('@') ? membersStore.membersOf(timelineStore.roomId) : []) as segment}
     {#if segment.kind === 'text'}
       {segment.text}
     {:else if segment.userId}
@@ -1214,15 +1280,15 @@
     font-weight: var(--alloy-typography-weight-medium);
     text-decoration: none;
   }
-  .body button:global(.alloy-pill) {
+  .body :global(button.alloy-pill) {
     cursor: pointer;
   }
   @media (hover: hover) {
-    .body button:global(.alloy-pill):hover {
+    .body :global(button.alloy-pill:hover) {
       filter: brightness(1.08);
     }
   }
-  .body button:global(.alloy-pill):focus-visible {
+  .body :global(button.alloy-pill:focus-visible) {
     outline: 2px solid var(--alloy-color-accent-primary);
     outline-offset: 2px;
   }
@@ -1239,7 +1305,8 @@
     text-decoration-color: transparent;
     text-shadow: 0 0 8px var(--alloy-color-text-primary);
   }
-  .body.html :global(span[data-mx-spoiler]:not([data-revealed])) :global(a) {
+  .body.html :global(span[data-mx-spoiler]:not([data-revealed])) :global(a),
+  .body.html :global(span[data-mx-spoiler]:not([data-revealed])) :global(button) {
     pointer-events: none;
   }
   .body.html :global(span[data-mx-spoiler]:focus-visible) {

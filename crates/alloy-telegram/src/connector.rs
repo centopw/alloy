@@ -1591,6 +1591,10 @@ impl Connector for TelegramConnector {
         Ok(RemoteUser {
             remote_user_id: profile.remote_user_id,
             display_name: profile.display_name,
+            username: match &myself {
+                tl::enums::User::User(user) => mapping::user_handle(user).map(str::to_owned),
+                _ => None,
+            },
             avatar: profile.avatar,
         })
     }
@@ -3274,6 +3278,36 @@ mod tests {
             linked_community_id: None,
         }
         .into()
+    }
+
+    #[test]
+    fn user_mapping_prefers_primary_then_first_active_username() {
+        let tl::enums::User::User(mut user) = sample_user() else {
+            unreachable!()
+        };
+        let alias = |name: &str, active| {
+            tl::types::Username {
+                editable: false,
+                active,
+                deletable: false,
+                expired: false,
+                username: name.to_owned(),
+            }
+            .into()
+        };
+        user.usernames = Some(vec![
+            alias("old", false),
+            alias("first", true),
+            alias("second", true),
+        ]);
+        let mapped = |user: &tl::types::User| {
+            RemoteUser::from(mapping::entry_from_user(&user.clone().into()).expect("user")).username
+        };
+        assert_eq!(mapped(&user).as_deref(), Some("ada"));
+        user.username = None;
+        assert_eq!(mapped(&user).as_deref(), Some("first"));
+        user.username = Some(String::new());
+        assert_eq!(mapped(&user).as_deref(), Some("first"));
     }
 
     #[tokio::test]
