@@ -8,6 +8,8 @@
 
 export const LIST_INDENT = '  ';
 
+export type ListKind = 'bullet' | 'ordered';
+
 export interface ListEditResult {
   text: string;
   /** Selection start after the edit. */
@@ -109,6 +111,86 @@ export function indentListLines(
   });
 
   if (!changed) return null;
+
+  const nextText = text.slice(0, blockStart) + updated.join('\n') + text.slice(blockEnd);
+  return {
+    text: nextText,
+    start: from + deltaFrom,
+    end: to + deltaTo,
+  };
+}
+
+/**
+ * Toggles a bulleted (`- `) or numbered (`1. `) list prefix on every line touched by `start`..`end`.
+ *
+ * - If every target line already uses `kind`, its list marker is removed (indentation stays).
+ * - If a target line uses the other list kind, its marker is converted in place.
+ * - Multi-line selections leave blank lines untouched; a single empty line starts a new item so
+ *   the user can begin typing right after the marker.
+ */
+export function toggleListLines(
+  text: string,
+  start: number,
+  end: number,
+  kind: ListKind,
+): ListEditResult {
+  const from = Math.max(0, Math.min(start, end));
+  const to = Math.min(text.length, Math.max(start, end));
+
+  const blockStart = text.lastIndexOf('\n', from - 1) + 1;
+  const blockEnd =
+    to > from && text[to - 1] === '\n'
+      ? to - 1
+      : (() => {
+          const nl = text.indexOf('\n', to);
+          return nl === -1 ? text.length : nl;
+        })();
+
+  const lines = text.slice(blockStart, blockEnd).split('\n');
+  const parsedLines = lines.map((line) => parseListLine(line));
+  const targetIndices = lines
+    .map((line, idx) => (lines.length === 1 || line.trim().length > 0 ? idx : -1))
+    .filter((idx) => idx >= 0);
+
+  const isTargetKind = (p: ParsedListLine | null) =>
+    kind === 'bullet' ? p?.bullet !== undefined : p?.number !== undefined;
+  const removing =
+    targetIndices.length > 0 && targetIndices.every((idx) => isTargetKind(parsedLines[idx]));
+
+  let cursor = blockStart;
+  let deltaFrom = 0;
+  let deltaTo = 0;
+  let itemNum = 1;
+
+  const updated = lines.map((line, idx) => {
+    const origLineStart = cursor;
+    cursor += line.length + 1;
+    if (!targetIndices.includes(idx)) return line;
+
+    const parsed = parsedLines[idx];
+    if (removing && parsed) {
+      const markerStart = origLineStart + parsed.indent.length;
+      const markerLen = parsed.contentOffset - parsed.indent.length;
+      deltaFrom += offsetDelta(from, markerStart, markerLen, 0);
+      deltaTo += offsetDelta(to, markerStart, markerLen, 0);
+      return parsed.indent + parsed.content;
+    }
+
+    const nextMarker = kind === 'bullet' ? '- ' : `${itemNum++}. `;
+    if (parsed) {
+      const markerStart = origLineStart + parsed.indent.length;
+      const oldMarkerLen = parsed.contentOffset - parsed.indent.length;
+      deltaFrom += offsetDelta(from, markerStart, oldMarkerLen, nextMarker.length);
+      deltaTo += offsetDelta(to, markerStart, oldMarkerLen, nextMarker.length);
+      return parsed.indent + nextMarker + parsed.content;
+    }
+
+    const lead = /^ */.exec(line)?.[0] ?? '';
+    const insertAt = origLineStart + lead.length;
+    deltaFrom += offsetDelta(from, insertAt, 0, nextMarker.length);
+    deltaTo += offsetDelta(to, insertAt, 0, nextMarker.length);
+    return lead + nextMarker + line.slice(lead.length);
+  });
 
   const nextText = text.slice(0, blockStart) + updated.join('\n') + text.slice(blockEnd);
   return {

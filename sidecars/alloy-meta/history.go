@@ -244,9 +244,9 @@ func historyPinError(err error) *WireError {
 }
 
 // backfillArchive pages an encrypted chat backwards through Meta's encrypted archive. The archive
-// ranges by timestamp, not by Alloy's message-id cursor, so Before is parsed back to the timestamp
-// its message id encodes (the same encoding the live backfill uses) and the returned cursor is a
-// message id carrying the archive's next timestamp.
+// ranges by timestamp, not by Alloy's message-id cursor, so Before is resolved to a timestamp, the
+// way the live backfill resolves its anchor, and the returned cursor is a message id carrying the
+// archive's next timestamp.
 func (m *Messenger) backfillArchive(ctx context.Context, params BackfillParams, jid waTypes.JID, limit int) (any, *WireError) {
 	m.mu.Lock()
 	cli := m.cli
@@ -270,7 +270,7 @@ func (m *Messenger) backfillArchive(ctx context.Context, params BackfillParams, 
 		return nil, errNotSupported("backfill")
 	}
 
-	refTS, werr := m.archiveReference(params.Before)
+	refTS, werr := m.archiveReference(params.Before, params.BeforeSentAt)
 	if werr != nil {
 		return nil, werr
 	}
@@ -285,7 +285,7 @@ func (m *Messenger) backfillArchive(ctx context.Context, params BackfillParams, 
 	}
 	page, err := transport.FetchMessages(ctx, device, threadID, true, refTS, limit)
 	if err != nil {
-		return archiveFetchFailure(err), nil
+		return archiveFetchFailure(err)
 	}
 	extended := false
 	m.historyMu.Lock()
@@ -328,18 +328,11 @@ func (m *Messenger) backfillArchive(ctx context.Context, params BackfillParams, 
 
 // archiveReference resolves the page anchor. The first page starts just in the future, as
 // upstream does, so the newest archived message is included.
-func (m *Messenger) archiveReference(before *string) (int64, *WireError) {
+func (m *Messenger) archiveReference(before *string, beforeSentAt *int64) (int64, *WireError) {
 	if before == nil {
 		return time.Now().Add(time.Minute).UnixMilli(), nil
 	}
-	if ts, err := methods.ParseMessageID(*before); err == nil {
-		return ts, nil
-	}
-	var ts int64
-	if err := m.fillReferenceFromIndex(*before, &ts); err != nil {
-		return 0, errInvalidInput("unknown message id " + strconv.Quote(*before))
-	}
-	return ts, nil
+	return m.anchorTime(*before, beforeSentAt)
 }
 
 // archiveCursorID renders an archive timestamp as a message id, which is the cursor shape Alloy
@@ -350,15 +343,16 @@ func archiveCursorID(ts int64) string {
 
 // archiveFetchFailure keeps unavailable history honest. A missing thread, a mailbox that is gone,
 // and a response from a different backup are not errors the host can act on: they mean there is no
-// more history to page. Anything else is a real failure.
-func archiveFetchFailure(err error) any {
+// more history to page. Anything else is a real failure, returned in the error slot so the host
+// reads it as one instead of receiving an error object dressed up as a successful page.
+func archiveFetchFailure(err error) (any, *WireError) {
 	message := err.Error()
 	switch {
 	case strings.Contains(message, "archive thread was not found"),
 		strings.Contains(message, "archive is no longer available"),
 		strings.Contains(message, "belongs to a different backup"):
-		return MessagePage{Items: []RemoteMessage{}, NextCursor: nil}
+		return MessagePage{Items: []RemoteMessage{}, NextCursor: nil}, nil
 	default:
-		return errProtocol(message)
+		return nil, errProtocol(message)
 	}
 }

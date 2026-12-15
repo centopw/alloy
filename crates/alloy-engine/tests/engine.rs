@@ -1274,6 +1274,8 @@ async fn room_members_come_from_the_network() {
     let EngineResponse::RoomMembers { members } = response else {
         panic!("unexpected response: {response:?}")
     };
+    assert_eq!(members[0].username.as_deref(), Some("fake_user_charles"));
+    assert_eq!(members[1].username, None);
     let listed: Vec<(&str, Option<&str>, Option<&str>)> = members
         .iter()
         .map(|member| {

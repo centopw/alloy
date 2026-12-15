@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use alloy_connector::fake::{FAKE_CODE, FakeConnector};
 use alloy_connector::{
-    Capabilities, ChatKind, Connector, ConnectorError, ConnectorEvent, LoginInput, LoginStep,
-    MediaRef, MessageKind, Network as ConnectorNetwork, OutgoingMessage, Page, RemoteChat,
-    RemoteMessage, RemoteUser, SendAck, SessionBlob,
+    BackfillAnchor, Capabilities, ChatKind, Connector, ConnectorError, ConnectorEvent, LoginInput,
+    LoginStep, MediaRef, MessageKind, Network as ConnectorNetwork, OutgoingMessage, Page,
+    RemoteChat, RemoteMessage, RemoteUser, SendAck, SessionBlob,
 };
 use alloy_engine::accounts::{AccountRuntime, start_stored_account};
 use alloy_engine::factory::ConnectorFactory;
@@ -203,10 +203,12 @@ impl Connector for ScriptedConnector {
     async fn backfill(
         &self,
         remote_chat_id: &str,
-        before: Option<String>,
+        before: Option<BackfillAnchor>,
         limit: usize,
     ) -> Result<Page<RemoteMessage>, ConnectorError> {
-        Ok(self.script.backfill(remote_chat_id, before, limit))
+        Ok(self
+            .script
+            .backfill(remote_chat_id, before.map(|a| a.remote_msg_id), limit))
     }
 
     async fn send(&self, message: OutgoingMessage) -> Result<SendAck, ConnectorError> {
@@ -660,6 +662,40 @@ async fn a_first_start_crawls_every_chat_list_page() {
         chat_list_calls(&harness.script.take_calls()),
         [None],
         "a restart reads the first page and stops there: it repeats the store"
+    );
+    runtime.abort_tasks();
+}
+
+#[tokio::test]
+async fn restart_refreshes_titles_on_a_covered_page_without_chasing_stale_titles() {
+    let mut harness = Harness::new();
+    for (id, title, activity) in [
+        ("e2ee:1", "username", 500),
+        ("chat-b", "B", 400),
+        ("e2ee:2", "username", 300),
+        ("chat-d", "D", 200),
+        ("chat-e", "E", 100),
+    ] {
+        harness.script.add_chat(chat(id, title, activity));
+    }
+    harness.login().await;
+    harness.script.take_calls();
+    harness.script.add_chat(chat("e2ee:1", "Ada", 500));
+    harness.script.add_chat(chat("e2ee:2", "Grace", 300));
+
+    let runtime = harness.restart().await;
+    assert_eq!(
+        chat_list_calls(&harness.script.take_calls()),
+        [None],
+        "a stale title beyond the covered first page does not extend the crawl"
+    );
+    assert_eq!(
+        harness.chat_record("e2ee:1").await.title.as_deref(),
+        Some("Ada")
+    );
+    assert_eq!(
+        harness.chat_record("e2ee:2").await.title.as_deref(),
+        Some("username")
     );
     runtime.abort_tasks();
 }

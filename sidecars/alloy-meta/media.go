@@ -234,7 +234,13 @@ func (m *Messenger) fetchMedia(ctx context.Context, params json.RawMessage) (any
 		if err != nil {
 			return nil, errInvalidInput(err.Error())
 		}
-		return m.fetchE2EEMedia(ctx, ref, p.DestPath, limit)
+		// fetchE2EEMedia counts bytes in a uint64: returning it straight into the any result would
+		// box a zero into the frame next to a failure, which the host refuses as a protocol break.
+		written, werr := m.fetchE2EEMedia(ctx, ref, p.DestPath, limit)
+		if werr != nil {
+			return nil, werr
+		}
+		return written, nil
 	}
 	if !isHTTPURL(p.Media.RemoteRef) {
 		return nil, errInvalidInput("media reference is not a URL")

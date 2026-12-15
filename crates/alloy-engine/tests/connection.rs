@@ -13,9 +13,9 @@ use std::time::{Duration, SystemTime};
 
 use alloy_connector::fake::{FAKE_CODE, FAKE_USER_ID, FakeConnector};
 use alloy_connector::{
-    Capabilities, ConnectionState, Connector, ConnectorError, ConnectorEvent, LoginInput,
-    LoginStep, MediaRef, Network, OutgoingMessage, Page, RemoteChat, RemoteMessage, RemoteUser,
-    SendAck, SessionBlob,
+    BackfillAnchor, Capabilities, ConnectionState, Connector, ConnectorError, ConnectorEvent,
+    LoginInput, LoginStep, MediaRef, Network, OutgoingMessage, Page, RemoteChat, RemoteMessage,
+    RemoteUser, SendAck, SessionBlob,
 };
 use alloy_engine::accounts::RetryPolicy;
 use alloy_engine::factory::ConnectorFactory;
@@ -145,7 +145,7 @@ impl Connector for ScriptedConnector {
     async fn backfill(
         &self,
         remote_chat_id: &str,
-        before: Option<String>,
+        before: Option<BackfillAnchor>,
         limit: usize,
     ) -> Result<Page<RemoteMessage>, ConnectorError> {
         self.inner.backfill(remote_chat_id, before, limit).await

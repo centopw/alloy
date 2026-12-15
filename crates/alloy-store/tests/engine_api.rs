@@ -199,6 +199,7 @@ async fn participants_upsert_partial_updates_and_list_stably() {
             &chat_id,
             "u1",
             Some("Ana".to_owned()),
+            Some("ana_1".to_owned()),
             None,
             Some("admin".to_owned()),
         )
@@ -210,6 +211,7 @@ async fn participants_upsert_partial_updates_and_list_stably() {
         .upsert_participant(
             &chat_id,
             "u1",
+            None,
             None,
             Some("avatar-media".to_owned()),
             Some("owner".to_owned()),
@@ -225,7 +227,7 @@ async fn participants_upsert_partial_updates_and_list_stably() {
     assert_eq!(updated.role.as_deref(), Some("owner"));
 
     store
-        .upsert_participant(&chat_id, "u2", Some("Bob".to_owned()), None, None)
+        .upsert_participant(&chat_id, "u2", Some("Bob".to_owned()), None, None, None)
         .await
         .expect("insert second participant");
 
@@ -241,6 +243,8 @@ async fn participants_upsert_partial_updates_and_list_stably() {
         vec!["u1", "u2"]
     );
     assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].username.as_deref(), Some("ana_1"));
+    assert_eq!(listed[1].username, None);
 
     let found = store
         .get_participant(&chat_id, "u2")
@@ -264,7 +268,7 @@ async fn participants_upsert_partial_updates_and_list_stably() {
     );
     assert!(matches!(
         store
-            .upsert_participant("no-such-chat", "u1", None, None, None)
+            .upsert_participant("no-such-chat", "u1", None, None, None, None)
             .await,
         Err(StoreError::NotFound("chat"))
     ));

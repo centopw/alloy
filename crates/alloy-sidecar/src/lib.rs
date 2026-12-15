@@ -54,9 +54,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use alloy_connector::{
-    Capabilities, Connector, ConnectorError, ConnectorEvent, HistoryEnrolment, HistoryPin,
-    LoginFailure, LoginInput, LoginStep, MediaRef, Network, OutgoingMessage, Page, RemoteChat,
-    RemoteMember, RemoteMessage, RemoteUser, SendAck, SessionBlob,
+    BackfillAnchor, Capabilities, Connector, ConnectorError, ConnectorEvent, HistoryEnrolment,
+    HistoryPin, LoginFailure, LoginInput, LoginStep, MediaRef, Network, OutgoingMessage, Page,
+    RemoteChat, RemoteMember, RemoteMessage, RemoteUser, SendAck, SessionBlob,
 };
 use async_trait::async_trait;
 use serde_json::json;
@@ -190,14 +190,10 @@ impl Connector for SidecarConnector {
     async fn backfill(
         &self,
         remote_chat_id: &str,
-        before: Option<String>,
+        before: Option<BackfillAnchor>,
         limit: usize,
     ) -> Result<Page<RemoteMessage>, ConnectorError> {
-        let params = json!({
-            "remote_chat_id": remote_chat_id,
-            "before": before,
-            "limit": limit,
-        });
+        let params = backfill_params(remote_chat_id, before, limit);
         self.runtime.call("backfill", params).await
     }
 
@@ -358,5 +354,48 @@ fn login_failure(error: ConnectorError) -> LoginFailure {
         ConnectorError::PinBackupUnavailable
         | ConnectorError::PinRejected { .. }
         | ConnectorError::PinLockedOut => LoginFailure::NotSupported,
+    }
+}
+
+fn backfill_params(
+    remote_chat_id: &str,
+    before: Option<BackfillAnchor>,
+    limit: usize,
+) -> serde_json::Value {
+    let mut params = json!({
+        "remote_chat_id": remote_chat_id,
+        "before": before.as_ref().map(|anchor| &anchor.remote_msg_id),
+        "limit": limit,
+    });
+    if let Some(sent_at) = before.and_then(|anchor| anchor.sent_at) {
+        params["before_sent_at"] = json!(sent_at);
+    }
+    params
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backfill_only_sends_known_anchor_time() {
+        let anchor = |sent_at| {
+            Some(BackfillAnchor {
+                remote_msg_id: "7537762911767253070".into(),
+                sent_at,
+            })
+        };
+        assert_eq!(
+            backfill_params("e2ee:1", anchor(Some(1700000000123)), 10),
+            json!({"remote_chat_id":"e2ee:1","before":"7537762911767253070","before_sent_at":1700000000123_i64,"limit":10})
+        );
+        assert_eq!(
+            backfill_params("chat", anchor(None), 10),
+            json!({"remote_chat_id":"chat","before":"7537762911767253070","limit":10})
+        );
+        assert_eq!(
+            backfill_params("chat", None, 10),
+            json!({"remote_chat_id":"chat","before":null,"limit":10})
+        );
     }
 }

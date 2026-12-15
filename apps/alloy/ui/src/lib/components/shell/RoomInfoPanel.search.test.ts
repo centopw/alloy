@@ -238,6 +238,22 @@ describe('RoomInfoPanel search', () => {
     expect(status).toContain(t('room-info-panel-search-results-count', { count: 4 }));
   });
 
+  it('offers exactly one clear control, and it sits inside the field', async () => {
+    const { target } = renderOnce();
+    await type(target, 'report');
+
+    const clears = target.querySelectorAll<HTMLButtonElement>(
+      `button[title="${t('room-info-panel-search-clear')}"]`
+    );
+    expect(clears).toHaveLength(1);
+    // Inside the field's own row: no second × beside it doing the same job.
+    // Both the field and the × sit in the field's own box, so no second control is a sibling of it.
+    const box = searchField(target).closest('.search-box');
+    expect(box).not.toBeNull();
+    expect(clears[0].closest('.search-box')).toBe(box);
+    expect(target.querySelectorAll('.search-row > *')).toHaveLength(1);
+  });
+
   it('returns to the tab when the field is cleared', async () => {
     const onsearchclear = vi.fn();
     const { target } = renderOnce({ onsearchclear });

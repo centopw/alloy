@@ -9,12 +9,20 @@ use alloy_connector::fake::{
     FAKE_TOPIC_GENERAL, FAKE_TOPIC_RELEASE_NOTES, FAKE_USER_ID, FakeConnector, MAX_PINNED_CHATS,
 };
 use alloy_connector::{
-    ChallengeKind, ChatKind, CodeChannel, ConnectionState, Connector, ConnectorError,
-    ConnectorEvent, Frame, LoginAlternative, LoginFailure, LoginInput, LoginStep, MediaRef,
-    MessageKind, Network, OutgoingMessage, PROTOCOL_VERSION, RemoteChat, RemoteMessage, RemoteUser,
-    SessionBlob, decode_frame, encode_frame,
+    BackfillAnchor, ChallengeKind, ChatKind, CodeChannel, ConnectionState, Connector,
+    ConnectorError, ConnectorEvent, Frame, LoginAlternative, LoginFailure, LoginInput, LoginStep,
+    MediaRef, MessageKind, Network, OutgoingMessage, PROTOCOL_VERSION, RemoteChat, RemoteMessage,
+    RemoteUser, SessionBlob, decode_frame, encode_frame,
 };
 use tokio::sync::mpsc::Receiver;
+
+#[test]
+fn messenger_user_without_username_round_trips() {
+    let wire = serde_json::json!({"remote_user_id": "123", "display_name": "Ada", "avatar": null});
+    let user: RemoteUser = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(user.username, None);
+    assert_eq!(serde_json::to_value(user).unwrap(), wire);
+}
 
 fn direct_chat() -> RemoteChat {
     RemoteChat {
@@ -42,6 +50,7 @@ fn text_message() -> RemoteMessage {
         sender: Some(RemoteUser {
             remote_user_id: "user-1".to_string(),
             display_name: "Ada".to_string(),
+            username: None,
             avatar: None,
         }),
         is_own: true,
@@ -731,7 +740,12 @@ async fn backfill_pagination_covers_every_seeded_message_exactly_once() {
             assert!(page.items.len() <= 2);
             paged.extend(page.items);
             match page.next_cursor {
-                Some(next) => cursor = Some(next),
+                Some(next) => {
+                    cursor = Some(BackfillAnchor {
+                        remote_msg_id: next,
+                        sent_at: None,
+                    })
+                }
                 None => break,
             }
         }

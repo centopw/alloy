@@ -36,8 +36,8 @@ use std::sync::Arc;
 
 use alloy_connector::fake::FakeConnector;
 use alloy_connector::{
-    ConnectionState, Connector, ConnectorError, ConnectorEvent, Frame, LoginInput, MediaRef,
-    OutgoingMessage, PROTOCOL_VERSION, SessionBlob, decode_frame, encode_frame,
+    BackfillAnchor, ConnectionState, Connector, ConnectorError, ConnectorEvent, Frame, LoginInput,
+    MediaRef, OutgoingMessage, PROTOCOL_VERSION, SessionBlob, decode_frame, encode_frame,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -385,7 +385,14 @@ async fn dispatch(
             let params = read_params::<BackfillParams>(params)?;
             encode_result(
                 connector
-                    .backfill(&params.remote_chat_id, params.before, params.limit)
+                    .backfill(
+                        &params.remote_chat_id,
+                        params.before.map(|remote_msg_id| BackfillAnchor {
+                            remote_msg_id,
+                            sent_at: params.before_sent_at,
+                        }),
+                        params.limit,
+                    )
                     .await?,
             )
         }
@@ -513,6 +520,7 @@ struct ListMembersParams {
 struct BackfillParams {
     remote_chat_id: String,
     before: Option<String>,
+    before_sent_at: Option<i64>,
     limit: usize,
 }
 

@@ -42,7 +42,9 @@
   const excerptHtml = $derived.by(() => {
     if (isUnavailable || !replyTo || replyTo.content.kind !== 'TextMessage') return null;
     const formatted = replyTo.content.data.formatted_body;
-    return formatted ? sanitizeQuoteHtml(formatted) : null;
+    if (!formatted) return null;
+    const members = formatted.includes('@') ? membersStore.membersOf(roomId) : [];
+    return sanitizeQuoteHtml(formatted, members);
   });
 
   const isInteractive = $derived(
@@ -80,7 +82,7 @@
     <!-- A mention in the quoted text is a person, not a URL. It keeps the chip and its colour, but
          not the click: the quote is itself the control that jumps to the original, and a control
          inside a control is neither valid nor operable. -->
-    {#each mentionSegments(excerptText, membersStore.membersOf(roomId)) as segment}
+    {#each mentionSegments(excerptText, excerptText.includes('@') ? membersStore.membersOf(roomId) : []) as segment}
       {#if segment.kind === 'text'}
         {segment.text}
       {:else}
@@ -93,103 +95,43 @@
 {#if isInteractive}
   <button
     type="button"
-    class="reply-quote interactive"
+    class="alloy-quote reply-quote interactive"
+    class:alloy-quote--own={inOwnBubble}
     class:own-bubble={inOwnBubble}
-    style="--quote-border-color: {userColor};"
+    style="--alloy-quote-color: {userColor};"
     onclick={jump}
   >
     {#if senderName}
-      <span class="sender" style="color: {userColor};">{senderName}</span>
+      <span class="alloy-quote-sender sender">{senderName}</span>
     {/if}
-    <span class="excerpt" class:unavailable={isUnavailable}>{@render excerptBody()}</span>
-    <span class="sr-only">, {t('reply-quote-jump-action')}</span>
+    <span class="alloy-quote-excerpt excerpt" class:unavailable={isUnavailable}>{@render excerptBody()}</span>
+    <!-- Names both the action and whose message it lands on, so the control is not one of several
+         identical "Jump to original message" buttons in a thread. -->
+    <span class="sr-only">
+      , {senderName
+        ? t('reply-quote-jump-to-message', { name: senderName })
+        : t('reply-quote-jump-action')}
+    </span>
   </button>
 {:else}
   <div
-    class="reply-quote"
+    class="alloy-quote reply-quote"
+    class:alloy-quote--own={inOwnBubble}
     class:own-bubble={inOwnBubble}
-    style="--quote-border-color: {userColor};"
+    style="--alloy-quote-color: {userColor};"
   >
     {#if senderName}
-      <span class="sender" style="color: {userColor};">{senderName}</span>
+      <span class="alloy-quote-sender sender">{senderName}</span>
     {/if}
-    <span class="excerpt" class:unavailable={isUnavailable}>{@render excerptBody()}</span>
+    <span class="alloy-quote-excerpt excerpt" class:unavailable={isUnavailable}>{@render excerptBody()}</span>
   </div>
 {/if}
 
 <style>
-  /* Telegram's reply block: one compact plate at the top of the bubble, a 3px spine in the quoted
-     sender's colour, their name on the first line, the quoted text on one line. It is never a
-     second bubble: the reply the user reads is the only surface. */
-  .reply-quote {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    width: 100%;
-    min-width: 0;
-    max-width: 100%;
-    box-sizing: border-box;
-    text-align: start;
-    padding: var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
-    border: 0;
-    border-left: 3px solid var(--quote-border-color, var(--alloy-color-border-prominent));
-    border-radius: var(--alloy-radii-sm);
-    background: color-mix(
-      in srgb,
-      var(--quote-border-color, var(--alloy-color-border-prominent)) 10%,
-      transparent
-    );
-    font: inherit;
-    color: inherit;
-    text-decoration: none;
-  }
-
-  .sender {
-    display: block;
-    max-width: 100%;
-    font-size: var(--alloy-typography-size-xs);
-    font-weight: var(--alloy-typography-weight-semibold);
-    line-height: var(--alloy-typography-line-height-tight);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /* One line of the quoted text: a reply preview, not a second reading of the original. */
-  .excerpt {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 1;
-    line-clamp: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    font-size: var(--alloy-typography-size-sm);
-    line-height: var(--alloy-typography-line-height-normal);
-    color: var(--alloy-color-text-secondary);
-    word-break: break-word;
-    overflow-wrap: anywhere;
-  }
-
+  /* Visual anatomy lives in `.alloy-quote` (`layout.css`), shared with the composer reply banner.
+     Only interactive states, unavailable formatting and embedded mention pills belong here. */
   .excerpt.unavailable {
     font-style: italic;
-  }
-
-  /* Inside the sender's own bubble the plate is drawn from the bubble's own text colour: a tint of
-     the canvas over copper reads as a hole, and an arbitrary sender colour can lose its contrast. */
-  .reply-quote.own-bubble {
-    background: color-mix(in srgb, var(--alloy-color-bubble-own-text) 12%, transparent);
-    border-left-color: color-mix(
-      in srgb,
-      var(--alloy-color-bubble-own-text) 55%,
-      var(--quote-border-color)
-    );
-  }
-  .reply-quote.own-bubble .sender {
-    color: var(--alloy-color-bubble-own-text);
-  }
-  .reply-quote.own-bubble .excerpt {
-    color: color-mix(in srgb, var(--alloy-color-bubble-own-text) 82%, transparent);
   }
 
   /* A mention in the quoted text is a person, not a URL: the same chip the message body draws, so a
@@ -212,12 +154,16 @@
     .reply-quote.interactive:hover {
       background: color-mix(
         in srgb,
-        var(--quote-border-color, var(--alloy-color-border-prominent)) 18%,
+        var(--alloy-quote-color, var(--alloy-color-border-prominent)) 14%,
         transparent
       );
     }
     .reply-quote.interactive.own-bubble:hover {
-      background: color-mix(in srgb, var(--alloy-color-bubble-own-text) 20%, transparent);
+      background: color-mix(
+        in srgb,
+        var(--alloy-color-bubble-own-text) 14%,
+        var(--alloy-color-bubble-own-background)
+      );
     }
   }
 

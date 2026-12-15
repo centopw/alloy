@@ -11,6 +11,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use alloy_connector::BackfillAnchor;
 use alloy_protocol::{
     AccountId, EngineEvent, EventId, HistoryLimit, MediaSource, NotificationCount, ReactionSummary,
     RoomId, RoomSummary, SubscriptionId, TimelineItemContent, TimelineItemDto, TimelineItemPreview,
@@ -871,6 +872,7 @@ pub async fn map_messages(
                 chat_id: chat.chat_id,
                 remote_user_id: chat.remote_chat_id,
                 display_name: chat.title,
+                username: None,
                 avatar_media_id: chat.avatar_media_id,
                 role: None,
             });
@@ -1236,7 +1238,7 @@ pub async fn paginate_backwards(
     // `None` means the store already had older rows, so the network is not asked. `Some(anchor)`
     // means ask it: page before this remote message, or — for a chat both the window and the
     // store have never held — ask for its newest page with no anchor at all.
-    let anchor: Option<Option<String>> = if !older.is_empty() {
+    let anchor = if !older.is_empty() {
         None
     } else if let Some(event_id) = &oldest {
         // A local message with no remote id cannot be paged before: the network has nothing to
@@ -1246,7 +1248,12 @@ pub async fn paginate_backwards(
             .get_message(&event_id.0)
             .await
             .map_err(map_store)?
-            .and_then(|record| record.remote_msg_id)
+            .and_then(|record| {
+                record.remote_msg_id.map(|remote_msg_id| BackfillAnchor {
+                    remote_msg_id,
+                    sent_at: Some(record.sent_at),
+                })
+            })
             .map(Some)
     } else {
         Some(None)

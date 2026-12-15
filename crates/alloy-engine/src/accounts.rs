@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use alloy_connector::{
-    Capabilities, Connector, ConnectorError, ConnectorEvent, RemoteChat, SessionBlob,
+    BackfillAnchor, Capabilities, Connector, ConnectorError, ConnectorEvent, RemoteChat,
+    SessionBlob,
 };
 use alloy_protocol::{
     Account as AccountDto, AccountId, ConnectionStatus as ConnectionStatusDto, EngineEvent,
@@ -1401,8 +1402,8 @@ impl StoredChats {
         Self { activity }
     }
 
-    /// Whether the store already holds this chat at this activity or newer: nothing on this row
-    /// moved, so applying it again changes nothing and its topics need no re-read.
+    /// Whether the store already holds this chat at this activity or newer. A covered page
+    /// ends the crawl, but every fetched row still applies so titles can change at the same activity.
     fn covers(&self, chat: &RemoteChat) -> bool {
         matches!(
             self.activity.get(&chat.remote_chat_id),
@@ -1497,7 +1498,7 @@ pub(crate) async fn repair_archive_media(ctx: &EngineContext, runtime: &AccountR
 
     let mut all_completed = true;
     'chats: for chat in chats {
-        let mut cursor: Option<String> = None;
+        let mut cursor = None;
         let mut pages = 0;
         loop {
             let page = match runtime
@@ -1533,7 +1534,14 @@ pub(crate) async fn repair_archive_media(ctx: &EngineContext, runtime: &AccountR
                 .map(|message| message.sent_at)
                 .min()
                 .unwrap_or(chat.oldest_sent_at);
-            let next_cursor = page.next_cursor;
+            let next_cursor = page.next_cursor.map(|remote_msg_id| BackfillAnchor {
+                sent_at: page
+                    .items
+                    .iter()
+                    .find(|m| m.remote_msg_id == remote_msg_id)
+                    .map(|m| m.sent_at),
+                remote_msg_id,
+            });
             // `apply_messages_batch` emits the room list and timeline change once for the page,
             // so repaired messages become visible as soon as the page lands.
             if let Err(err) =

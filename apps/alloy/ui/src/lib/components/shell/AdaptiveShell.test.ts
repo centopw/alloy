@@ -43,9 +43,21 @@ vi.mock('$lib/stores/prefs.svelte', () => ({
     roomSort: 'activity',
     roomListPreviews: true,
     typeToFocus: false,
+    enterToSend: true,
+    sendTyping: false,
+    showTyping: true,
+    announceMessages: false,
+    jumpToBottomOnSend: true,
+    messageLayout: 'bubbles',
+    timeFormat: '24h',
+    showReadReceipts: true,
+    bigEmoji: false,
+    quickReactions: [],
+    backgroundFor: () => null,
     load: vi.fn(async () => {}),
     set: vi.fn(),
   },
+  backgroundUrl: vi.fn(async () => null),
   installPrefsEffects: () => () => {},
   registerFlushHandler: vi.fn(),
 }));
@@ -57,7 +69,16 @@ vi.mock('$lib/stores/tags.svelte', () => ({
     reset: vi.fn(),
   },
 }));
-vi.mock('$lib/stores/drafts.svelte', () => ({ draftsStore: { previewOf: () => null, loadAll: vi.fn() } }));
+vi.mock('$lib/stores/drafts.svelte', () => ({
+  draftsStore: {
+    previewOf: () => null,
+    loadAll: vi.fn(),
+    load: vi.fn(async () => null),
+    save: vi.fn(),
+    flush: vi.fn(),
+    flushPending: vi.fn(),
+  },
+}));
 vi.mock('$lib/stores/avatars.svelte', () => ({ resolveAvatar: vi.fn(async () => null) }));
 vi.mock('$lib/stores/muteTimer.svelte', () => ({
   startMuteTimer: () => () => {},
@@ -73,6 +94,8 @@ vi.mock('$lib/stores/viewport.svelte', () => ({ viewport: { isPhone: false } }))
 
 import { layout, LAYOUT_LIMITS, SIDEBAR_RAIL_WIDTH } from '$lib/stores/layout.svelte';
 import { roomsStore } from '$lib/stores/rooms.svelte';
+import { timelineStore } from '$lib/stores/timeline.svelte';
+import { uploadsStore } from '$lib/stores/uploads.svelte';
 import { viewport } from '$lib/stores/viewport.svelte';
 import AdaptiveShell from './AdaptiveShell.svelte';
 
@@ -107,6 +130,9 @@ function renderShell(width = 1280) {
 beforeEach(() => {
   vi.spyOn(roomsStore, 'start').mockResolvedValue();
   vi.spyOn(roomsStore, 'stop').mockResolvedValue();
+  vi.spyOn(timelineStore, 'open').mockResolvedValue();
+  vi.spyOn(timelineStore, 'close').mockResolvedValue();
+  vi.spyOn(timelineStore, 'loadPinned').mockResolvedValue();
   roomsStore.rooms = [ROOM];
   roomsStore.activeRoomId = null;
   roomsStore.filter = 'all';
@@ -204,5 +230,66 @@ describe('AdaptiveShell collapsed sidebar rail', () => {
     expect(target.querySelector<HTMLElement>('.shell')!.dataset.layout).toBe('narrow');
     expect(target.querySelector('.nav .sidebar.compact')).toBeNull();
     expect(target.querySelector('.nav .search-row .brand-mark')).not.toBeNull();
+  });
+});
+
+describe('AdaptiveShell conversation card and composer placement', () => {
+  it('places header, timeline, upload strip and composer inside the desktop .chat card with the composer as its last row', () => {
+    roomsStore.activeRoomId = ROOM.id;
+    vi.spyOn(uploadsStore, 'inRoom').mockReturnValue([
+      { txnId: 'u-1', roomId: ROOM.id, name: 'diagram.png', sent: 50, total: 100 },
+    ] as unknown as ReturnType<typeof uploadsStore.inRoom>);
+    const { target } = renderShell(1280);
+
+    const pane = target.querySelector<HTMLElement>('#conversation')!;
+    const card = target.querySelector<HTMLElement>('.chat')!;
+    const conversation = card.querySelector<HTMLElement>('.conversation')!;
+    const header = card.querySelector<HTMLElement>('header.head');
+    const timeline = card.querySelector<HTMLElement>('section.timeline');
+    const uploads = card.querySelector<HTMLElement>('.uploads');
+    const composer = card.querySelector<HTMLElement>('.composer');
+    const composerField = card.querySelector<HTMLElement>('[data-composer-field]');
+
+    expect(header).not.toBeNull();
+    expect(timeline).not.toBeNull();
+    expect(uploads).not.toBeNull();
+    expect(composer).not.toBeNull();
+    expect(composerField).not.toBeNull();
+    expect(pane.querySelector('.composer-dock')).toBeNull();
+    // Composer is the card's last row, following timeline and uploads in document order.
+    expect(conversation.lastElementChild).toBe(composer);
+    expect(timeline!.compareDocumentPosition(uploads!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(uploads!.compareDocumentPosition(composer!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('keeps the composer inside .chat as its last row on phones when a chat is opened', () => {
+    (viewport as { isPhone: boolean }).isPhone = true;
+    const { target } = renderShell(390);
+
+    // Open the room from the phone list so the shell switches to the chat pane.
+    target.querySelector<HTMLButtonElement>('button[data-room-id="r1"]')!.click();
+    flushSync();
+
+    const shell = target.querySelector<HTMLElement>('.shell')!;
+    const card = target.querySelector<HTMLElement>('#conversation .chat')!;
+    const conversation = card.querySelector<HTMLElement>('.conversation')!;
+    const composer = card.querySelector<HTMLElement>('.composer');
+    expect(shell.dataset.layout).toBe('narrow');
+    expect(shell.dataset.pane).toBe('chat');
+    expect(card.querySelector('header.head')).not.toBeNull();
+    expect(card.querySelector('section.timeline')).not.toBeNull();
+    expect(card.querySelector('[data-composer-field]')).not.toBeNull();
+    expect(conversation.lastElementChild).toBe(composer);
+  });
+
+  it('omits the composer for a forum container with no topic', () => {
+    const forum = { ...ROOM, id: 'forum-1', name: 'Engineering Forum', is_forum: true } as unknown as RoomSummary;
+    roomsStore.rooms = [forum];
+    roomsStore.activeRoomId = forum.id;
+    const { target } = renderShell(1280);
+
+    const card = target.querySelector<HTMLElement>('.chat')!;
+    expect(card.querySelector('.forum-empty')).not.toBeNull();
+    expect(target.querySelector('#conversation [data-composer-field]')).toBeNull();
   });
 });

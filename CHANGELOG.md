@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.6.7 (pre-release)
+
+### Fixed
+- **Messenger stays connected when a download fails.** A failed download of a file from an encrypted chat made Alloy restart the Messenger connection. The failure is now reported only for that file.
+- **Encrypted chats scroll back after a reconnect.** Loading older messages in a Messenger encrypted chat could fail with "unknown message id" after the connection restarted. Alloy now tells Messenger when the oldest message you have was sent.
+- **Encrypted direct chats show the person's name.** Some Messenger encrypted chats were titled "username". A one-to-one chat now always shows the other person's name.
+
+## 0.6.6 (pre-release)
+
+### Fixed
+- **Reconnecting no longer reloads history.** When an account reconnected, for example after your computer slept, Alloy fetched recent history for many chats at once, and Messenger could limit the account for it. History now loads when you open a chat or scroll up. Repairing old media is tried at most three times.
+- **People without a name show their number, not "tg" or "fb".** This affected reaction tooltips, typing notices and search results.
+- **Jump to latest works again.** The button that takes you to the newest message was drawn under the message list and could not be clicked.
+
+### Changed
+- **Replies look like Telegram's.** The quoted message sits inside the reply bubble as a coloured bar with the sender's name and one line of text. The reply preview above the message field uses the same style and joins the field.
+- **Mentions stand out.** Every @name is coloured, and selecting the name of someone in the chat opens their profile.
+- **A quieter profile card.** The card shows the picture, name, network and role. The account id is a small copy button, and Mention adds @name to the message field.
+- **Search a chat from any tab.** The chat details panel has one search field above its tabs. It finds people, messages, files and links in the chat. The separate Search tab is gone.
+- **Failed messages are calmer.** A message that could not be sent keeps its normal bubble, with one line under it: Failed to send, Retry, Discard.
+- **Collapse the chat list to a rail.** Collapsing the chat list leaves a narrow column of chat pictures with unread counts instead of hiding it. Pinned chats show a pin.
+- **A tidier chat list.** The Telegram and Messenger filters are in the filter menu next to Search, and a small Alloy mark starts the search row.
+- **Writing long messages and lists.** The message field grows into a box for long text. Tab and Shift+Tab indent and outdent a list line, and Shift+Enter continues the list.
+
 ## 0.6.5 (pre-release)
 
 ### Fixed

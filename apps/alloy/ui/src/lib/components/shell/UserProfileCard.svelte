@@ -125,11 +125,8 @@
       : null
   );
 
-  /** User ids carry their network as a prefix (`tg:`, `fb:`); the name never shows it. */
-  const bareUserId = $derived(userId.replace(/^(?:tg|fb|fake):/i, ''));
-
   /** Falls back to the member name and then the localpart, so the raw id never surfaces. */
-  const displayName = $derived(displayNameFor(bareUserId, profile?.display_name, memberName));
+  const displayName = $derived(displayNameFor(userId, profile?.display_name, memberName));
 
   async function copyUserId() {
     try {

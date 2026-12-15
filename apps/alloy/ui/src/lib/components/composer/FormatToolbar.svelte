@@ -7,8 +7,10 @@
   import { t } from '$lib/i18n';
   interface Props {
     onwrap: (kind: WrapKind) => void;
+    /** Renders inline inside the expanded editor's shared toolbar without its own floating frame. */
+    embedded?: boolean;
   }
-  let { onwrap }: Props = $props();
+  let { onwrap, embedded = false }: Props = $props();
 
   const tools: { kind: WrapKind; label: string; icon: typeof Bold; keys?: string }[] = [
     { kind: 'bold', label: t('format-toolbar-bold'), icon: Bold, keys: 'B' },
@@ -21,7 +23,12 @@
   ];
 </script>
 
-<div class="toolbar" role="toolbar" aria-label={t('format-toolbar-text-formatting')}>
+<div
+  class="toolbar"
+  class:embedded
+  role={embedded ? 'group' : 'toolbar'}
+  aria-label={t('format-toolbar-text-formatting')}
+>
   {#each tools as tool (tool.kind)}
     <!-- The press must not take focus, or the textarea would lose its selection. -->
     <button
@@ -47,6 +54,13 @@
     background: var(--alloy-color-surface-elevated);
     box-shadow: var(--alloy-elevation-md);
   }
+  .toolbar.embedded {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
   button {
     display: grid;
     place-items: center;
@@ -70,7 +84,7 @@
     outline-offset: 1px;
   }
   @media (max-width: 899px) {
-    .toolbar {
+    .toolbar:not(.embedded) {
       overflow-x: auto;
       scrollbar-width: none;
     }

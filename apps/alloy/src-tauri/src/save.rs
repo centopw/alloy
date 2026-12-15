@@ -183,13 +183,20 @@ mod tests {
         let wanted = format!("$APPDATA/{MEDIA_CACHE_DIR}/**");
         assert!(scope.iter().any(|entry| entry == wanted.as_str()));
         // Windows and Android serve assets from `<scheme>://asset.localhost`, and the window
-        // sets `useHttpsScheme`.
+        // sets `useHttpsScheme`; `connect-src` covers `fetch()` of cached media.
         let csp = security["csp"].as_str().unwrap();
-        for directive in ["img-src", "media-src"] {
+        for directive in ["img-src", "media-src", "connect-src"] {
             let sources = csp
                 .split(';')
-                .find(|part| part.trim().starts_with(directive));
-            assert!(sources.unwrap().contains("https://asset.localhost"));
+                .find(|part| part.trim().starts_with(directive))
+                .unwrap();
+            for origin in [
+                "asset:",
+                "http://asset.localhost",
+                "https://asset.localhost",
+            ] {
+                assert!(sources.split_whitespace().any(|token| token == origin));
+            }
         }
     }
 

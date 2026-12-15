@@ -11,9 +11,9 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use alloy_connector::{
-    Capabilities, ConnectionState, Connector, ConnectorError, ConnectorEvent, LocalAttachment,
-    LoginFailure, LoginInput, LoginStep, MediaRef, Network, OutgoingMessage, Page, RemoteChat,
-    RemoteMember, RemoteMessage, RemoteUser, SendAck, SessionBlob,
+    BackfillAnchor, Capabilities, ConnectionState, Connector, ConnectorError, ConnectorEvent,
+    LocalAttachment, LoginFailure, LoginInput, LoginStep, MediaRef, Network, OutgoingMessage, Page,
+    RemoteChat, RemoteMember, RemoteMessage, RemoteUser, SendAck, SessionBlob,
 };
 use async_trait::async_trait;
 use grammers_client::client::{Client, PasswordToken, UpdateStream};
@@ -1183,7 +1183,10 @@ impl TelegramConnector {
             tl::enums::Message::Message(message) => message.media.as_ref(),
             _ => None,
         };
-        Ok(media.and_then(mapping::location_for))
+        media
+            .and_then(|media| mapping::refreshed_pointer(media, pointer))
+            .map(|fresh| mapping::pointer_location(&fresh, peer))
+            .transpose()
     }
 
     /// Reads a local attachment and uploads it under a per-chunk idle timeout, deciding its mime
@@ -1591,6 +1594,10 @@ impl Connector for TelegramConnector {
         Ok(RemoteUser {
             remote_user_id: profile.remote_user_id,
             display_name: profile.display_name,
+            username: match &myself {
+                tl::enums::User::User(user) => mapping::user_handle(user).map(str::to_owned),
+                _ => None,
+            },
             avatar: profile.avatar,
         })
     }
@@ -1812,7 +1819,7 @@ impl Connector for TelegramConnector {
     async fn backfill(
         &self,
         remote_chat_id: &str,
-        before: Option<String>,
+        before: Option<BackfillAnchor>,
         limit: usize,
     ) -> Result<Page<RemoteMessage>, ConnectorError> {
         if limit == 0 {
@@ -1821,7 +1828,7 @@ impl Connector for TelegramConnector {
             });
         }
         let before = before
-            .map(|value| mapping::parse_msg_id(&value))
+            .map(|anchor| mapping::parse_msg_id(&anchor.remote_msg_id))
             .transpose()?;
         self.require_login()?;
         let handle = self.client().await?;
@@ -3274,6 +3281,36 @@ mod tests {
             linked_community_id: None,
         }
         .into()
+    }
+
+    #[test]
+    fn user_mapping_prefers_primary_then_first_active_username() {
+        let tl::enums::User::User(mut user) = sample_user() else {
+            unreachable!()
+        };
+        let alias = |name: &str, active| {
+            tl::types::Username {
+                editable: false,
+                active,
+                deletable: false,
+                expired: false,
+                username: name.to_owned(),
+            }
+            .into()
+        };
+        user.usernames = Some(vec![
+            alias("old", false),
+            alias("first", true),
+            alias("second", true),
+        ]);
+        let mapped = |user: &tl::types::User| {
+            RemoteUser::from(mapping::entry_from_user(&user.clone().into()).expect("user")).username
+        };
+        assert_eq!(mapped(&user).as_deref(), Some("ada"));
+        user.username = None;
+        assert_eq!(mapped(&user).as_deref(), Some("first"));
+        user.username = Some(String::new());
+        assert_eq!(mapped(&user).as_deref(), Some("first"));
     }
 
     #[tokio::test]

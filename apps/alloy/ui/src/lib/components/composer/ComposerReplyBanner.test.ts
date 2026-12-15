@@ -182,13 +182,18 @@ describe('composer reply banner', () => {
 
     const banner = target.querySelector('.banner')!;
     expect(banner).not.toBeNull();
-    expect(banner.querySelector('.banner-label')?.textContent?.trim()).toBe('Replying to Jonas Weber');
-    expect(banner.querySelector('.banner-preview')?.textContent?.trim()).toBe(QUOTED_BODY);
-    // The quote is drawn with the quoted sender's colour, as a spine on the excerpt block.
-    expect(banner.querySelector<HTMLElement>('.banner-quote')?.getAttribute('style')).toContain(
-      '--quote-border-color: var(--alloy-color-user-'
+    expect(banner.querySelector('.alloy-quote-sender')?.textContent?.trim()).toBe('Replying to Jonas Weber');
+    expect(banner.querySelector('.alloy-quote-excerpt')?.textContent?.trim()).toBe(QUOTED_BODY);
+    // The quote uses the shared `.alloy-quote` style with the quoted sender's colour.
+    const quote = banner.querySelector<HTMLElement>('.banner-quote');
+    expect(quote?.classList.contains('alloy-quote')).toBe(true);
+    expect(quote?.getAttribute('style')).toContain(
+      '--alloy-quote-color: var(--alloy-color-user-'
     );
-    expect(target.querySelector<HTMLElement>('.composer')?.classList.contains('glued')).toBe(true);
+    // The banner renders inside the composer row directly above the message field.
+    const field = target.querySelector<HTMLElement>('.composer .field');
+    expect(field).not.toBeNull();
+    expect(banner.compareDocumentPosition(field!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('cancels the reply on Escape', () => {
@@ -220,9 +225,12 @@ describe('composer reply banner', () => {
 
     const banner = target.querySelector('.banner')!;
     expect(banner.classList.contains('editing')).toBe(true);
-    expect(banner.querySelector('.banner-label')?.textContent?.trim()).toBe('Editing message');
-    expect(banner.querySelector('.banner-preview')?.textContent?.trim()).toBe(QUOTED_BODY);
-    expect(banner.querySelector<HTMLElement>('.banner-quote')?.getAttribute('style')).toContain(
+    expect(banner.querySelector('.alloy-quote-sender')?.textContent?.trim()).toBe('Editing message');
+    expect(banner.querySelector('.alloy-quote-excerpt')?.textContent?.trim()).toBe(QUOTED_BODY);
+    const quote = banner.querySelector<HTMLElement>('.banner-quote');
+    expect(quote?.classList.contains('alloy-quote')).toBe(true);
+    expect(quote?.classList.contains('alloy-quote--muted')).toBe(true);
+    expect(quote?.getAttribute('style')).toContain(
       'var(--alloy-color-border-prominent)'
     );
   });

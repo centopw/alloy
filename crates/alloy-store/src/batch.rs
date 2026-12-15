@@ -33,7 +33,7 @@ struct ChatBatchState {
 }
 
 type ParticipantKey = (String, String);
-type ParticipantState = (Option<String>, Option<String>);
+type ParticipantState = (Option<String>, Option<String>, Option<String>);
 
 impl Store {
     /// Ingest a batch of messages in a single `with_conn` call and a single SQLite transaction.
@@ -455,7 +455,7 @@ fn remember_sender_cached(
         Some(cached) => cached.clone(),
         None => {
             let mut stmt = conn.prepare_cached(
-                "SELECT display_name, avatar_media_id
+                "SELECT display_name, avatar_media_id, username
                  FROM participants
                  WHERE chat_id = ?1 AND remote_user_id = ?2",
             )?;
@@ -464,6 +464,7 @@ fn remember_sender_cached(
                     Ok((
                         row.get::<_, Option<String>>(0)?,
                         row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
                     ))
                 })
                 .optional()?;
@@ -472,8 +473,9 @@ fn remember_sender_cached(
         }
     };
 
-    if let Some((ref known_name, ref known_avatar)) = known
+    if let Some((ref known_name, ref known_avatar, ref known_username)) = known
         && known_name.as_deref() == Some(sender.display_name.as_str())
+        && (sender.username.is_none() || known_username == &sender.username)
         && (avatar.is_none() || known_avatar == &avatar)
     {
         return Ok(());
@@ -481,25 +483,32 @@ fn remember_sender_cached(
 
     let mut upsert_stmt = conn.prepare_cached(
         "INSERT INTO participants
-             (chat_id, remote_user_id, display_name, avatar_media_id, role)
-         VALUES (?1, ?2, ?3, ?4, NULL)
+             (chat_id, remote_user_id, display_name, avatar_media_id, username)
+         VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (chat_id, remote_user_id) DO UPDATE SET
              display_name = COALESCE(excluded.display_name, participants.display_name),
              avatar_media_id =
                  COALESCE(excluded.avatar_media_id, participants.avatar_media_id),
-             role = COALESCE(excluded.role, participants.role)",
+             username = COALESCE(excluded.username, participants.username)",
     )?;
     upsert_stmt.execute(rusqlite::params![
         chat_id,
         sender.remote_user_id,
         sender.display_name,
         avatar,
+        sender.username,
     ])?;
 
-    let merged_avatar = avatar.or_else(|| known.and_then(|(_, prev_avatar)| prev_avatar));
+    let (_, prev_avatar, prev_username) = known.unwrap_or_default();
+    let merged_avatar = avatar.or(prev_avatar);
+    let merged_username = sender.username.clone().or(prev_username);
     cache.insert(
         key,
-        Some((Some(sender.display_name.clone()), merged_avatar)),
+        Some((
+            Some(sender.display_name.clone()),
+            merged_avatar,
+            merged_username,
+        )),
     );
     Ok(())
 }

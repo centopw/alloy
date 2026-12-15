@@ -756,7 +756,7 @@ mod testing {
     use alloy_connector::capabilities::Capabilities;
     use alloy_connector::fake::FakeConnector;
     use alloy_connector::{
-        Connector, ConnectorError, ConnectorEvent, LoginInput, LoginStep, MediaRef,
+        BackfillAnchor, Connector, ConnectorError, ConnectorEvent, LoginInput, LoginStep, MediaRef,
         OutgoingMessage, Page, RemoteChat, RemoteMessage, RemoteUser, SendAck, SessionBlob,
     };
     use alloy_protocol::{Network, NetworkInfoDto};
@@ -962,7 +962,7 @@ mod testing {
         async fn backfill(
             &self,
             remote_chat_id: &str,
-            before: Option<String>,
+            before: Option<BackfillAnchor>,
             limit: usize,
         ) -> Result<Page<RemoteMessage>, ConnectorError> {
             self.inner.backfill(remote_chat_id, before, limit).await
