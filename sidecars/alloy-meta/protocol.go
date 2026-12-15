@@ -645,7 +645,11 @@ type ListMembersParams struct {
 type BackfillParams struct {
 	RemoteChatID string  `json:"remote_chat_id"`
 	Before       *string `json:"before"`
-	Limit        uint64  `json:"limit"`
+	// BeforeSentAt is the send time of Before, in RemoteMessage.sent_at milliseconds, which the
+	// host reads from its store. The id of an encrypted message only carries its chat, so after a
+	// sidecar restart this is the only way to anchor an older page; it is absent when unknown.
+	BeforeSentAt *int64 `json:"before_sent_at,omitempty"`
+	Limit        uint64 `json:"limit"`
 }
 
 // HistoryPinParams carries the account's 6-digit secure-storage PIN. It is used once, inside the

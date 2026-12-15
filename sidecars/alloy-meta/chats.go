@@ -516,14 +516,11 @@ func (m *Messenger) backfill(ctx context.Context, params json.RawMessage) (any, 
 	var refID string
 	if p.Before != nil {
 		refID = *p.Before
-		parsed, err := methods.ParseMessageID(refID)
-		if err != nil {
-			if err := m.fillReferenceFromIndex(refID, &refTS); err != nil {
-				return nil, errInvalidInput(fmt.Sprintf("unknown message id %q", refID))
-			}
-		} else {
-			refTS = parsed
+		ts, werr := m.anchorTime(refID, p.BeforeSentAt)
+		if werr != nil {
+			return nil, werr
 		}
+		refTS = ts
 	}
 
 	resp, err := cli.ExecuteTasks(ctx, &socket.FetchMessagesTask{
@@ -581,6 +578,24 @@ func (m *Messenger) backfill(ctx context.Context, params json.RawMessage) (any, 
 		next = &items[len(items)-1].RemoteMsgID
 	}
 	return MessagePage{Items: items, NextCursor: next}, nil
+}
+
+// anchorTime resolves the time a backfill anchor sits at, from the most durable source first: the
+// timestamp a Messenger message id encodes, then the index of what this process has seen, then the
+// time the host sends with the anchor. The last one is what lets an encrypted chat scroll back
+// after a restart, where the index is empty and the id carries no timestamp of its own.
+func (m *Messenger) anchorTime(msgID string, beforeSentAt *int64) (int64, *WireError) {
+	if ts, err := methods.ParseMessageID(msgID); err == nil {
+		return ts, nil
+	}
+	var ts int64
+	if err := m.fillReferenceFromIndex(msgID, &ts); err == nil {
+		return ts, nil
+	}
+	if beforeSentAt != nil {
+		return *beforeSentAt, nil
+	}
+	return 0, errInvalidInput(fmt.Sprintf("unknown message id %q", msgID))
 }
 
 func (m *Messenger) fillReferenceFromIndex(msgID string, ts *int64) error {

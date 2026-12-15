@@ -59,6 +59,36 @@ func TestResponseWithError(t *testing.T) {
 	}
 }
 
+// TestResponseForDropsResultNextToError pins the sidecar's half of the frame contract: an error
+// response never carries a result, because the host treats both-set as a protocol break and
+// restarts the sidecar, and the warning names the handler so a future offender is visible.
+func TestResponseForDropsResultNextToError(t *testing.T) {
+	var logs bytes.Buffer
+	log := zerolog.New(&logs)
+	request := Request{Type: "request", ID: 11, Method: "backfill"}
+	frame := responseFor(request, MessagePage{Items: []RemoteMessage{}}, errProtocol("boom"), log)
+	if frame.Result != nil {
+		t.Fatalf("result survived next to an error: %#v", frame.Result)
+	}
+	if frame.Error == nil || frame.Error.Message != "boom" {
+		t.Fatalf("error was lost: %+v", frame.Error)
+	}
+	got := encodeFrame(t, frame)
+	want := `{"type":"response","id":11,"result":null,"error":{"type":"protocol","message":"boom"}}`
+	if got != want {
+		t.Fatalf("error response mismatch\n got: %s\nwant: %s", got, want)
+	}
+	if !strings.Contains(logs.String(), `"method":"backfill"`) {
+		t.Fatalf("warning does not name the method: %s", logs.String())
+	}
+
+	page := MessagePage{Items: []RemoteMessage{}}
+	ok := responseFor(request, page, nil, log)
+	if ok.Result == nil || ok.Error != nil {
+		t.Fatalf("a clean result was not kept: %#v", ok)
+	}
+}
+
 func TestResponseWithRateLimitError(t *testing.T) {
 	got := encodeFrame(t, Response{
 		Type:   "response",
@@ -691,6 +721,88 @@ func TestMembersFollowParticipantRows(t *testing.T) {
 	})
 	if len(m.members[43]) != 0 || len(m.members[44]) != 1 {
 		t.Fatalf("clearing one thread touched the wrong members: %+v", m.members)
+	}
+}
+
+// TestDirectChatTitlePrefersContactName pins that a one-to-one chat, encrypted or not, takes the
+// person's name whatever Meta's thread name says: an encrypted direct thread is named "username"
+// there, while the chat list must show who the conversation is with.
+func TestDirectChatTitlePrefersContactName(t *testing.T) {
+	m := newMessenger(zerolog.Nop(), newWriter(io.Discard), defaultSettings())
+	m.mu.Lock()
+	m.applyThreadTableLocked(&table.LSTable{
+		LSDeleteThenInsertThread: []*table.LSDeleteThenInsertThread{
+			{ThreadKey: 42, ThreadType: table.ONE_TO_ONE, ThreadName: "username"},
+			{ThreadKey: 44, ThreadType: table.ONE_TO_ONE, ThreadName: "username"},
+		},
+		LSVerifyContactRowExists: []*table.LSVerifyContactRowExists{
+			{ContactId: 42, Name: "Bùi Huỳnh Như"},
+		},
+	})
+	regular := m.chatForThreadLocked(m.threads[42])
+	unnamed := m.chatForThreadLocked(m.threads[44])
+	encrypted := m.chatForThreadLocked(&threadInfo{
+		Key:  42,
+		JID:  waTypesJID("42"),
+		Type: table.ENCRYPTED_OVER_WA_ONE_TO_ONE,
+		Name: "username",
+	})
+	m.mu.Unlock()
+
+	if regular.Title != "Bùi Huỳnh Như" {
+		t.Fatalf("regular direct chat title = %q, want the contact's name", regular.Title)
+	}
+	if encrypted.Title != "Bùi Huỳnh Như" {
+		t.Fatalf("encrypted direct chat title = %q, want the contact's name", encrypted.Title)
+	}
+	if unnamed.Title != "username" {
+		t.Fatalf("a direct chat with no known contact changed title: %q", unnamed.Title)
+	}
+}
+
+// TestE2EEDirectChatEventsUseContactName pins that encrypted direct chats created through
+// ensureE2EEChat and updated when a contact row later arrives in applyTable emit chat_upserted
+// events carrying the contact's real name rather than Meta's "username" placeholder.
+func TestE2EEDirectChatEventsUseContactName(t *testing.T) {
+	var out bytes.Buffer
+	m := newMessenger(zerolog.Nop(), newWriter(&out), defaultSettings())
+	m.mu.Lock()
+	m.started = true
+	m.upsertContactLocked(42, "Bùi Huỳnh Như", "")
+	m.mu.Unlock()
+
+	// Known contact when the encrypted direct chat first appears.
+	m.ensureE2EEChat(waTypesJID("42"), false, "username")
+	// Unknown contact when the encrypted direct chat first appears; contact row arrives later.
+	m.ensureE2EEChat(waTypesJID("44"), false, "username")
+	m.applyTable(context.Background(), &table.LSTable{
+		LSVerifyContactRowExists: []*table.LSVerifyContactRowExists{
+			{ContactId: 44, Name: "Trần Minh"},
+		},
+	})
+
+	titles := make(map[string][]string)
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var frame struct {
+			Type  string `json:"type"`
+			Event struct {
+				Type string     `json:"type"`
+				Chat RemoteChat `json:"chat"`
+			} `json:"event"`
+		}
+		if err := json.Unmarshal([]byte(line), &frame); err != nil {
+			t.Fatalf("invalid event frame %q: %v", line, err)
+		}
+		if frame.Type == "event" && frame.Event.Type == "chat_upserted" {
+			titles[frame.Event.Chat.RemoteChatID] = append(titles[frame.Event.Chat.RemoteChatID], frame.Event.Chat.Title)
+		}
+	}
+
+	if got := titles["e2ee:42@msgr"]; len(got) != 1 || got[0] != "Bùi Huỳnh Như" {
+		t.Fatalf("known-contact e2ee chat_upserted titles = %v, want [Bùi Huỳnh Như]", got)
+	}
+	if got := titles["e2ee:44@msgr"]; len(got) != 2 || got[0] != "username" || got[1] != "Trần Minh" {
+		t.Fatalf("late-contact e2ee chat_upserted titles = %v, want [username Trần Minh]", got)
 	}
 }
 

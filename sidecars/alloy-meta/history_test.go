@@ -537,22 +537,36 @@ func TestArchiveCursorRoundTrips(t *testing.T) {
 }
 
 func TestHistoryUnavailableIsNotAnError(t *testing.T) {
-	page := &securehistory.MessageRange{}
 	for _, err := range []error{
 		errors.New("archive thread was not found"),
 		errors.New("archive is no longer available"),
 		errors.New("archive response belongs to a different backup"),
 	} {
-		result := archiveFetchFailure(err)
+		result, werr := archiveFetchFailure(err)
+		if werr != nil {
+			t.Fatalf("%v became a protocol error instead of an empty page: %s", err, werr)
+		}
 		pageResult, ok := result.(MessagePage)
 		if !ok {
-			t.Fatalf("%v became a protocol error instead of an empty page", err)
+			t.Fatalf("%v did not become an empty page: %#v", err, result)
 		}
 		if len(pageResult.Items) != 0 || pageResult.NextCursor != nil {
 			t.Fatalf("unavailable history shaped wrongly: %#v", pageResult)
 		}
 	}
-	_ = page
+}
+
+// TestArchiveFetchFailureKeepsRealErrorsAsErrors pins that a genuine archive failure is reported in
+// the error slot. It used to travel back as the successful result of a backfill, so the host read
+// an error object where it expected a page.
+func TestArchiveFetchFailureKeepsRealErrorsAsErrors(t *testing.T) {
+	result, werr := archiveFetchFailure(errors.New("archive request timed out"))
+	if result != nil {
+		t.Fatalf("a real failure also produced a result: %#v", result)
+	}
+	if werr == nil || werr.Type != "protocol" || !strings.Contains(werr.Message, "archive request timed out") {
+		t.Fatalf("real failure became %+v, want a protocol error carrying its message", werr)
+	}
 }
 
 // --- proto fixtures ---
@@ -716,6 +730,66 @@ func backwardEpochEdge(t *testing.T, source, target securehistory.Epoch) secureh
 		Backward:        ciphertext,
 		FromFingerprint: fingerprint(source.RootKey),
 		ToFingerprint:   fingerprint(target.RootKey),
+	}
+}
+
+// TestBackfillArchiveAnchorsOnHostTimestamp pins the scroll-back rule for an encrypted chat after a
+// restart: the id encodes no timestamp and this process has never seen it, so the page anchor is
+// the time the host sends with it, and its absence is still invalid_input.
+func TestBackfillArchiveAnchorsOnHostTimestamp(t *testing.T) {
+	const before = "7537762911767253070"
+	const sentAt = int64(1_700_000_123_456)
+	var gotTS int64
+	transport := &fakeHistoryTransport{
+		fetchFn: func(_ context.Context, _ *securehistory.Device, _ string, _ bool, timestampMS int64, _ int) (*securehistory.MessageRange, error) {
+			gotTS = timestampMS
+			return &securehistory.MessageRange{}, nil
+		},
+	}
+	m, _, _ := testMessenger(t, transport)
+	m.historyDev = &securehistory.Device{ID: "device-1"}
+
+	params := json.RawMessage(`{"remote_chat_id":"e2ee:200@msgr","before":"` + before +
+		`","before_sent_at":1700000123456,"limit":10}`)
+	result, werr := m.backfill(context.Background(), params)
+	if werr != nil {
+		t.Fatalf("backfill with before_sent_at failed: %s", werr)
+	}
+	if _, ok := result.(MessagePage); !ok {
+		t.Fatalf("backfill result = %#v, want a MessagePage", result)
+	}
+	if gotTS != sentAt {
+		t.Fatalf("page anchored at %d, want the host's %d", gotTS, sentAt)
+	}
+
+	gotTS = 0
+	params = json.RawMessage(`{"remote_chat_id":"e2ee:200@msgr","before":"` + before + `","limit":10}`)
+	if _, werr := m.backfill(context.Background(), params); werr == nil || werr.Type != "invalid_input" ||
+		!strings.Contains(werr.Message, before) {
+		t.Fatalf("an anchor with no time became %+v, want invalid_input naming the id", werr)
+	}
+	if gotTS != 0 {
+		t.Fatalf("the archive was queried at %d despite the unknown anchor", gotTS)
+	}
+}
+
+// TestAnchorTimePrefersTheDurableSource pins the resolution order: the id's own timestamp, then the
+// index, then the host's time.
+func TestAnchorTimePrefersTheDurableSource(t *testing.T) {
+	m, _, _ := testMessenger(t, &fakeHistoryTransport{})
+	const encoded = int64(1_700_000_000_000)
+	id := archiveCursorID(encoded)
+	if ts, werr := m.anchorTime(id, new(int64(5))); werr != nil || ts != encoded {
+		t.Fatalf("anchorTime(%q) = %d, %v; want the id's own %d", id, ts, werr, encoded)
+	}
+	m.mu.Lock()
+	m.rememberMessageLocked("7537762911767253070", &msgMeta{TimestampMs: 42})
+	m.mu.Unlock()
+	if ts, werr := m.anchorTime("7537762911767253070", new(int64(5))); werr != nil || ts != 42 {
+		t.Fatalf("anchorTime of an indexed id = %d, %v; want the index's 42", ts, werr)
+	}
+	if ts, werr := m.anchorTime("7537762911767253071", new(int64(5))); werr != nil || ts != 5 {
+		t.Fatalf("anchorTime of an unknown id = %d, %v; want the host's 5", ts, werr)
 	}
 }
 

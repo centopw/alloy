@@ -98,8 +98,7 @@ func main() {
 		}
 		go func(request Request) {
 			result, werr := messenger.handle(request.Method, request.Params)
-			response := Response{Type: "response", ID: request.ID, Result: result, Error: werr}
-			if err := out.write(response); err != nil {
+			if err := out.write(responseFor(request, result, werr, logger)); err != nil {
 				logger.Err(err).Msg("Failed to write a response frame; exiting")
 				messenger.exit()
 			}
@@ -109,6 +108,22 @@ func main() {
 		logger.Err(err).Msg("Reading stdin failed")
 	}
 	_ = messenger.stop()
+}
+
+// responseFor builds one response frame. Exactly one of result/error is set: a handler that hands
+// back a value next to a *WireError would otherwise put both in the frame, which the host refuses
+// as a protocol break and answers by restarting the sidecar, disconnecting Messenger. The result is
+// dropped and the method is named in the log, so a future offender is visible instead of fatal.
+func responseFor(request Request, result any, werr *WireError, log zerolog.Logger) Response {
+	if werr != nil {
+		if result != nil {
+			log.Warn().
+				Str("method", request.Method).
+				Msg("Handler returned a result together with an error; dropping the result")
+		}
+		result = nil
+	}
+	return Response{Type: "response", ID: request.ID, Result: result, Error: werr}
 }
 
 // configuredLogLevel maps ALLOY_META_LOG_LEVEL to a zerolog level: trace, debug, info, warn,

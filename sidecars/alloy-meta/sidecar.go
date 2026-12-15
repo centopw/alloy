@@ -725,9 +725,11 @@ func (m *Messenger) chatForThreadLocked(t *threadInfo) RemoteChat {
 	var picture = t.Picture
 	key := strconv.FormatInt(t.Key, 10)
 	if t.Type.IsOneToOne() {
-		// The thread key of a one-to-one chat is the other person's id.
+		// The thread key of a one-to-one chat is the other person's id, and a one-to-one chat has
+		// no name of its own: Meta's thread name is a copy of the person's, or a placeholder such
+		// as "username" for an encrypted one, so the person's name wins whenever it is known.
 		contact := m.contacts[t.Key]
-		if (title == "" || title == key) && contact.Name != "" {
+		if contact.Name != "" {
 			title = contact.Name
 		}
 		if picture == "" {
@@ -1002,6 +1004,12 @@ func (m *Messenger) applyTable(ctx context.Context, tbl *table.LSTable) {
 			before[key] = chatSnapshot(m.chatForThreadLocked(t))
 		}
 	}
+	beforeE2EE := make(map[string]string)
+	for id, t := range m.e2eeThreads {
+		if touched[t.Key] {
+			beforeE2EE[id] = chatSnapshot(m.chatForThreadLocked(t))
+		}
+	}
 	m.applyThreadTableLocked(tbl)
 	for key := range touched {
 		t := m.threads[key]
@@ -1010,6 +1018,16 @@ func (m *Messenger) applyTable(ctx context.Context, tbl *table.LSTable) {
 		}
 		chat := m.chatForThreadLocked(t)
 		if before[key] != chatSnapshot(chat) {
+			events = append(events, NewChatUpsertedEvent(chat))
+		}
+	}
+	for id, prev := range beforeE2EE {
+		t := m.e2eeThreads[id]
+		if t == nil {
+			continue
+		}
+		chat := m.chatForThreadLocked(t)
+		if prev != chatSnapshot(chat) {
 			events = append(events, NewChatUpsertedEvent(chat))
 		}
 	}
