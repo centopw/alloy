@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.5 (pre-release)
+
+### Fixed
+- **Messenger waits out a temporary ban at startup too.** If encrypted chats are temporarily banned while they are still connecting, Alloy now waits until the ban ends before it tries again, instead of retrying after a second or two and risking a longer ban.
+- **Windows reclaims database space.** Free disk space is now measured on Windows, so the background space reclaim runs there like on macOS and Linux instead of always being skipped.
+
 ## 0.6.4 (pre-release)
 
 ### Fixed
