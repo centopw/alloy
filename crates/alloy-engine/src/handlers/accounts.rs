@@ -656,6 +656,12 @@ async fn enrol_history(
             let ctx = ctx.clone();
             let runtime = runtime.clone();
             tokio::spawn(async move {
+                // A repair abandoned after its attempts gives the PIN's new owner a real retry.
+                crate::accounts::clear_archive_media_repair_marker(
+                    &ctx,
+                    runtime.account_id.as_str(),
+                )
+                .await;
                 crate::accounts::repair_archive_media(&ctx, &runtime).await;
             });
         }

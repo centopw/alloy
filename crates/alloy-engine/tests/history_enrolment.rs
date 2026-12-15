@@ -176,7 +176,7 @@ impl OlderConnector {
         std::mem::take(&mut *self.backfill_chats.lock().expect("backfill lock"))
     }
 
-    /// Refuses later backfills, after the setup's own sync has stored its history.
+    /// Refuses backfills from here on.
     fn refuse_backfill(&self, error: ConnectorError) {
         *self.backfill_error.lock().expect("backfill lock") = Some(error);
     }
@@ -591,7 +591,7 @@ async fn paging_says_an_unread_backup_is_not_enrolled_rather_than_the_start_of_t
         },
     )
     .await;
-    // The setup's own sync stored real history; from here the archive refuses.
+    // The setup stored the chat list; the archive refuses this chat's history from here.
     connector.refuse_backfill(ConnectorError::NotSupported {
         feature: "backfill".to_string(),
     });
@@ -673,14 +673,10 @@ async fn chat_with_network_only_history(harness: &Harness) -> alloy_protocol::Ro
 async fn an_empty_chat_asks_the_network_for_its_newest_history() {
     let fake = logged_in_fake().await;
     let connector = Arc::new(OlderConnector::new(fake));
-    // Hold history back through the setup's own sync, so the chat is known but empty locally.
-    connector.refuse_backfill(ConnectorError::NotSupported {
-        feature: "backfill".to_string(),
-    });
+    // A start fetches no history at all, so the chat is known but empty locally.
     let harness = harness(connector.clone(), HistoryCapabilities::default()).await;
     let room = chat_with_network_only_history(&harness).await;
     connector.take_backfill_anchors();
-    connector.allow_backfill();
 
     // The UI sends this for an empty chat too (Timeline.svelte's `loadOlder`).
     let response = harness
@@ -1204,5 +1200,186 @@ async fn an_unenrolled_account_defers_the_archive_media_repair_until_enrolment()
             .iter()
             .any(|chat| chat == "e2ee:archive-late"),
         "enrolment runs the pass the startup sync had to skip"
+    );
+}
+
+/// Seeds one Messenger account whose archive holds a chat the repair must revisit, and returns its
+/// harness plus the remote chat id.
+async fn flaky_archive_account(connector: Arc<OlderConnector>) -> (Harness, Arc<OlderConnector>) {
+    connector.refuse_backfill(ConnectorError::Network {
+        message: "connection reset".to_string(),
+    });
+    let (dir, store, ctx, record) = seeded_account(StoreNetwork::Messenger).await;
+    let account_id = record.account_id.clone();
+    seed_plain_archive_message(
+        &store,
+        &account_id,
+        "e2ee:flaky-group",
+        "e2ee-flaky",
+        1_000,
+        "https://cdn.example/flaky.enc",
+        Some("/cache/flaky.enc"),
+    )
+    .await;
+    let harness = start_harness(
+        dir,
+        store,
+        ctx,
+        record,
+        connector.clone(),
+        HistoryCapabilities {
+            pin_backup: true,
+            enrolled: true,
+        },
+    )
+    .await;
+    (harness, connector)
+}
+
+/// Starts the account again on the same store, the way a relaunch after a reconnect does.
+async fn restart(
+    harness: &Harness,
+    connector: Arc<dyn Connector>,
+) -> Arc<alloy_engine::accounts::AccountRuntime> {
+    harness.ctx.accounts.remove(&harness.account_id.0).await;
+    let record = harness
+        .store
+        .get_account(&harness.account_id.0)
+        .await
+        .expect("read the account")
+        .expect("the account exists");
+    start_with_connector(
+        &harness.ctx,
+        record,
+        connector,
+        None,
+        HistoryCapabilities {
+            pin_backup: true,
+            enrolled: true,
+        },
+    )
+    .await
+    .expect("restart the account")
+}
+
+#[tokio::test]
+async fn a_chat_that_keeps_failing_is_paged_a_bounded_number_of_times_across_starts() {
+    let fake = logged_in_fake().await;
+    fake.set_history(true, true).await;
+    let (harness, connector) =
+        flaky_archive_account(Arc::new(OlderConnector::with_enrolment(fake, true))).await;
+
+    assert_eq!(
+        connector.take_backfill_chats(),
+        vec!["e2ee:flaky-group".to_string()],
+        "the first start tries the failing chat once"
+    );
+    assert_eq!(
+        repair_marker(&harness).await.as_deref(),
+        Some("attempts:1"),
+        "a pass that did not finish records the attempt it spent"
+    );
+
+    for attempt in 2..=3 {
+        let runtime = restart(&harness, connector.clone()).await;
+        runtime.abort_tasks();
+        assert_eq!(
+            connector.take_backfill_chats(),
+            vec!["e2ee:flaky-group".to_string()],
+            "start {attempt} still gives the failing chat its pass"
+        );
+        assert_eq!(
+            repair_marker(&harness).await,
+            Some(format!("attempts:{attempt}"))
+        );
+    }
+
+    let runtime = restart(&harness, connector.clone()).await;
+    runtime.abort_tasks();
+    assert!(
+        connector.take_backfill_chats().is_empty(),
+        "past its cap the repair must not page the archive on a reconnect again"
+    );
+    assert_eq!(
+        repair_marker(&harness).await.as_deref(),
+        Some("abandoned"),
+        "the abandoned marker is what stops the next start"
+    );
+
+    let runtime = restart(&harness, connector.clone()).await;
+    runtime.abort_tasks();
+    assert!(
+        connector.take_backfill_chats().is_empty(),
+        "an abandoned repair stays abandoned"
+    );
+}
+
+#[tokio::test]
+async fn a_successful_enrolment_gives_an_abandoned_repair_a_new_set_of_attempts() {
+    let fake = logged_in_fake().await;
+    fake.set_history(true, true).await;
+    let (harness, connector) =
+        flaky_archive_account(Arc::new(OlderConnector::with_enrolment(fake, true))).await;
+
+    for _ in 0..3 {
+        let runtime = restart(&harness, connector.clone()).await;
+        runtime.abort_tasks();
+    }
+    assert_eq!(
+        repair_marker(&harness).await.as_deref(),
+        Some("abandoned"),
+        "three passes spent every attempt"
+    );
+    connector.take_backfill_chats();
+
+    connector.script_pages(
+        "e2ee:flaky-group",
+        archive_pages(
+            "e2ee:flaky-group",
+            archive_message(
+                "e2ee:flaky-group",
+                "e2ee-flaky",
+                1_000,
+                None,
+                Some("e2ee:flaky-key"),
+            ),
+        ),
+    );
+    connector.allow_backfill();
+
+    assert_eq!(enrol(&harness).await, HistoryEnrolmentOutcome::Enrolled);
+    wait_for_repair(&harness).await;
+    assert_eq!(
+        repair_marker(&harness).await.as_deref(),
+        Some("done"),
+        "the PIN the user changed is what earns the archive another pass"
+    );
+    let repaired = harness
+        .store
+        .find_message_by_remote(
+            &harness
+                .store
+                .list_chats(Some(harness.account_id.0.clone()), false, u32::MAX)
+                .await
+                .expect("list the chats")
+                .iter()
+                .find(|chat| chat.remote_chat_id == "e2ee:flaky-group")
+                .expect("the seeded chat")
+                .chat_id,
+            "e2ee-flaky",
+        )
+        .await
+        .expect("read the message")
+        .expect("the message");
+    let media_id = repaired.media_id.expect("a media message keeps a media id");
+    assert_eq!(
+        harness
+            .store
+            .get_media(&media_id)
+            .await
+            .expect("read the media row")
+            .expect("the media row")
+            .remote_ref,
+        "e2ee:flaky-key"
     );
 }

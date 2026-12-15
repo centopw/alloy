@@ -2724,8 +2724,8 @@ mod tests {
     //!
     //! `finish_pairing` is the one place a pairing ends, so its level choice is the whole policy.
     //! Log levels are observed with a hand-written subscriber installed as the thread-local
-    //! default, the same way `tests/backfill_warn.rs` does: `alloy-engine` has no
-    //! `tracing-subscriber` dependency to build a writer from.
+    //! default, because `alloy-engine` has no `tracing-subscriber` dependency to build a writer
+    //! from.
 
     use std::fmt::Write as _;
     use std::sync::{Arc, Mutex};
