@@ -4,9 +4,9 @@ import type { RoomSummary } from '$lib/generated';
 
 /**
  * The room list's top chrome, mounted against the real stores: quiet top bar with the overflow
- * menu, full Alloy logo above search, and the search field with its unified filter/network/sort
- * menu. Only IPC-backed stores and DOM plumbing are stubbed, so a click here writes the same store
- * field the app writes.
+ * menu, and the search row carrying the Alloy icon mark, search field and unified
+ * filter/network/sort menu. Only IPC-backed stores and DOM plumbing are stubbed, so a click here
+ * writes the same store field the app writes.
  */
 
 // RoomSwipe measures its row; jsdom has no ResizeObserver and nothing here asserts on the swipe.
@@ -157,13 +157,23 @@ beforeEach(() => {
 });
 
 describe('sidebar top rows', () => {
-  it('renders the quiet top bar and full Alloy logo above search without desktop headings', () => {
+  it('renders the quiet top bar and Alloy mark leading the search row without desktop headings', () => {
     const { target, component } = render();
     expect(target.querySelectorAll('.head .network')).toHaveLength(0);
     expect(target.querySelector('.head .pane-more')).not.toBeNull();
-    const logos = [...target.querySelectorAll<HTMLImageElement>('.brand-bar img.alloy-logo')];
-    expect(logos).toHaveLength(2);
-    expect(logos.every((img) => img.getAttribute('alt') === 'Alloy')).toBe(true);
+    expect(target.querySelector('.brand-bar')).toBeNull();
+
+    const searchRow = target.querySelector<HTMLElement>('.search-row')!;
+    expect(searchRow).not.toBeNull();
+    expect([...searchRow.children].map((el) => el.classList[0])).toEqual(['brand-mark', 'search', 'filter-open']);
+
+    const brandMark = searchRow.querySelector<HTMLElement>('.brand-mark')!;
+    expect(brandMark.getAttribute('aria-hidden')).toBe('true');
+    expect(brandMark.closest('button')).toBeNull();
+    const markSvg = brandMark.querySelector<SVGSVGElement>('svg.alloy-mark');
+    expect(markSvg).not.toBeNull();
+    expect(markSvg?.getAttribute('aria-hidden')).toBe('true');
+
     expect(target.querySelector('h1, h2')).toBeNull();
     dispose(component, target);
   });
@@ -572,7 +582,8 @@ describe('sidebar compact avatar rail', () => {
     const { target, component } = render({ compact: true });
     expect(target.querySelector('.sidebar.compact')).not.toBeNull();
     // Chrome hidden in compact mode.
-    expect(target.querySelector('.brand-bar')).toBeNull();
+    expect(target.querySelector('.brand-mark')).toBeNull();
+    expect(target.querySelector('svg.alloy-mark')).toBeNull();
     expect(target.querySelector('.search-row')).toBeNull();
     expect(target.querySelector('.tag-filter')).toBeNull();
     expect(target.querySelector('.more')).toBeNull();

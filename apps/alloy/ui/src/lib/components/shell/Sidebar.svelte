@@ -6,7 +6,7 @@
   import TagEditDialog from '../tags/TagEditDialog.svelte';
   import Icon from '$lib/icons/Icon.svelte';
   import NetworkIcon from '$lib/icons/NetworkIcon.svelte';
-  import AlloyLogo from '$lib/brand/AlloyLogo.svelte';
+  import AlloyMark from '$lib/icons/AlloyMark.svelte';
   import { Archive, ArchiveRestore, ArrowUpDown, Bell, BellOff, CheckCheck, ChevronDown, ChevronUp, Copy, Ellipsis, Info, Mail, Palette, PanelLeft, Pencil, Pin, PinOff, Plus, RefreshCw, Search, Settings, SlidersHorizontal, StickyNote, Tag, Trash2 } from '$lib/icons';
   import { contextmenu } from '$lib/platform/contextmenu';
   import { pullToRefresh } from '$lib/platform/pullToRefresh';
@@ -934,7 +934,7 @@
       </button>
     {:else}
       {#if viewport.isPhone}
-        <!-- Phones keep the view's h1 for landmarks; the visible brand sits directly below. -->
+        <!-- Phones keep the view's h1 for landmarks; the brand mark leads the search row below. -->
         <h1 class="visually-hidden">{t('sidebar-chats')}</h1>
       {/if}
       {@render paneMore()}
@@ -942,19 +942,17 @@
   </header>
 
   {#if !compact}
-    <!-- Compact horizontal Alloy logo above search, left-aligned with the search field. -->
-    <div class="brand-bar" data-tauri-drag-region>
-      <AlloyLogo />
-    </div>
-
     {#if refreshStore.busy}
       <p class="refreshing" role="status">{t('sidebar-refreshing-hellip')}</p>
     {:else if refreshStore.error && !connectivity.offline}
       <p class="error" role="alert">{refreshStore.error}</p>
     {/if}
 
-    <!-- Search field plus the single filter/network/sort menu control. -->
+    <!-- Alloy mark, search field, and the single filter/network/sort menu control. -->
     <div class="search-row">
+      <span class="brand-mark" aria-hidden="true">
+        <AlloyMark size={20} />
+      </span>
       <div class="search">
         <Icon icon={Search} size={16} />
         <!-- Short placeholder: at 200px the long one clipped to "Search e". Full name stays on the input. -->
@@ -1135,13 +1133,6 @@
         var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
     }
   }
-  .brand-bar {
-    display: flex;
-    align-items: center;
-    flex-shrink: 0;
-    padding: 0 var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2);
-    --alloy-logo-height: 24px;
-  }
   .pane-more {
     flex: none;
     margin-left: auto;
@@ -1178,6 +1169,15 @@
     flex-shrink: 0;
     min-width: 0;
     margin: 0 var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2);
+  }
+  /* Decorative Alloy symbol leading the search row; copper accent matches the start pane. */
+  .brand-mark {
+    display: flex;
+    align-items: center;
+    flex: none;
+    margin-right: var(--alloy-spacing-scale-1);
+    /* Quiet brand: the mark sits in the search row's muted ink, not the accent. */
+    color: var(--alloy-color-text-muted);
   }
   .search {
     display: flex;
@@ -1859,10 +1859,6 @@
       height: 48px;
       padding: 0 var(--alloy-layout-gutter);
       border-bottom: 0;
-    }
-    .brand-bar {
-      padding: 0 var(--alloy-layout-gutter) var(--alloy-spacing-scale-2);
-      --alloy-logo-height: 22px;
     }
     .search-row {
       margin: 0 var(--alloy-layout-gutter) var(--alloy-spacing-scale-2);
