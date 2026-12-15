@@ -190,7 +190,10 @@ describe('composer reply banner', () => {
     expect(quote?.getAttribute('style')).toContain(
       '--alloy-quote-color: var(--alloy-color-user-'
     );
-    expect(target.querySelector<HTMLElement>('.composer')?.classList.contains('glued')).toBe(true);
+    // The banner renders inside the composer row directly above the message field.
+    const field = target.querySelector<HTMLElement>('.composer .field');
+    expect(field).not.toBeNull();
+    expect(banner.compareDocumentPosition(field!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('cancels the reply on Escape', () => {

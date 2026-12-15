@@ -5,9 +5,24 @@
   import { client } from '$lib/ipc';
   import { prefs } from '$lib/stores/prefs.svelte';
   import Icon from '$lib/icons/Icon.svelte';
-  import { File, Image, ImagePlus, Pencil, Play, Plus, Reply, Send, Smile, Type, X } from '$lib/icons';
-  // Functional composer icons not yet re-exported from `$lib/icons` (unowned in this swarm).
-  import { List, ListIndentDecrease, ListIndentIncrease, ListOrdered, Maximize2 } from '@lucide/svelte';
+  import {
+    File,
+    Image,
+    ImagePlus,
+    List,
+    ListIndentDecrease,
+    ListIndentIncrease,
+    ListOrdered,
+    Maximize2,
+    Pencil,
+    Play,
+    Plus,
+    Reply,
+    Send,
+    Smile,
+    Type,
+    X
+  } from '$lib/icons';
   import { pushBack } from '$lib/platform/backstack';
   import { handleModalTabKey } from '$lib/platform/focusTrap';
   import { shortcutLabel } from '$lib/platform/shortcuts';
@@ -930,13 +945,10 @@
 <div
   class="composer"
   class:expanded
-  class:attached={composing}
-  class:glued={composing && staged.length === 0}
-  class:multiline={multiline && !recording && !expanded}
   class:dropped={dropActive}
 >
   {#if expanded}
-    <!-- Holds the dock height in flow so the chat card above does not jump while expanded. -->
+    <!-- Holds the composer row height in flow so the timeline above does not jump while expanded. -->
     <div class="dock-spacer" aria-hidden="true"></div>
     <div class="expanded-scrim" role="presentation" onclick={collapseEditor}></div>
   {/if}
@@ -1281,32 +1293,28 @@
 <style>
   .composer {
     position: relative;
+    flex: none;
     padding: 0 var(--conversation-rail, var(--alloy-layout-gutter));
     background: transparent;
-    /* Quiet inset field blended into the window chrome (same 4% tint + hairline recipe as the
-       sidebar search field); the banner and the field both read these tokens. */
-    --composer-surface: color-mix(in srgb, var(--alloy-color-text-primary) 4%, transparent);
-    --composer-border-color: var(--alloy-color-border-hairline);
+    border-top: 1px solid var(--alloy-color-border-hairline);
+    transition:
+      border-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
+      background var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
   }
-  @media (hover: hover) {
-    .composer:not(.expanded):has(.field:hover):not(:has(.field:focus-within)) {
-      --composer-surface: color-mix(in srgb, var(--alloy-color-text-primary) 6%, transparent);
-    }
-  }
-  /* Quiet focus indicator: 1px accent border (no glow; >= 5.5:1 against light and dark chrome)
-     paired with a slightly stronger inset fill. */
+  /* Flat focus indicator (WCAG 1.4.11): the textarea's caret plus the row's top hairline stepping
+     up to a quiet neutral colour (>= 3:1 against the card background in light and dark themes). */
   .composer:not(.expanded):has(.field:focus-within) {
-    --composer-surface: color-mix(in srgb, var(--alloy-color-text-primary) 7%, transparent);
-    --composer-border-color: var(--alloy-color-accent-primary);
+    border-top-color: var(--alloy-focus-ring-quiet);
   }
   .composer.expanded {
     position: static;
+    border-top-color: transparent;
   }
   .composer-surface {
     display: contents;
   }
   .dock-spacer {
-    min-height: 44px;
+    min-height: 48px;
   }
   .expanded-scrim {
     position: absolute;
@@ -1320,20 +1328,17 @@
   }
   .composer.expanded .composer-surface {
     position: absolute;
+    top: var(--alloy-composer-expand-top, 0px);
     left: var(--alloy-composer-expand-left, 0px);
     right: var(--alloy-composer-expand-right, 0px);
     bottom: var(--alloy-composer-expand-bottom, 0px);
-    height: min(
-      76%,
-      calc(100% - var(--alloy-composer-expand-top, 0px) - var(--alloy-composer-expand-bottom, 0px))
-    );
-    min-height: 280px;
     z-index: var(--alloy-z-drawer, 30);
     display: flex;
     flex-direction: column;
     background: var(--alloy-color-surface-panel);
-    border: 1px solid var(--alloy-color-border-floating);
-    border-radius: var(--alloy-radii-xl);
+    border: 1px solid var(--alloy-chat-rim);
+    border-top: 0;
+    border-radius: 0 0 var(--alloy-radii-lg) var(--alloy-radii-lg);
     box-shadow: var(--alloy-elevation-lg);
     overflow: hidden;
   }
@@ -1430,10 +1435,10 @@
     justify-content: flex-end;
     gap: var(--alloy-spacing-scale-2);
   }
-  /* Dropping a file lights the field so the destination is obvious before the drop lands. */
-  .composer.dropped .field {
-    border-color: var(--alloy-color-accent-primary);
-    background: var(--alloy-glass-sheen), var(--alloy-glass-control-hover);
+  /* Dropping a file lights the composer row so the destination is obvious before the drop lands. */
+  .composer.dropped {
+    border-top-color: var(--alloy-color-accent-primary);
+    background: var(--alloy-color-surface-hover);
   }
   .staged-hint {
     color: var(--alloy-color-text-muted);
@@ -1444,7 +1449,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--alloy-spacing-scale-2);
-    margin-bottom: var(--alloy-spacing-scale-2);
+    margin-top: var(--alloy-spacing-scale-2);
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
     background: var(--alloy-glass-fill-strong);
     border: 1px solid var(--alloy-glass-rim);
@@ -1510,78 +1515,59 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* The banner and the field are one control: the banner carries the container's top edge, the field
-     its bottom edge, and the focus colour is applied to both by the wrapper's border variable. */
+  /* Flat strip inside the composer row above the field: shared `.alloy-quote` look on the card
+     background, with no own border or radius. */
   .banner {
     display: flex;
     align-items: center;
-    gap: var(--alloy-spacing-scale-2);
-    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
-    background: var(--composer-surface);
-    border: 1px solid var(--composer-border-color);
-    border-radius: var(--alloy-radii-2xl) var(--alloy-radii-2xl) 0 0;
+    gap: var(--alloy-spacing-scale-1);
+    padding: var(--alloy-spacing-scale-2) 0 0;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
   }
   .composer.expanded .banner {
     margin: 0;
+    gap: var(--alloy-spacing-scale-2);
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-4);
     border: 0;
     border-bottom: 1px solid var(--alloy-chat-rim);
     border-radius: 0;
     background: var(--alloy-color-surface-subtle);
   }
-  /* Staged attachments sit between the banner and the field, so there the banner is its own strip. */
-  .composer:not(.expanded).attached:not(.glued) .banner {
-    margin-bottom: var(--alloy-spacing-scale-2);
-    border-bottom-color: var(--composer-border-color);
-    border-radius: var(--alloy-radii-2xl);
-  }
-  /* The seam between the two halves is a hairline, never the focus colour. */
-  .composer:not(.expanded).glued .banner {
-    border-bottom: 1px solid var(--alloy-chat-rim);
-  }
-  /* The field's top radius widens with the many-line mode; the banner keeps the same corner. */
-  .composer:not(.expanded).glued.multiline .banner {
-    border-top-left-radius: var(--alloy-radii-xl);
-    border-top-right-radius: var(--alloy-radii-xl);
-  }
   .banner-icon {
-    display: inline-flex;
+    display: inline-grid;
+    place-items: center;
+    width: 32px;
     flex: none;
     color: var(--alloy-color-accent-primary);
+  }
+  .composer.expanded .banner-icon {
+    width: auto;
   }
   /* Shares `.alloy-quote` from `layout.css` with in-bubble quotes; only fills the banner flex row. */
   .banner-quote {
     flex: 1 1 auto;
     width: auto;
   }
-  /* One field holds the whole composer: attachment, text, emoji and send sit on the field's centre
-     line, 4px apart, at a 32px target on desktop and 44px on a phone (the mobile guardrail). */
+  /* Flat bottom row on the card surface: attachment, text, expand, emoji and send sit directly on
+     the card background, aligned to `--conversation-rail`, at a 32px target on desktop and 44px on
+     a phone (the mobile guardrail). */
   .field {
     position: relative;
     display: flex;
     align-items: center;
     gap: var(--alloy-spacing-scale-1);
     min-height: 44px;
-    padding: var(--alloy-spacing-scale-1);
-    background: var(--composer-surface);
-    border: 1px solid var(--composer-border-color);
-    border-radius: var(--alloy-radii-full);
+    padding: var(--alloy-spacing-scale-2) 0;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
     box-shadow: none;
-    transition:
-      border-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
-      background var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
   }
-  /* Multi-line text trades the pill for a rounded rectangle and pins controls to the bottom line. */
+  /* Multi-line text pins controls to the bottom line without shifting the row's padding. */
   .field.multiline {
     align-items: flex-end;
-    padding: var(--alloy-spacing-scale-2);
-    border-radius: var(--alloy-radii-xl);
-  }
-  /* Glued to the banner: the shared left and right edges continue, so the seam is the only line. */
-  .composer:not(.expanded).glued .field {
-    border-top: 0;
-    border-top-left-radius: 0;
-    border-top-right-radius: 0;
   }
   .composer.expanded .field {
     flex: 1 1 0;
@@ -1689,10 +1675,6 @@
     color: var(--alloy-color-text-secondary);
     cursor: default;
   }
-  .banner .round {
-    width: 28px;
-    height: 28px;
-  }
   @media (hover: hover) {
     .round:hover {
       background: var(--alloy-glass-control);
@@ -1705,8 +1687,13 @@
   }
   @media (max-width: 899px) {
     .composer {
-      padding: var(--alloy-spacing-scale-2) var(--conversation-rail, var(--alloy-layout-gutter))
-        calc(var(--alloy-spacing-scale-2) + var(--alloy-safe-area-bottom));
+      padding: 0 var(--conversation-rail, var(--alloy-layout-gutter)) var(--alloy-safe-area-bottom);
+    }
+    .composer:not(.expanded) .field {
+      padding: var(--alloy-spacing-scale-1) 0;
+    }
+    .composer:not(.expanded) .banner-icon {
+      width: 44px;
     }
     .composer.expanded {
       padding: 0;
@@ -1744,10 +1731,6 @@
        hold them and the text keeps its 16px token. */
     .round,
     .send {
-      width: 44px;
-      height: 44px;
-    }
-    .banner .round {
       width: 44px;
       height: 44px;
     }

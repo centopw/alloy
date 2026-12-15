@@ -692,11 +692,11 @@
     /* The chat pane is the glass card; the timeline stays clear so messages sit on it. */
     background: var(--alloy-chat-background, none), transparent;
   }
-  /* The conversation's single tab stop: the focused feed gets a ring of its own before the cursor
-     moves into a message. */
+  /* The conversation's single tab stop: a quiet 1px inset hairline shows keyboard focus without
+     framing the whole chat in copper (meets 3:1 against the card background in light and dark). */
   .viewport :global([data-conversation-feed]:focus-visible) {
-    outline: 2px solid var(--alloy-color-accent-primary);
-    outline-offset: -2px;
+    outline: 1px solid var(--alloy-focus-ring-quiet);
+    outline-offset: -1px;
   }
   /* Announced, never seen: the live region must stay in the DOM but out of the visual flow. */
   .announcer {
