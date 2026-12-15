@@ -818,7 +818,7 @@
     {@render paneMore()}
   </header>
 
-  <!-- Full horizontal Alloy logo above search, spanning the sidebar width up to its height cap. -->
+  <!-- Compact horizontal Alloy logo above search, left-aligned with the search field. -->
   <div class="brand-bar" data-tauri-drag-region>
     <AlloyLogo />
   </div>
@@ -1001,9 +1001,11 @@
     }
   }
   .brand-bar {
+    display: flex;
+    align-items: center;
     flex-shrink: 0;
-    padding: 0 var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
-    --alloy-logo-max-height: 44px;
+    padding: 0 var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2);
+    --alloy-logo-height: 24px;
   }
   .pane-more {
     flex: none;
@@ -1663,7 +1665,7 @@
     }
     .brand-bar {
       padding: 0 var(--alloy-layout-gutter) var(--alloy-spacing-scale-2);
-      --alloy-logo-max-height: 36px;
+      --alloy-logo-height: 22px;
     }
     .search-row {
       margin: 0 var(--alloy-layout-gutter) var(--alloy-spacing-scale-2);

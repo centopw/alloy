@@ -20,17 +20,18 @@
 
 <style>
   .alloy-logo-wrap {
-    display: block;
-    width: 100%;
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
     line-height: 0;
     user-select: none;
   }
 
   .alloy-logo {
     display: block;
-    width: 100%;
-    height: auto;
-    max-height: var(--alloy-logo-max-height, 44px);
+    height: var(--alloy-logo-height, 24px);
+    width: auto;
+    max-width: 100%;
     object-fit: contain;
     object-position: left center;
   }
