@@ -556,7 +556,7 @@ async fn mutations_leave_the_change_feed_empty() {
         .await
         .expect("pin");
     store
-        .upsert_participant(&chat_id, "u1", Some("Tester".to_owned()), None, None)
+        .upsert_participant(&chat_id, "u1", Some("Tester".to_owned()), None, None, None)
         .await
         .expect("participant");
     store

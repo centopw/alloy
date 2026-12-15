@@ -154,6 +154,7 @@ async fn apply_sequential(store: &Store, batch: &BatchMessageIngest) -> usize {
                 .expect("get participant");
             let unchanged = known.is_some_and(|known| {
                 known.display_name.as_deref() == Some(sender.display_name.as_str())
+                    && (sender.username.is_none() || known.username == sender.username)
                     && (avatar.is_none() || known.avatar_media_id == avatar)
             });
             if !unchanged {
@@ -163,6 +164,7 @@ async fn apply_sequential(store: &Store, batch: &BatchMessageIngest) -> usize {
                         &chat.chat_id,
                         &sender.remote_user_id,
                         Some(sender.display_name.clone()),
+                        sender.username.clone(),
                         avatar,
                         None,
                     )
@@ -239,6 +241,7 @@ struct NormalizedMessage {
 
 #[derive(Debug, PartialEq, Eq)]
 struct NormalizedParticipant {
+    username: Option<String>,
     remote_user_id: String,
     display_name: Option<String>,
     avatar_remote_ref: Option<String>,
@@ -335,6 +338,7 @@ async fn snapshot_account(
             participants.push(NormalizedParticipant {
                 remote_user_id: p.remote_user_id,
                 display_name: p.display_name,
+                username: p.username,
                 avatar_remote_ref,
                 role: p.role,
             });
@@ -450,6 +454,7 @@ fn build_complex_batch(
                 txn_id: None,
                 sender_remote_id: "u-alice".to_owned(),
                 sender: Some(BatchSender {
+                    username: Some("alice_1".to_owned()),
                     remote_user_id: "u-alice".to_owned(),
                     display_name: "Alice".to_owned(),
                     avatar: Some(sample_media(account_id, "avatar-alice")),
@@ -488,6 +493,7 @@ fn build_complex_batch(
                 txn_id: None,
                 sender_remote_id: "u-alice".to_owned(),
                 sender: Some(BatchSender {
+                    username: None,
                     remote_user_id: "u-alice".to_owned(),
                     display_name: "Alice Renamed".to_owned(),
                     avatar: None,
@@ -509,6 +515,7 @@ fn build_complex_batch(
                 txn_id: None,
                 sender_remote_id: "u-bob".to_owned(),
                 sender: Some(BatchSender {
+                    username: None,
                     remote_user_id: "u-bob".to_owned(),
                     display_name: "Bob".to_owned(),
                     avatar: None,
@@ -530,6 +537,7 @@ fn build_complex_batch(
                 txn_id: None,
                 sender_remote_id: "u-bob".to_owned(),
                 sender: Some(BatchSender {
+                    username: None,
                     remote_user_id: "u-bob".to_owned(),
                     display_name: "Bob".to_owned(),
                     avatar: None,
@@ -551,6 +559,7 @@ fn build_complex_batch(
                 txn_id: None,
                 sender_remote_id: "u-carol".to_owned(),
                 sender: Some(BatchSender {
+                    username: None,
                     remote_user_id: "u-carol".to_owned(),
                     display_name: "Carol".to_owned(),
                     avatar: Some(sample_media(account_id, "avatar-carol")),
@@ -952,6 +961,7 @@ async fn benchmark_backfill_600_and_mirror_500() {
                 txn_id: None,
                 sender_remote_id: format!("u-{}", msg_idx % 5),
                 sender: Some(BatchSender {
+                    username: None,
                     remote_user_id: format!("u-{}", msg_idx % 5),
                     display_name: format!("User {}", msg_idx % 5),
                     avatar: None,

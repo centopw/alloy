@@ -21,6 +21,15 @@ use crate::types::{
     MediaRef, Network, RemoteChat, RemoteMember, RemoteMessage, RemoteUser, SessionBlob,
 };
 
+/// Exclusive boundary for a history request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackfillAnchor {
+    /// Network message id, also returned as the history page cursor.
+    pub remote_msg_id: String,
+    /// Unix milliseconds when known, for networks whose ids do not encode time.
+    pub sent_at: Option<i64>,
+}
+
 /// One page of a paged call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Page<T> {
@@ -230,12 +239,12 @@ pub trait Connector: Send + Sync {
     ///
     /// `before` is exclusive: only messages strictly older than that remote message id are
     /// returned; `None` starts at the newest message. `Page::next_cursor` is the oldest message id
-    /// of the page and is `None` when nothing older remains. Unknown ids fail with
+    /// of the page and is `None` when nothing older remains. Unresolvable anchors fail with
     /// [`ConnectorError::InvalidInput`].
     async fn backfill(
         &self,
         remote_chat_id: &str,
-        before: Option<String>,
+        before: Option<BackfillAnchor>,
         limit: usize,
     ) -> Result<Page<RemoteMessage>, ConnectorError>;
 

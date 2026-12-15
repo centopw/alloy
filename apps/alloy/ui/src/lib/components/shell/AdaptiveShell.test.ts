@@ -1,0 +1,286 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushSync, mount, unmount } from 'svelte';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import type { RoomSummary } from '$lib/generated';
+
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof ResizeObserver;
+
+vi.mock('$lib/ipc', () => ({
+  client: { invoke: vi.fn(async () => ({ accounts: [] })) },
+  applyDiff: vi.fn(),
+}));
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock('$lib/platform/notify', () => ({ isTauriShell: () => false }));
+vi.mock('$lib/platform/backstack', () => ({ pushBack: () => () => {} }));
+vi.mock('$lib/platform/contextmenu', () => ({ contextmenu: () => ({ destroy() {} }) }));
+vi.mock('$lib/platform/pullToRefresh', () => ({ pullToRefresh: () => ({ destroy() {} }) }));
+vi.mock('$lib/platform/swipe', () => ({ swipe: () => ({ destroy() {} }) }));
+vi.mock('$lib/platform/shortcuts', () => ({ shortcutLabel: (key: string) => key }));
+vi.mock('$lib/stores/connectivity.svelte', () => ({
+  connectivity: {
+    offline: false,
+    disconnectedAccounts: [],
+    start: () => () => {},
+    onReconnect: () => () => {},
+  },
+}));
+vi.mock('$lib/stores/notifier.svelte', () => ({ notifier: { start: () => {}, stop: () => {} } }));
+vi.mock('$lib/stores/updates.svelte', () => ({
+  updatesStore: {
+    pending: null,
+    busy: false,
+    changelogOpen: false,
+    start: () => () => {},
+  },
+}));
+vi.mock('$lib/stores/prefs.svelte', () => ({
+  prefs: {
+    roomSort: 'activity',
+    roomListPreviews: true,
+    typeToFocus: false,
+    enterToSend: true,
+    sendTyping: false,
+    showTyping: true,
+    announceMessages: false,
+    jumpToBottomOnSend: true,
+    messageLayout: 'bubbles',
+    timeFormat: '24h',
+    showReadReceipts: true,
+    bigEmoji: false,
+    quickReactions: [],
+    backgroundFor: () => null,
+    load: vi.fn(async () => {}),
+    set: vi.fn(),
+  },
+  backgroundUrl: vi.fn(async () => null),
+  installPrefsEffects: () => () => {},
+  registerFlushHandler: vi.fn(),
+}));
+vi.mock('$lib/stores/tags.svelte', () => ({
+  tags: {
+    defs: [],
+    error: null,
+    load: vi.fn(async () => {}),
+    reset: vi.fn(),
+  },
+}));
+vi.mock('$lib/stores/drafts.svelte', () => ({
+  draftsStore: {
+    previewOf: () => null,
+    loadAll: vi.fn(),
+    load: vi.fn(async () => null),
+    save: vi.fn(),
+    flush: vi.fn(),
+    flushPending: vi.fn(),
+  },
+}));
+vi.mock('$lib/stores/avatars.svelte', () => ({ resolveAvatar: vi.fn(async () => null) }));
+vi.mock('$lib/stores/muteTimer.svelte', () => ({
+  startMuteTimer: () => () => {},
+  muteRoom: vi.fn(),
+  unmuteRoom: vi.fn(),
+}));
+vi.mock('$lib/stores/refresh.svelte', () => ({ refreshStore: { busy: false, error: null, run: vi.fn() } }));
+vi.mock('$lib/stores/globalSearch.svelte', () => ({
+  globalSearch: { hits: [], error: null, loading: false, schedule: vi.fn(), open: vi.fn() },
+  isSearchable: () => false,
+}));
+vi.mock('$lib/stores/viewport.svelte', () => ({ viewport: { isPhone: false } }));
+
+import { layout, LAYOUT_LIMITS, SIDEBAR_RAIL_WIDTH } from '$lib/stores/layout.svelte';
+import { roomsStore } from '$lib/stores/rooms.svelte';
+import { timelineStore } from '$lib/stores/timeline.svelte';
+import { uploadsStore } from '$lib/stores/uploads.svelte';
+import { viewport } from '$lib/stores/viewport.svelte';
+import AdaptiveShell from './AdaptiveShell.svelte';
+
+const ROOM = {
+  id: 'r1',
+  account_id: 'a1',
+  network: 'telegram',
+  name: 'Dev Circle',
+  unread_notifications: { highlight_count: 0, notification_count: 2 },
+  archived: false,
+  marked_unread: false,
+  muted_until: null,
+  pinned: true,
+  pin_order: 0,
+  parent_id: null,
+  latest_event: null,
+  tags: [],
+} as unknown as RoomSummary;
+
+const mounted: Array<{ component: Record<string, unknown>; target: HTMLElement }> = [];
+
+function renderShell(width = 1280) {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: width });
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  const component = mount(AdaptiveShell, { target });
+  flushSync();
+  mounted.push({ component, target });
+  return { target, component };
+}
+
+beforeEach(() => {
+  vi.spyOn(roomsStore, 'start').mockResolvedValue();
+  vi.spyOn(roomsStore, 'stop').mockResolvedValue();
+  vi.spyOn(timelineStore, 'open').mockResolvedValue();
+  vi.spyOn(timelineStore, 'close').mockResolvedValue();
+  vi.spyOn(timelineStore, 'loadPinned').mockResolvedValue();
+  roomsStore.rooms = [ROOM];
+  roomsStore.activeRoomId = null;
+  roomsStore.filter = 'all';
+  roomsStore.networkFilter = null;
+  roomsStore.accountFilter = null;
+  roomsStore.query = '';
+  layout.reset();
+  (viewport as { isPhone: boolean }).isPhone = false;
+});
+
+afterEach(() => {
+  while (mounted.length > 0) {
+    const entry = mounted.pop()!;
+    unmount(entry.component);
+    entry.target.remove();
+  }
+  vi.restoreAllMocks();
+});
+
+describe('AdaptiveShell collapsed sidebar rail', () => {
+  it('renders the compact rail instead of hiding the list when collapsed on desktop', () => {
+    layout.setSidebarCollapsed(true);
+    const { target } = renderShell(1280);
+
+    const shell = target.querySelector<HTMLElement>('.shell')!;
+    expect(shell.dataset.layout).toBe('wide');
+    expect(shell.dataset.sidebar).toBe('collapsed');
+    expect(shell.style.getPropertyValue('--sidebar-rail-width')).toBe(`${SIDEBAR_RAIL_WIDTH}px`);
+
+    // Sidebar renders in compact rail mode with the same room avatar & unread badge.
+    expect(target.querySelector('.nav .sidebar.compact')).not.toBeNull();
+    expect(target.querySelector('.nav .search-row .brand-mark')).toBeNull();
+    expect(target.querySelector('button.row.compact-row[data-room-id="r1"]')).not.toBeNull();
+    expect(target.querySelector('button.row.compact-row[data-room-id="r1"] .alloy-badge')?.textContent?.trim()).toBe('2');
+    // Skip-to-room-list link remains available because the rail stays on screen.
+    expect(target.querySelector('a.skip-link[href="#room-list"]')).not.toBeNull();
+
+    // Splitter reports the rail width and Compact state.
+    const splitter = target.querySelector<HTMLElement>('.split-sidebar [role="separator"]')!;
+    expect(splitter.getAttribute('aria-valuenow')).toBe(String(SIDEBAR_RAIL_WIDTH));
+    expect(splitter.getAttribute('aria-valuetext')).toBe('Compact');
+
+    // Stylesheet no longer hides `.nav` when collapsed.
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/lib/components/shell/AdaptiveShell.svelte'),
+      'utf8',
+    );
+    expect(source).not.toMatch(/\[data-sidebar='collapsed'\]\s+\.nav\s*\{[^}]*display:\s*none/);
+
+    // Clicking the rail's expand button restores the full sidebar.
+    target.querySelector<HTMLButtonElement>('.head .rail-expand')!.click();
+    flushSync();
+    expect(layout.sidebarCollapsed).toBe(false);
+    expect(target.querySelector('.nav .sidebar.compact')).toBeNull();
+    expect(target.querySelector('.nav .search-row .brand-mark')).not.toBeNull();
+  });
+
+  it('collapses to the rail when dragged past the threshold and expands when dragged out from the rail', () => {
+    const { target } = renderShell(1280);
+    const handle = target.querySelector<HTMLElement>('.split-sidebar [role="separator"]')!;
+    handle.setPointerCapture = vi.fn();
+
+    // Drag left from default width (240) below collapseBelow (160) -> collapses to rail.
+    handle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 240, pointerId: 1, bubbles: true }));
+    handle.dispatchEvent(new PointerEvent('pointermove', { clientX: 140, pointerId: 1, bubbles: true }));
+    handle.dispatchEvent(new PointerEvent('pointerup', { clientX: 140, pointerId: 1, bubbles: true }));
+    flushSync();
+
+    expect(layout.sidebarCollapsed).toBe(true);
+    expect(layout.sidebarWidth).toBe(LAYOUT_LIMITS.sidebarWidth.default);
+    expect(target.querySelector('.nav .sidebar.compact')).not.toBeNull();
+
+    // Drag right from the rail edge (72) past collapseBelow (160) -> expands again.
+    handle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: SIDEBAR_RAIL_WIDTH, pointerId: 2, bubbles: true }));
+    // Small drag inside threshold stays collapsed.
+    handle.dispatchEvent(new PointerEvent('pointermove', { clientX: 120, pointerId: 2, bubbles: true }));
+    flushSync();
+    expect(layout.sidebarCollapsed).toBe(true);
+
+    // Past threshold expands and tracks width.
+    handle.dispatchEvent(new PointerEvent('pointermove', { clientX: 220, pointerId: 2, bubbles: true }));
+    handle.dispatchEvent(new PointerEvent('pointerup', { clientX: 220, pointerId: 2, bubbles: true }));
+    flushSync();
+
+    expect(layout.sidebarCollapsed).toBe(false);
+    expect(layout.sidebarWidth).toBe(220);
+    expect(target.querySelector('.nav .sidebar.compact')).toBeNull();
+  });
+
+  it('keeps phone / narrow layouts unchanged even when sidebarCollapsed is stored true', () => {
+    layout.setSidebarCollapsed(true);
+    (viewport as { isPhone: boolean }).isPhone = true;
+    const { target } = renderShell(600);
+
+    expect(target.querySelector<HTMLElement>('.shell')!.dataset.layout).toBe('narrow');
+    expect(target.querySelector('.nav .sidebar.compact')).toBeNull();
+    expect(target.querySelector('.nav .search-row .brand-mark')).not.toBeNull();
+  });
+});
+
+describe('AdaptiveShell conversation card and composer placement', () => {
+  it('places the composer and upload strip outside the desktop .chat card, while keeping header and timeline inside', () => {
+    roomsStore.activeRoomId = ROOM.id;
+    vi.spyOn(uploadsStore, 'inRoom').mockReturnValue([
+      { txnId: 'u-1', roomId: ROOM.id, name: 'diagram.png', sent: 50, total: 100 },
+    ] as unknown as ReturnType<typeof uploadsStore.inRoom>);
+    const { target } = renderShell(1280);
+
+    const pane = target.querySelector<HTMLElement>('#conversation')!;
+    const card = target.querySelector<HTMLElement>('.chat')!;
+    const composerField = pane.querySelector<HTMLElement>('[data-composer-field]');
+    const uploads = pane.querySelector<HTMLElement>('.uploads');
+
+    expect(card.querySelector('header.head')).not.toBeNull();
+    expect(card.querySelector('section.timeline')).not.toBeNull();
+    expect(card.querySelector('[data-composer-field]')).toBeNull();
+    expect(card.querySelector('.uploads')).toBeNull();
+    expect(composerField).not.toBeNull();
+    expect(uploads).not.toBeNull();
+    // Card sits before the composer dock in document order inside the conversation pane.
+    expect(card.compareDocumentPosition(composerField!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('keeps the composer inside the conversation pane on phones when a chat is opened', () => {
+    (viewport as { isPhone: boolean }).isPhone = true;
+    const { target } = renderShell(390);
+
+    // Open the room from the phone list so the shell switches to the chat pane.
+    target.querySelector<HTMLButtonElement>('button[data-room-id="r1"]')!.click();
+    flushSync();
+
+    const shell = target.querySelector<HTMLElement>('.shell')!;
+    const pane = target.querySelector<HTMLElement>('#conversation')!;
+    expect(shell.dataset.layout).toBe('narrow');
+    expect(shell.dataset.pane).toBe('chat');
+    expect(pane.querySelector('header.head')).not.toBeNull();
+    expect(pane.querySelector('section.timeline')).not.toBeNull();
+    expect(pane.querySelector('[data-composer-field]')).not.toBeNull();
+  });
+
+  it('omits the composer for a forum container with no topic', () => {
+    const forum = { ...ROOM, id: 'forum-1', name: 'Engineering Forum', is_forum: true } as unknown as RoomSummary;
+    roomsStore.rooms = [forum];
+    roomsStore.activeRoomId = forum.id;
+    const { target } = renderShell(1280);
+
+    const card = target.querySelector<HTMLElement>('.chat')!;
+    expect(card.querySelector('.forum-empty')).not.toBeNull();
+    expect(target.querySelector('#conversation [data-composer-field]')).toBeNull();
+  });
+});

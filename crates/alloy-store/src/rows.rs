@@ -120,6 +120,7 @@ pub(crate) fn participant(row: &Row<'_>) -> rusqlite::Result<ParticipantRecord> 
         chat_id: row.get("chat_id")?,
         remote_user_id: row.get("remote_user_id")?,
         display_name: row.get("display_name")?,
+        username: row.get("username")?,
         avatar_media_id: row.get("avatar_media_id")?,
         role: row.get("role")?,
     })

@@ -431,3 +431,28 @@ func TestSafePublicDialerBlocksPrivateIPs(t *testing.T) {
 		t.Fatalf("safePublicDialContext(%q) error = %v, want non-public IP error", addr, err)
 	}
 }
+
+// TestFetchMediaE2EEErrorCarriesNoResult pins that a failed encrypted download answers with the
+// error alone. fetchE2EEMedia counts bytes in a uint64, and boxing its zero into the any result
+// next to the error produced a frame with both set, which the host treats as a protocol break and
+// restarts the sidecar over.
+func TestFetchMediaE2EEErrorCarriesNoResult(t *testing.T) {
+	m := mediaMessenger(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "unused")
+	})
+	key := []byte("0123456789abcdef0123456789abcdef")
+	ref := encodeE2EEMediaRef(whatsmeow.MediaImage, "http://evil.example/photo.enc", key, key, key)
+	dest := filepath.Join(t.TempDir(), "media.enc")
+
+	result, werr := m.handle("fetch_media", fetchParams(t, ref, dest, nil))
+	if werr == nil {
+		t.Fatal("an invalid e2ee reference was accepted")
+	}
+	if result != nil {
+		t.Fatalf("failed e2ee download also returned result %#v", result)
+	}
+	frame := responseFor(Request{Type: "request", ID: 3, Method: "fetch_media"}, result, werr, zerolog.Nop())
+	if got := encodeFrame(t, frame); !strings.Contains(got, `"result":null`) {
+		t.Fatalf("response frame carries a result next to its error: %s", got)
+	}
+}

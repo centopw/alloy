@@ -14,7 +14,7 @@
 //! The code is read once per run, so a second attempt needs a fresh `ALLOY_TELEGRAM_CODE`. The
 //! tests never send messages: they only read what the account already has.
 
-use alloy_connector::{Connector, LoginInput, LoginStep, Network};
+use alloy_connector::{BackfillAnchor, Connector, LoginInput, LoginStep, Network};
 use alloy_telegram::{TelegramConfig, TelegramConnector};
 
 fn connector() -> TelegramConnector {
@@ -96,7 +96,14 @@ async fn phone_login_restores_and_lists_chats() {
         assert!(history.items.len() <= 5, "the limit must be respected");
         if let Some(oldest) = history.items.last() {
             let before = restored
-                .backfill(&chat.remote_chat_id, Some(oldest.remote_msg_id.clone()), 5)
+                .backfill(
+                    &chat.remote_chat_id,
+                    Some(BackfillAnchor {
+                        remote_msg_id: oldest.remote_msg_id.clone(),
+                        sent_at: Some(oldest.sent_at),
+                    }),
+                    5,
+                )
                 .await
                 .expect("backfill before");
             assert!(

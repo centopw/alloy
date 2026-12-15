@@ -1,9 +1,18 @@
 import { describe, it, expect } from "vitest";
-import { revealSpoiler, sanitizeHtml, sanitizeQuoteHtml } from "./html";
+import type { RoomMemberDto } from "../generated/index.js";
+import { MENTION_USER_ATTR, revealSpoiler, sanitizeHtml, sanitizeQuoteHtml } from "./html";
 
 /** Parses sanitized output into an inert document so nothing executes or loads. */
-function render(input: string): HTMLElement {
-  return new DOMParser().parseFromString(sanitizeHtml(input), "text/html").body;
+function render(input: string, members: readonly RoomMemberDto[] = []): HTMLElement {
+  return new DOMParser().parseFromString(sanitizeHtml(input, members), "text/html").body;
+}
+
+function member(
+  user_id: string,
+  display_name: string | null,
+  username: string | null = null,
+): RoomMemberDto {
+  return { user_id, display_name, username, avatar: null, role: null };
 }
 
 describe("sanitizeHtml", () => {
@@ -169,11 +178,90 @@ describe("mentions", () => {
 
     expect(body.querySelector("a")?.hasAttribute("class")).toBe(false);
   });
+
+  it("wraps an @mention inside formatting tags using DOM nodes", () => {
+    const members = [member("u101", "Hồ Tiến", "hodtien")];
+    const body = render("<b>đúng không @hodtien</b>", members);
+
+    const button = body.querySelector("b > button.alloy-pill");
+    expect(button?.textContent).toBe("@hodtien");
+    expect(button?.getAttribute("type")).toBe("button");
+    expect(button?.getAttribute(MENTION_USER_ATTR)).toBe("u101");
+  });
+
+  it("colours unmatched or unloaded @mentions as non-clickable spans and skips email addresses", () => {
+    const body = render("<b>hi @hodtien mail a@b.com</b>", []);
+
+    expect(body.querySelector("button.alloy-pill")).toBeNull();
+    const pills = Array.from(body.querySelectorAll("span.alloy-pill"));
+    expect(pills.map((el) => el.textContent)).toEqual(["@hodtien"]);
+    expect(body.textContent).toBe("hi @hodtien mail a@b.com");
+  });
+
+  it("leaves @tokens inside code, pre and existing links untouched", () => {
+    const members = [member("u101", "Hồ Tiến", "hodtien")];
+    const body = render(
+      '<code>@hodtien</code><pre>@hodtien</pre><a href="https://example.org">see @hodtien</a>',
+      members,
+    );
+
+    expect(body.querySelectorAll(".alloy-pill")).toHaveLength(0);
+    expect(body.querySelector("code")?.textContent).toBe("@hodtien");
+    expect(body.querySelector("pre")?.textContent).toBe("@hodtien");
+    expect(body.querySelector("a")?.textContent).toBe("see @hodtien");
+  });
+
+  it("turns a tg://user?id=N link into a clickable mention pill and drops its href", () => {
+    const body = render('alo <a href="tg://user?id=12345">Khánh Tuấn</a> ơi');
+
+    expect(body.querySelector("a")).toBeNull();
+    const pill = body.querySelector("button.alloy-pill");
+    expect(pill).not.toBeNull();
+    expect(pill?.textContent).toBe("Khánh Tuấn");
+    expect(pill?.getAttribute("type")).toBe("button");
+    expect(pill?.getAttribute(MENTION_USER_ATTR)).toBe("u12345");
+    expect(pill?.hasAttribute("href")).toBe(false);
+  });
+
+  it("refuses other tg:// links and author-supplied data-mention-user attributes", () => {
+    const body = render(
+      '<a href="tg://resolve?domain=evil">bad</a>' +
+        '<a href="tg://user?id=0">zero</a>' +
+        '<a data-mention-user="u999">spoof</a>' +
+        '<a href="tg://user?id=42" data-mention-user="u999">real</a>',
+    );
+
+    expect(body.querySelectorAll("a[href]")).toHaveLength(0);
+    const pills = Array.from(body.querySelectorAll(`[${MENTION_USER_ATTR}]`));
+    expect(pills).toHaveLength(1);
+    expect(pills[0]?.textContent).toBe("real");
+    expect(pills[0]?.getAttribute(MENTION_USER_ATTR)).toBe("u42");
+  });
+
+  it("never turns HTML-looking text near an @mention into markup", () => {
+    const members = [member("u101", "Hồ Tiến", "hodtien")];
+    const body = render("hi @hodtien &lt;img src=x onerror=alert(1)&gt;", members);
+
+    expect(body.querySelector("img")).toBeNull();
+    expect(body.querySelector("button.alloy-pill")?.textContent).toBe("@hodtien");
+    expect(body.textContent).toBe("hi @hodtien <img src=x onerror=alert(1)>");
+  });
+
+  it("keeps clickable mentions inside unrevealed spoilers out of the tab order until revealed", () => {
+    const members = [member("u101", "Hồ Tiến", "hodtien")];
+    const body = render('<span data-mx-spoiler="who">ask @hodtien</span>', members);
+    const spoiler = body.querySelector("span[data-mx-spoiler]") as HTMLElement;
+    const mention = spoiler.querySelector("button.alloy-pill") as HTMLButtonElement;
+
+    expect(mention.getAttribute("tabindex")).toBe("-1");
+    expect(revealSpoiler(spoiler)).toBe(true);
+    expect(mention.hasAttribute("tabindex")).toBe(false);
+  });
 });
 
 describe("sanitizeQuoteHtml", () => {
-  function renderQuote(input: string): HTMLElement {
-    return new DOMParser().parseFromString(sanitizeQuoteHtml(input), "text/html").body;
+  function renderQuote(input: string, members: readonly RoomMemberDto[] = []): HTMLElement {
+    return new DOMParser().parseFromString(sanitizeQuoteHtml(input, members), "text/html").body;
   }
 
   it("keeps a mention looking like one, but not clickable, inside the card", () => {
@@ -181,6 +269,20 @@ describe("sanitizeQuoteHtml", () => {
 
     expect(body.querySelector("a")).toBeNull();
     expect(body.querySelector("span.alloy-pill")?.textContent).toBe("Bob");
+  });
+
+  it("renders tg://user?id= and formatted @mentions as non-clickable pills in quotes", () => {
+    const members = [member("u101", "Hồ Tiến", "hodtien")];
+    const body = renderQuote(
+      'alo <a href="tg://user?id=12345">Khánh Tuấn</a> và <b>@hodtien</b>',
+      members,
+    );
+
+    expect(body.querySelector("a")).toBeNull();
+    expect(body.querySelector("button")).toBeNull();
+    expect(body.querySelector(`[${MENTION_USER_ATTR}]`)).toBeNull();
+    const pills = Array.from(body.querySelectorAll("span.alloy-pill"));
+    expect(pills.map((el) => el.textContent)).toEqual(["Khánh Tuấn", "@hodtien"]);
   });
 
   it("drops block markup so an excerpt stays one run of text", () => {

@@ -130,6 +130,9 @@ pub struct RemoteUser {
     /// Opaque network user id, stored verbatim.
     pub remote_user_id: String,
     pub display_name: String,
+    /// Network handle without the leading @.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
     pub avatar: Option<MediaRef>,
 }
 

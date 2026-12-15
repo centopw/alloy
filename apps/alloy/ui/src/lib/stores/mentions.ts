@@ -73,6 +73,148 @@ export function mentionsAny(text: string, labels: readonly string[]): boolean {
   return labels.some((label) => containsMention(text, label));
 }
 
+/** One run of a message body: plain text, or an `@` token. */
+export type MentionSegment =
+  | { kind: 'text'; text: string }
+  /** `userId` is the room member the token names, or null when it names nobody here. */
+  | { kind: 'mention'; text: string; userId: string | null };
+
+// A name character: a `@Lena` token must not match inside `@LenaFischer`.
+const NAME_CHAR = /[\p{L}\p{N}_]/u;
+// What may not precede the `@`: the local part of an address (`a@b.com`), or a path segment.
+const TOKEN_PREDECESSOR = /[\p{L}\p{N}_.%+-]/u;
+
+interface MentionCandidate {
+  userId: string;
+  label: string;
+  labelLower: string;
+  isUsername: boolean;
+}
+
+// A room's member list is the same array for every message of that room, so the names a body can
+// mention are prepared once per list rather than per body: a timeline re-renders many bodies.
+const candidateLists = new WeakMap<readonly RoomMemberDto[], MentionCandidate[]>();
+
+function mentionCandidates(members: readonly RoomMemberDto[]): MentionCandidate[] {
+  const cached = candidateLists.get(members);
+  if (cached) return cached;
+  const candidates: MentionCandidate[] = [];
+  for (const member of members) {
+    const label = memberLabel(member).trim();
+    const labelLower = label.toLowerCase();
+    const username = member.username?.trim().replace(/^@+/, '') ?? '';
+    const usernameLower = username.toLowerCase();
+    if (label !== '') {
+      candidates.push({
+        userId: member.user_id,
+        label,
+        labelLower,
+        isUsername: usernameLower !== '' && usernameLower === labelLower,
+      });
+    }
+    if (username !== '' && usernameLower !== labelLower) {
+      candidates.push({
+        userId: member.user_id,
+        label: username,
+        labelLower: usernameLower,
+        isUsername: true,
+      });
+    }
+  }
+  // Longest match first so a two-word display name is not cut to its first word; on a length tie,
+  // an exact username beats a display name.
+  candidates.sort(
+    (a, b) =>
+      b.label.length - a.label.length ||
+      Number(b.isUsername) - Number(a.isUsername) ||
+      a.label.localeCompare(b.label) ||
+      a.userId.localeCompare(b.userId)
+  );
+  candidateLists.set(members, candidates);
+  return candidates;
+}
+
+/**
+ * Splits a plain body (or a formatted body's text node) into text and `@mention` runs. A token
+ * names a room member when the text after `@` matches that member's display name (longest first:
+ * "@Lena Fischer" over "@Lena") or Telegram username (exact, case-insensitive). Every `@token` is
+ * still returned as a mention even when it names nobody or the roster has not loaded — coloured,
+ * just not clickable. An `@` inside an address (`a@b.com`) is never a mention.
+ */
+export function mentionSegments(
+  text: string,
+  members: readonly RoomMemberDto[]
+): MentionSegment[] {
+  if (text === '') return [];
+  if (!text.includes('@')) return [{ kind: 'text', text }];
+  // `membersOf` hands back a fresh empty array for an unloaded room, so skip the WeakMap cache
+  // when empty while still colouring `@token`s as unclickable mentions.
+  const candidates = members.length === 0 ? [] : mentionCandidates(members);
+
+  const segments: MentionSegment[] = [];
+  let plain = '';
+  let i = 0;
+  const flush = () => {
+    if (plain !== '') {
+      segments.push({ kind: 'text', text: plain });
+      plain = '';
+    }
+  };
+
+  while (i < text.length) {
+    if (text[i] !== '@' || (i > 0 && TOKEN_PREDECESSOR.test(text[i - 1]))) {
+      plain += text[i];
+      i += 1;
+      continue;
+    }
+    const after = i + 1;
+    // Compared slice by slice on the original so a case mapping that changes length cannot shift
+    // the indices the segments are cut from.
+    const hit = candidates.find((candidate) => {
+      const written = text.slice(after, after + candidate.label.length);
+      return (
+        written.length === candidate.label.length &&
+        written.toLowerCase() === candidate.labelLower &&
+        !NAME_CHAR.test(text[after + candidate.label.length] ?? '')
+      );
+    });
+    if (hit) {
+      flush();
+      segments.push({
+        kind: 'mention',
+        text: text.slice(i, i + 1 + hit.label.length),
+        userId: hit.userId,
+      });
+      i += 1 + hit.label.length;
+      continue;
+    }
+    const unknown = /^@[\p{L}\p{N}_]+/u.exec(text.slice(i));
+    if (unknown) {
+      flush();
+      segments.push({ kind: 'mention', text: unknown[0], userId: null });
+      i += unknown[0].length;
+      continue;
+    }
+    plain += text[i];
+    i += 1;
+  }
+  flush();
+  return segments;
+}
+
+// Only exact positive integer user IDs from Telegram inline name mentions (`tg://user?id=N`).
+const TG_USER_HREF = /^tg:\/\/user\?id=([1-9]\d*)$/i;
+
+/**
+ * Maps a Telegram inline-mention link (`tg://user?id=12345`) to the member `user_id` the engine
+ * assigns (`u12345`, matching `alloy_telegram::mapping::encode_peer`). Returns null for any other
+ * URL or scheme.
+ */
+export function telegramMentionUserId(href: string): string | null {
+  const match = TG_USER_HREF.exec(href.trim());
+  return match ? `u${match[1]}` : null;
+}
+
 /** DOM id of the picker option at `index`, for `aria-activedescendant`. */
 export function mentionOptionId(listId: string, index: number): string {
   return `${listId}-option-${index}`;

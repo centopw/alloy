@@ -452,13 +452,15 @@ async fn room_list_reset_contains_the_seeded_chats() {
 }
 
 #[tokio::test]
-async fn timeline_reset_replays_seeded_history() {
+async fn opening_a_chat_loads_its_seeded_history() {
     let harness = Harness::new();
     login(&harness.engine).await;
     let room = chat_id_by_title(&harness.engine, "Ada Lovelace").await;
     let mut events = harness.events();
     let _subscription = subscribe_timeline(&harness.engine, &room).await;
 
+    // A start fetches the chat list only: the timeline opens on what the store holds, and the
+    // chat's own history is fetched when it is opened.
     let event = wait_for(&mut events, |event| {
         matches!(
             event,
@@ -470,10 +472,12 @@ async fn timeline_reset_replays_seeded_history() {
     let EngineEvent::TimelineDiff { diff, .. } = event else {
         panic!("unexpected event")
     };
-    let VectorDiffDto::Reset { values } = *diff else {
-        panic!("expected a reset")
-    };
+    assert!(
+        timeline_values(&diff).is_empty(),
+        "an account start must not have fetched this chat's history"
+    );
 
+    let values = load_history(&harness, &room).await;
     let bodies: Vec<&str> = values.iter().filter_map(text_body).collect();
     assert_eq!(
         bodies,
@@ -1270,6 +1274,8 @@ async fn room_members_come_from_the_network() {
     let EngineResponse::RoomMembers { members } = response else {
         panic!("unexpected response: {response:?}")
     };
+    assert_eq!(members[0].username.as_deref(), Some("fake_user_charles"));
+    assert_eq!(members[1].username, None);
     let listed: Vec<(&str, Option<&str>, Option<&str>)> = members
         .iter()
         .map(|member| {
@@ -1538,14 +1544,7 @@ async fn pinned_messages_round_trip_and_show_in_the_bar() {
     let room = chat_id_by_title(&harness.engine, "Analytical Engine").await;
     let mut events = harness.events();
     let _subscription = subscribe_timeline(&harness.engine, &room).await;
-    let event = wait_for(&mut events, |event| {
-        matches!(event, EngineEvent::TimelineDiff { diff, .. } if matches!(diff.as_ref(), VectorDiffDto::Reset { .. }))
-    })
-    .await;
-    let EngineEvent::TimelineDiff { diff, .. } = event else {
-        panic!("unexpected event")
-    };
-    let items = timeline_values(&diff);
+    let items = load_history(&harness, &room).await;
     let target = items
         .iter()
         .find(|item| text_body(item) == Some("Works for me."))
@@ -1663,23 +1662,8 @@ async fn timeline_of_a_topic_replays_only_that_topic() {
     let harness = Harness::new();
     let account = login(&harness.engine).await;
     let topic = local_chat(&harness.engine, &account, FAKE_TOPIC_GENERAL).await;
-    let mut events = harness.events();
     let _subscription = subscribe_timeline(&harness.engine, &topic).await;
-
-    let event = wait_for(&mut events, |event| {
-        matches!(
-            event,
-            EngineEvent::TimelineDiff { diff, .. }
-                if matches!(diff.as_ref(), VectorDiffDto::Reset { .. })
-        )
-    })
-    .await;
-    let EngineEvent::TimelineDiff { diff, .. } = event else {
-        panic!("unexpected event")
-    };
-    let VectorDiffDto::Reset { values } = *diff else {
-        panic!("expected a reset")
-    };
+    let values = load_history(&harness, &topic).await;
 
     let fake = harness.factory.last().expect("the running connector");
     let mut shown: Vec<String> = values
@@ -1738,8 +1722,10 @@ fn event_id_with_body(items: &[TimelineItemDto], body: &str) -> EventId {
         .expect("a stored message")
 }
 
-/// Subscribes to a room's timeline. Returns the subscription, which must stay alive for the test,
-/// the event stream from before the subscribe, and the items of the initial reset.
+/// Subscribes to a room's timeline and loads its newest history, the way the UI opens a chat.
+///
+/// Returns the subscription, which must stay alive for the test, the event stream from before the
+/// subscribe, and the items the timeline holds once the chat is open.
 async fn open_timeline(
     harness: &Harness,
     room: &RoomId,
@@ -1761,7 +1747,39 @@ async fn open_timeline(
     let EngineEvent::TimelineDiff { diff, .. } = event else {
         panic!("unexpected event")
     };
-    (subscription, events, timeline_values(&diff))
+    assert!(
+        timeline_values(&diff).is_empty(),
+        "a start fetches no history; the chat's own timeline asks for it when it opens"
+    );
+    let items = load_history(harness, room).await;
+    (subscription, events, items)
+}
+
+/// Pages a chat's newest history, the request the UI sends when a chat opens (or is scrolled up).
+///
+/// A start no longer fetches any chat's messages, so a test that asserts on a chat's history asks
+/// for it here. Returns the items the timeline holds afterwards.
+async fn load_history(harness: &Harness, room: &RoomId) -> Vec<TimelineItemDto> {
+    let response = harness
+        .engine
+        .handle(EngineCommand::PaginateBackwards {
+            room_id: room.clone(),
+            count: 50,
+        })
+        .await
+        .expect("page the chat's history");
+    assert!(
+        matches!(response, EngineResponse::Paginated { .. }),
+        "unexpected response: {response:?}"
+    );
+    let window = harness
+        .engine
+        .context()
+        .timelines
+        .get(&room.0)
+        .await
+        .expect("the open timeline");
+    window.items.lock().await.clone()
 }
 
 #[tokio::test]

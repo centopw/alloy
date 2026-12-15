@@ -26,7 +26,7 @@
   import { roomsStore, roomTitle } from '$lib/stores/rooms.svelte';
   import { tags } from '$lib/stores/tags.svelte';
   import { roomInfo } from '$lib/stores/roomInfo.svelte';
-  import { layout, LAYOUT_LIMITS } from '$lib/stores/layout.svelte';
+  import { layout, LAYOUT_LIMITS, SIDEBAR_RAIL_WIDTH } from '$lib/stores/layout.svelte';
   import { ui } from '$lib/stores/ui.svelte';
   import { prefs, installPrefsEffects } from '$lib/stores/prefs.svelte';
   import { notifier } from '$lib/stores/notifier.svelte';
@@ -98,14 +98,12 @@
   // Only a conversation accepts typed input: a forum itself has no composer, a topic does.
   const composerOpen = $derived(activeId !== null && !(active?.is_forum ?? false));
 
-  // Room search and room info share the side slot. Opening one closes the other in the ui store.
-  const infoPanel = $derived<'room-search' | 'room-info' | 'none'>(
-    !activeId ? 'none' : ui.roomSearchOpen ? 'room-search' : ui.roomInfoOpen ? 'room-info' : 'none'
-  );
+  // The room info panel owns the side slot; its search field lives inside it, on every tab.
+  const infoOpen = $derived(activeId !== null && ui.roomInfoOpen);
   // Wide: a side column. Medium: a rounded overlay over the chat. Narrow: the same overlay, shown
   // only while a chat is open (the list pane has no chat).
   const infoMode = $derived<'column' | 'overlay' | 'none'>(
-    infoPanel === 'none'
+    !infoOpen
       ? 'none'
       : breakpoint === 'wide'
         ? 'column'
@@ -123,10 +121,11 @@
   const unreadTotal = $derived(roomsStore.unreadChatCount);
 
   // Skip links: only offer a pane that is actually on screen. On phones the list and the
-  // conversation replace each other, so the link to the hidden pane is not rendered at all. The
-  // desktop conversation pane is always mounted (it carries the empty state when no room is open).
-  const roomListVisible = $derived(!phone ? !layout.sidebarCollapsed : pane === 'list');
+  // conversation replace each other, so the link to the hidden pane is not rendered at all. On
+  // desktop the collapsed list becomes a compact avatar rail, so both panes stay on screen.
+  const roomListVisible = $derived(!phone || pane === 'list');
   const conversationVisible = $derived(phone ? pane === 'chat' : true);
+  const sidebarCompact = $derived(breakpoint !== 'narrow' && layout.sidebarCollapsed);
 
   // The room menu opens one chat's background picker at a time; the dialog lives in the shell so it
   // sits above the panes and keeps the phone sheet behaviour of every other dialog.
@@ -243,7 +242,6 @@
     void activeId;
     untrack(() => {
       if (ui.roomInfoOpen) ui.closeRoomInfo();
-      if (ui.roomSearchOpen) ui.closeRoomSearch();
     });
   });
 
@@ -394,11 +392,18 @@
   data-side={infoMode}
   data-sidebar={layout.sidebarCollapsed ? 'collapsed' : 'expanded'}
   style:--sidebar-width="{layout.sidebarWidth}px"
+  style:--sidebar-rail-width="{SIDEBAR_RAIL_WIDTH}px"
   style:--details-width="{layout.detailsWidth}px"
 >
   <div class="nav">
     <div class="list-body" id="room-list" tabindex="-1">
-      <Sidebar onselect={pick} onsettings={openSettings} />
+      <Sidebar
+        compact={sidebarCompact}
+        onselect={pick}
+        onsettings={openSettings}
+        onexpand={() => layout.setSidebarCollapsed(false)}
+        onsearch={() => (paletteOpen = true)}
+      />
     </div>
     {#if phone}
       <MobileTabBar
@@ -423,6 +428,8 @@
         edge="end"
         collapseBelow={LAYOUT_LIMITS.sidebarWidth.min - 40}
         collapsed={layout.sidebarCollapsed}
+        collapsedWidth={SIDEBAR_RAIL_WIDTH}
+        collapsedText={t('resize-handle-compact')}
         onexpand={() => layout.setSidebarCollapsed(false)}
         onchange={(v) => {
           if (layout.sidebarCollapsed) layout.setSidebarCollapsed(false);
@@ -434,47 +441,56 @@
   {/if}
 
   <main
-    class="chat"
-    class:with-conversation={active !== null && activeId !== null}
+    class="chat-pane"
+    class:with-topics-rail={Boolean(active && activeId && railForum && railTopics.length > 0)}
     id="conversation"
     tabindex="-1"
   >
-    {#if active && activeId}
-      {#if railForum && railTopics.length > 0}
-        <!-- The forum's topics stay beside the messages: switching is one click, without leaving
-             the conversation. On a phone the same rail is a chip strip above the header. -->
-        <TopicsRail forum={railForum} onpick={pick} />
-      {/if}
-      <div class="conversation">
-        {#if timelineStore.selecting && !active.is_forum}
-          <!-- Selection replaces the header; keep the view's h1 in the outline for the duration. -->
-          <h1 class="visually-hidden">{roomTitle(active)}</h1>
-          <SelectionBar />
-        {:else}
-          <!-- The header names the conversation, and on a phone it is also the way back to the
-               room list, so a forum keeps it even when it has no topic to open. -->
-          <ChatHeader room={active} onback={backToList} />
+    <div
+      class="chat"
+      class:with-conversation={active !== null && activeId !== null}
+    >
+      {#if active && activeId}
+        {#if railForum && railTopics.length > 0}
+          <!-- The forum's topics stay beside the messages: switching is one click, without leaving
+               the conversation. On a phone the same rail is a chip strip above the header. -->
+          <TopicsRail forum={railForum} onpick={pick} />
         {/if}
-        {#if active.is_forum}
-          <!-- A forum holds no messages of its own and no composer: with no topic there is nothing
-               to read, so the pane only says why it is empty. While the newest topic is being
-               selected the pane stays blank instead of claiming the forum is empty. -->
-          {#if railTopics.length === 0}
-            <div class="forum-empty">
-              <p>{t('topics-rail-empty')}</p>
-            </div>
+        <div class="conversation">
+          {#if timelineStore.selecting && !active.is_forum}
+            <!-- Selection replaces the header; keep the view's h1 in the outline for the duration. -->
+            <h1 class="visually-hidden">{roomTitle(active)}</h1>
+            <SelectionBar />
+          {:else}
+            <!-- The header names the conversation, and on a phone it is also the way back to the
+                 room list, so a forum keeps it even when it has no topic to open. -->
+            <ChatHeader room={active} onback={backToList} />
           {/if}
-        {:else}
-          <Timeline roomId={activeId} title={roomTitle(active)} isDirect={active.is_direct} />
-          <UploadStrip roomId={activeId} />
-          <Composer roomId={activeId} />
-        {/if}
+          {#if active.is_forum}
+            <!-- A forum holds no messages of its own and no composer: with no topic there is nothing
+                 to read, so the pane only says why it is empty. While the newest topic is being
+                 selected the pane stays blank instead of claiming the forum is empty. -->
+            {#if railTopics.length === 0}
+              <div class="forum-empty">
+                <p>{t('topics-rail-empty')}</p>
+              </div>
+            {/if}
+          {:else}
+            <Timeline roomId={activeId} title={roomTitle(active)} isDirect={active.is_direct} />
+          {/if}
+        </div>
+      {:else}
+        <div class="drag-strip" data-tauri-drag-region aria-hidden="true"></div>
+        <!-- No chat is open: the start pane names Alloy, offers the one search the shell owns, and
+             lists a few real places to continue. It owns its own heading (h1). -->
+        <InboxStart onjump={() => (paletteOpen = true)} onpick={pick} />
+      {/if}
+    </div>
+    {#if composerOpen && activeId}
+      <div class="composer-dock">
+        <UploadStrip roomId={activeId} />
+        <Composer roomId={activeId} />
       </div>
-    {:else}
-      <div class="drag-strip" data-tauri-drag-region aria-hidden="true"></div>
-      <!-- No chat is open: the start pane names Alloy, offers the one search the shell owns, and
-           lists a few real places to continue. It owns its own heading (h1). -->
-      <InboxStart onjump={() => (paletteOpen = true)} onpick={pick} />
     {/if}
   </main>
 
@@ -497,8 +513,10 @@
       {#await loadRoomInfoPanel() then RoomInfoPanel}
         <RoomInfoPanel
           roomId={activeId}
-          initialTab={infoPanel === 'room-search' ? 'search' : ui.roomInfoTab}
+          initialTab={ui.roomInfoTab}
+          searchFocusRequest={ui.searchFocusRequest}
           ontabchange={(tab) => ui.openRoomInfo(tab)}
+          onsearchclear={() => ui.searchCleared()}
           onclose={() => ui.closeRoomInfo()}
         />
       {/await}
@@ -530,14 +548,14 @@
 {/if}
 
 <style>
-  /* The canvas is the material source: floating glass panes refract this wash (ADR 0014). */
+  /* The window frame shares its quiet chrome surface with the sidebar; the conversation sits
+     inside it as an inset card with a hairline rim and rounded corners. */
   .frame {
     display: flex;
     flex-direction: column;
     height: 100%;
     min-height: 0;
-    background: var(--alloy-canvas-art);
-    background-attachment: fixed;
+    background: var(--alloy-color-surface-subtle);
   }
   /* The offline banner already clears the status bar, so the shell does not add the inset twice. */
   .frame.offline .shell {
@@ -591,11 +609,11 @@
   }
   /* Skip-link targets are focused programmatically: no ring for pointer clicks, but a visible one
      when the focus came from the keyboard. */
-  .chat:focus,
+  .chat-pane:focus,
   .list-body:focus {
     outline: none;
   }
-  .chat:focus-visible,
+  .chat-pane:focus-visible,
   .list-body:focus-visible {
     outline: 2px solid var(--alloy-color-accent-primary);
     outline-offset: -2px;
@@ -622,24 +640,14 @@
   .shell[data-side='column'] {
     grid-template-columns: var(--sidebar-width, 240px) minmax(0, 1fr) var(--details-width, 320px);
   }
-  /* The chat list collapsed: the conversation takes the freed pixels. */
+  /* The chat list collapsed to a compact avatar rail: the conversation takes the freed pixels. */
   .shell[data-layout='wide'][data-sidebar='collapsed'],
   .shell[data-layout='medium'][data-sidebar='collapsed'] {
-    grid-template-columns: 0 minmax(0, 1fr);
+    grid-template-columns: var(--sidebar-rail-width, 72px) minmax(0, 1fr);
   }
   .shell[data-layout='wide'][data-sidebar='collapsed'][data-side='column'],
   .shell[data-layout='medium'][data-sidebar='collapsed'][data-side='column'] {
-    grid-template-columns: 0 minmax(0, 1fr) var(--details-width, 320px);
-  }
-  .shell[data-layout='wide'][data-sidebar='collapsed'] .nav,
-  .shell[data-layout='medium'][data-sidebar='collapsed'] .nav {
-    display: none;
-  }
-  /* The hidden list leaves its grid track empty (it is `display: none`), so the conversation has to
-     name its column; auto-placement would put it in the 0px track. */
-  .shell[data-layout='wide'][data-sidebar='collapsed'] .chat,
-  .shell[data-layout='medium'][data-sidebar='collapsed'] .chat {
-    grid-column: 2;
+    grid-template-columns: var(--sidebar-rail-width, 72px) minmax(0, 1fr) var(--details-width, 320px);
   }
   /* Handles straddle the hairline; the wrapper gives them a hit area without a gutter between panes. */
   .split {
@@ -653,25 +661,23 @@
   .split-sidebar {
     left: calc(var(--sidebar-width, 240px) - 5px);
   }
-  /* Hidden list: the handle sits on the left edge, the boundary the drag collapsed to, so the
-     same edge that closed the list is the one that opens it. */
+  /* Collapsed rail: the handle stays on the rail's trailing edge so dragging right opens the list. */
   .shell[data-layout='wide'][data-sidebar='collapsed'] .split-sidebar,
   .shell[data-layout='medium'][data-sidebar='collapsed'] .split-sidebar {
-    left: 0;
+    left: calc(var(--sidebar-rail-width, 72px) - 5px);
   }
   .split-details {
     right: calc(var(--details-width, 320px) - 5px);
   }
 
-  /* Navigation chrome: the chat list surface. */
+  /* Navigation chrome: shares the window frame background, no hard divider against the inset card. */
   .nav {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     min-width: 0;
     min-height: 0;
     overflow: visible;
-    border-right: 1px solid var(--alloy-chat-rim);
-    background: var(--alloy-chrome-surface);
+    background: transparent;
   }
   .list-body {
     display: flex;
@@ -681,13 +687,17 @@
     overflow: hidden;
   }
 
-  /* Conversation: the only near-opaque surface, because reading must not depend on the wash. */
-  .chat {
+  /* Conversation pane: frames the inset chat card above and the composer below on the window
+     chrome. Owns the shared rail variables and the positioning anchor for an expanded composer
+     growing upward over the card's message area. */
+  .chat-pane {
+    position: relative;
     display: flex;
     flex-direction: column;
+    gap: var(--alloy-spacing-scale-2);
     min-width: 0;
     min-height: 0;
-    overflow: hidden;
+    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) 0;
     --alloy-layout-gutter: 12px;
     /* One vertical rail per conversation: the chat header, the pinned bar, the composer and the
        message bubbles all start at the same inset (the gutter plus the row's own padding). */
@@ -695,6 +705,27 @@
     /* Top padding of the forum rail; only a chat at the window edge under an overlay title bar
        has to clear the traffic lights, and that scope raises it below. */
     --chat-rail-lead: var(--alloy-spacing-scale-2);
+    /* Bounds for an expanded composer anchored to `.chat-pane` covering the card's message area. */
+    --alloy-composer-expand-top: calc(var(--alloy-spacing-scale-2) + var(--alloy-layout-header-height) + 1px);
+    --alloy-composer-expand-right: var(--alloy-spacing-scale-2);
+    --alloy-composer-expand-bottom: var(--alloy-spacing-scale-2);
+    --alloy-composer-expand-left: 0px;
+  }
+  .chat-pane.with-topics-rail {
+    --alloy-composer-expand-left: 89px;
+  }
+
+  /* Conversation card: an inset card on the window chrome with rounded corners and a hairline border. */
+  .chat {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    border: 1px solid var(--alloy-chat-rim);
+    border-radius: var(--alloy-radii-lg);
+    box-shadow: var(--alloy-elevation-sm);
     background: var(--alloy-chat-surface);
   }
   /* An open conversation puts the forum rail at the left edge; the messages keep the rest of the
@@ -710,19 +741,11 @@
     min-height: 0;
     overflow: hidden;
   }
-  /* Collapsed list: the conversation starts at the window's left edge, under the traffic lights. */
-  .shell[data-layout='wide'][data-sidebar='collapsed'] .chat,
-  .shell[data-layout='medium'][data-sidebar='collapsed'] .chat {
-    --chat-header-lead: var(--alloy-titlebar-lights-inset);
-  }
-  /* The forum rail starts at that same edge, so its first topic clears the lights row. */
-  :root[data-titlebar='overlay']:not([data-fullscreen='true'])
-    .shell[data-layout='wide'][data-sidebar='collapsed']
-    .chat,
-  :root[data-titlebar='overlay']:not([data-fullscreen='true'])
-    .shell[data-layout='medium'][data-sidebar='collapsed']
-    .chat {
-    --chat-rail-lead: calc(var(--alloy-titlebar-lights-inset) / 4 + 14px);
+  /* Sits below the chat card on the window background, aligned to the card's left and right edges.
+     Stays static so an expanded composer inside it positions against `.chat-pane`. */
+  .composer-dock {
+    flex: none;
+    min-width: 0;
   }
   /* macOS overlay title bar: the empty pane has no header, so this strip keeps the window draggable
      and the lights over empty space. Other platforms keep their native title bar. */
@@ -741,8 +764,11 @@
     min-width: 0;
     min-height: 0;
     overflow: hidden;
-    border-left: 1px solid var(--alloy-chat-rim);
+    margin: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) 0;
+    border: 1px solid var(--alloy-chat-rim);
+    border-radius: var(--alloy-radii-lg);
     background: var(--alloy-chrome-surface-strong);
+    box-shadow: var(--alloy-elevation-sm);
   }
   .shell[data-side='overlay'] .side {
     position: absolute;
@@ -751,6 +777,7 @@
     bottom: var(--alloy-shell-edge);
     z-index: var(--alloy-z-sticky);
     width: min(var(--details-width, 320px), calc(100% - 2 * var(--alloy-shell-edge)));
+    margin: 0;
     border: 1px solid var(--alloy-glass-rim);
     border-radius: var(--alloy-glass-radius-panel);
     box-shadow: var(--alloy-glass-shadow);
@@ -795,11 +822,24 @@
     border-radius: 0;
     box-shadow: none;
   }
-  /* Phones get the roomier phone gutter back; the desktop 12px is for a narrow chat column. */
-  .shell[data-layout='narrow'] .chat {
+  /* Phones get the roomier phone gutter back and stay full-bleed (no desktop card inset). */
+  .shell[data-layout='narrow'] .chat-pane {
+    padding: 0;
+    gap: 0;
+    background: var(--alloy-chat-surface);
     --alloy-layout-gutter: var(--alloy-spacing-scale-4);
     /* The phone rail is the gutter itself: rows are full-bleed, so their own padding lands here. */
     --conversation-rail: var(--alloy-layout-gutter);
+    --alloy-composer-expand-top: var(--alloy-layout-header-height);
+    --alloy-composer-expand-right: 0px;
+    --alloy-composer-expand-bottom: 0px;
+    --alloy-composer-expand-left: 0px;
+  }
+  .shell[data-layout='narrow'] .chat {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
     /* The topic rail becomes a horizontal strip above the header on a phone. */
     flex-direction: column;
   }
@@ -810,10 +850,10 @@
     min-height: 0;
     border: 0;
     border-radius: 0;
-    background: var(--alloy-chrome-surface);
+    background: transparent;
     box-shadow: none;
   }
-  .shell[data-layout='narrow'][data-pane='list'] .chat {
+  .shell[data-layout='narrow'][data-pane='list'] .chat-pane {
     display: none;
   }
   .shell[data-layout='narrow'][data-pane='chat'] .nav {

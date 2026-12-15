@@ -3,6 +3,8 @@
   import type { MediaSource } from '$lib/generated';
   import { formatBytes } from '$lib/content/format';
   import { localFileUrl } from '$lib/platform/files';
+  import { themeStore } from '$lib/theme/theme.svelte';
+  import LottieSticker from './LottieSticker.svelte';
   import MediaLightbox from './MediaLightbox.svelte';
   import { prefs } from '$lib/stores/prefs.svelte';
   import Icon from '$lib/icons/Icon.svelte';
@@ -46,7 +48,16 @@
   // Bumped by Retry: the fetch effect re-runs for the same source.
   let attempt = $state(0);
 
-  const visual = $derived(mediaKind === 'image' || mediaKind === 'sticker');
+  const sticker = $derived(mediaKind === 'sticker');
+  const animated = $derived(sticker && (mimeType === 'video/webm' || mimeType === 'application/x-tgsticker'));
+  const stickerLabel = $derived(body.trim() || t('timeline-preview-sticker'));
+  const reducedMotion = $derived(
+    themeStore.preferences.prefersReducedMotion || themeStore.systemPreferences.prefersReducedMotion,
+  );
+  let stickerSrc = $state<string | null>(null);
+  let stickerReady = $state(false);
+  let previewFailed = $state(false);
+  const visual = $derived(mediaKind === 'image' || sticker);
   const video = $derived(mediaKind === 'video');
   const loadFailed = $derived((visual || video) && failed);
   const aspect = $derived(width && height ? `${width} / ${height}` : '4 / 3');
@@ -99,12 +110,26 @@
     let cancelled = false;
     thumbSrc = null;
     failed = false;
+    previewFailed = false;
+    stickerSrc = null;
+    stickerReady = false;
+    const animation = animated;
+    if (animation) {
+      fetchPath('file', mime)
+        .then((url) => {
+          if (!cancelled) stickerSrc = url;
+        })
+        .catch(() => {
+          if (!cancelled) failed = true;
+        });
+    }
     fetchPath('thumbnail', mime)
       .then((url) => {
-        if (!cancelled) thumbSrc = url;
+        // Without a preview GetMedia returns the original, including TGS cached as .bin.
+        if (!cancelled && (!animation || /\.(webp|png|jpe?g)(?:[?#]|$)/i.test(url))) thumbSrc = url;
       })
       .catch(() => {
-        if (!cancelled) failed = true;
+        if (!cancelled && !animation) failed = true;
       });
     return () => {
       cancelled = true;
@@ -157,7 +182,7 @@
     <!-- svelte-ignore a11y_media_has_caption -->
     <video src={fileSrc} controls autoplay={prefs.autoplayMedia} playsinline aria-label={body || t('media-view-video')}></video>
   {:else if thumbSrc}
-    <img src={thumbSrc} alt={body} loading="lazy" onerror={() => (failed = true)} />
+    <img src={thumbSrc} alt={body} loading="lazy" onerror={() => { if (sticker) previewFailed = true; else failed = true; }} />
   {:else}
     <div class="placeholder" aria-busy="true"></div>
   {/if}
@@ -165,8 +190,39 @@
 
 {#if loadFailed}
   <div class="frame frame-error" style="min-height: 120px;" role="group" aria-label={t('media-view-media-did-not-load')}>
-    <span class="error-text">{t('media-view-couldnt-load-this')} {mediaKind}.</span>
+    <span class="error-text">
+      {sticker ? t('media-view-sticker-error') : video ? t('media-view-video-error') : t('media-view-image-error')}
+    </span>
     <button type="button" class="retry" onclick={retryLoad}>{t('common-retry')}</button>
+  </div>
+{:else if animated || (sticker && previewFailed)}
+  <div class="frame sticker" style="aspect-ratio: {aspect}; --ratio: {ratio};" role="img" aria-label={stickerLabel}>
+    {#if stickerSrc}
+      {#if mimeType === 'video/webm'}
+        {#key reducedMotion}
+          <video
+            src={stickerSrc}
+            autoplay={!reducedMotion}
+            muted
+            loop
+            playsinline
+            preload="auto"
+            onloadeddata={() => (stickerReady = true)}
+            onerror={() => { stickerReady = false; stickerSrc = null; }}
+          ></video>
+        {/key}
+      {:else}
+        <LottieSticker src={stickerSrc} paused={reducedMotion} onready={() => (stickerReady = true)}
+          onfailure={() => { stickerReady = false; stickerSrc = null; }} />
+      {/if}
+    {/if}
+    {#if !stickerReady}
+      {#if thumbSrc && !previewFailed}
+        <img src={thumbSrc} alt="" onerror={() => (previewFailed = true)} />
+      {:else}
+        <span>{stickerLabel}</span>
+      {/if}
+    {/if}
   </div>
 {:else if visual || video}
   <button
@@ -226,6 +282,19 @@
     border: 1px solid var(--alloy-color-border-subtle);
     border-radius: var(--alloy-bubble-radius-nested);
     overflow: hidden;
+  }
+  .sticker {
+    display: grid;
+    place-items: center;
+    border: none;
+    color: var(--alloy-color-text-secondary);
+    overflow-wrap: anywhere;
+  }
+  .sticker img,
+  .sticker video {
+    position: absolute;
+    inset: 0;
+    object-fit: contain;
   }
   .frame-open {
     cursor: pointer;

@@ -137,6 +137,47 @@ describe('membersStore.displayNameOf', () => {
   });
 });
 
+describe('membersStore.loadForMentions', () => {
+  beforeEach(() => {
+    ipc.invoke.mockReset();
+    membersStore.reset();
+  });
+
+  it('loads a group chat roster at most once per session and never forces a reload', async () => {
+    ipc.invoke.mockResolvedValue({ type: 'RoomMembers', payload: { members: [member('u1', 'Ada')] } });
+
+    await membersStore.loadForMentions('grp-1', true);
+    await membersStore.loadForMentions('grp-1', true);
+
+    expect(ipc.invoke).toHaveBeenCalledTimes(1);
+    expect(ipc.invoke).toHaveBeenCalledWith({ action: 'GetRoomMembers', params: { room_id: 'grp-1' } });
+    expect(membersStore.membersOf('grp-1')).toHaveLength(1);
+  });
+
+  it('does not retry a failed group roster load within the same session', async () => {
+    ipc.invoke.mockRejectedValueOnce(new Error('offline'));
+
+    await membersStore.loadForMentions('grp-err', true);
+    await membersStore.loadForMentions('grp-err', true);
+
+    expect(ipc.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips non-group chats and already-loaded rooms', async () => {
+    ipc.invoke.mockResolvedValueOnce({ type: 'RoomMembers', payload: { members: [member('u2', 'Bea')] } });
+
+    await membersStore.loadMembers('grp-cached');
+    expect(ipc.invoke).toHaveBeenCalledTimes(1);
+
+    await membersStore.loadForMentions('dm-1', false);
+    await membersStore.loadForMentions('ch-1', false);
+    await membersStore.loadForMentions('grp-cached', true);
+    await membersStore.loadForMentions(null, true);
+
+    expect(ipc.invoke).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('UserName and ReplyQuote indexed lookups', () => {
   const mounted: Array<ReturnType<typeof mount>> = [];
 

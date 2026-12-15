@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use alloy_connector::{Capabilities, Connector, ConnectorError, ConnectorEvent, SessionBlob};
+use alloy_connector::{
+    BackfillAnchor, Capabilities, Connector, ConnectorError, ConnectorEvent, RemoteChat,
+    SessionBlob,
+};
 use alloy_protocol::{
     Account as AccountDto, AccountId, ConnectionStatus as ConnectionStatusDto, EngineEvent,
     MediaSource, UserId,
@@ -24,14 +27,24 @@ use crate::error::{EngineError, map_connector, map_store};
 
 /// How many chat-list pages a startup sync follows before it gives up on a runaway cursor.
 const MAX_SYNC_PAGES: u32 = 50;
-/// How many chats get their history backfilled on first start.
-const BACKFILL_CHATS: u32 = 20;
-/// How many newest messages of a chat are fetched when it has no local history.
-const BACKFILL_MESSAGES: usize = 30;
 /// Chat page size for the startup sync.
 const SYNC_PAGE: usize = 100;
+/// How many messages one archive-repair page reads.
+const REPAIR_PAGE: usize = 30;
 /// The `sync_state` scope that records the one-shot archive media repair as finished.
 const ARCHIVE_MEDIA_REPAIR_SCOPE: &str = "archive_media_repair_v1";
+/// The marker value that records a repair which finished.
+const REPAIR_DONE: &str = "done";
+/// The marker value that records a repair abandoned at [`ARCHIVE_MEDIA_REPAIR_MAX_ATTEMPTS`].
+const REPAIR_ABANDONED: &str = "abandoned";
+/// Prefix of a marker that records how many startup passes have paged the archive.
+const REPAIR_ATTEMPTS_PREFIX: &str = "attempts:";
+/// How many startup passes may page the archive before the repair is abandoned.
+///
+/// A chat whose backfill keeps failing leaves the pass unfinished, so without a bound every start
+/// would page it again — up to [`MAX_REPAIR_PAGES`] each, on every reconnect. Three passes leave
+/// room for a transient outage while capping that traffic.
+const ARCHIVE_MEDIA_REPAIR_MAX_ATTEMPTS: u32 = 3;
 /// How many backwards pages one chat may yield to the archive media repair per pass.
 const MAX_REPAIR_PAGES: u32 = 20;
 
@@ -1269,10 +1282,9 @@ pub(crate) async fn start_with_connector_raw(
     if let Ok(accounts) = accounts_dto(ctx).await {
         ctx.sink.emit(EngineEvent::AccountsChanged { accounts });
     }
-    // The first sync of an account can take a long time (chat pages plus history backfill) and
-    // must not delay any other account, so it runs as its own supervised task. Callers that need
-    // the chats present (login, and the tests that pin that promise) await
-    // [`AccountRuntime::wait_initial_sync`].
+    // The first sync of an account re-lists its chats page by page and must not delay any other
+    // account, so it runs as its own supervised task. Callers that need the chats present (login,
+    // and the tests that pin that promise) await [`AccountRuntime::wait_initial_sync`].
     runtime.spawn_initial_sync(ctx);
     Ok(runtime)
 }
@@ -1295,9 +1307,26 @@ pub async fn start_with_connector(
     Ok(runtime)
 }
 
-/// Fetches the chat list and the newest history of the most recent chats that have none locally.
+/// Fetches the account's chat list, stopping once the pages repeat what the store already holds.
+///
+/// The chat list is all a start asks the network for. A chat's messages are not pulled here: an
+/// empty chat gets its newest page when the user opens it, through the timeline's own
+/// [`paginate_backwards`](crate::projection::paginate_backwards) (which pages a chat the store has
+/// never held with no anchor). That is what keeps a reconnect from replaying the whole backfill
+/// queue and getting a Messenger account rate-limited.
+///
+/// The crawl stops following the cursor once a page is entirely covered by the store: every chat
+/// on it is already stored at the same or a newer activity. The connector contract orders chats
+/// newest-activity-first, so every later page is older still and cannot hold a chat that moved.
+/// A chat created or updated while the app was idle ranks ahead of the store's newest activity and
+/// is therefore read (and applied) before the crawl can stop. Pinned chats are not part of the
+/// order (pinning does not move activity), so they are covered by the same rule.
+///
+/// The first start of an account, when the store holds no chats, has no such page: it honours the
+/// cursor to the end (up to [`MAX_SYNC_PAGES`]), as does any account whose store lost its chats.
 pub async fn initial_sync(ctx: &EngineContext, runtime: &AccountRuntime) {
     let account_id = runtime.account_id.as_str();
+    let stored = StoredChats::load(ctx, account_id).await;
     let mut cursor: Option<String> = None;
     let mut pages = 0;
     loop {
@@ -1312,12 +1341,16 @@ pub async fn initial_sync(ctx: &EngineContext, runtime: &AccountRuntime) {
                 break;
             }
         };
+        let repeats_store = page.items.iter().all(|chat| stored.covers(chat));
         for chat in &page.items {
             if let Err(err) = crate::actor::apply_chat(ctx, account_id, chat.clone()).await {
                 tracing::warn!(account = %account_id, error = %err.message, "failed to store a chat");
             }
+            // A forum whose container did not move cannot have gained a topic we would not also see
+            // as its own chat-list row, so only forums that did move have their topics re-read.
             if chat.is_forum
                 && runtime.capabilities.topics
+                && !stored.covers(chat)
                 && let Err(err) =
                     crate::actor::apply_topics(ctx, runtime, &chat.remote_chat_id).await
             {
@@ -1326,65 +1359,8 @@ pub async fn initial_sync(ctx: &EngineContext, runtime: &AccountRuntime) {
         }
         pages += 1;
         match page.next_cursor {
-            Some(next) if pages < MAX_SYNC_PAGES => cursor = Some(next),
+            Some(next) if pages < MAX_SYNC_PAGES && !repeats_store => cursor = Some(next),
             _ => break,
-        }
-    }
-
-    let mut chats = match ctx
-        .store
-        .list_chats(Some(account_id.to_string()), false, BACKFILL_CHATS)
-        .await
-    {
-        Ok(chats) => chats,
-        Err(err) => {
-            tracing::warn!(account = %account_id, error = %err, "chat projection unreadable");
-            ctx.bus.chats();
-            return;
-        }
-    };
-    if let Ok(archived) = ctx
-        .store
-        .list_chats(Some(account_id.to_string()), true, BACKFILL_CHATS)
-        .await
-    {
-        chats.extend(archived);
-    }
-    chats.sort_by_key(|chat| std::cmp::Reverse(chat.last_activity_at.unwrap_or(0)));
-    chats.truncate(BACKFILL_CHATS as usize);
-
-    for chat in chats {
-        match ctx.store.page_messages(&chat.chat_id, None, 1).await {
-            Ok(existing) if !existing.is_empty() => continue,
-            Ok(_) => {}
-            Err(err) => {
-                tracing::warn!(chat = %chat.chat_id, error = %err, "chat history unreadable");
-                continue;
-            }
-        }
-        let page = match runtime
-            .connector
-            .backfill(&chat.remote_chat_id, None, BACKFILL_MESSAGES)
-            .await
-        {
-            Ok(page) => page,
-            // A network that has no history API for this chat (Messenger's encrypted groups)
-            // answers NotSupported for it on every launch. That is a capability the network
-            // lacks, not a failure: the chat keeps its live messages and nothing is retried.
-            Err(ConnectorError::NotSupported { .. }) => {
-                tracing::debug!(chat = %chat.chat_id, "this chat has no history to backfill");
-                continue;
-            }
-            Err(err) => {
-                tracing::warn!(chat = %chat.chat_id, error = %err, "history backfill failed");
-                continue;
-            }
-        };
-        if !page.items.is_empty()
-            && let Err(err) =
-                crate::actor::apply_messages_batch(ctx, account_id, page.items, false, true).await
-        {
-            tracing::warn!(chat = %chat.chat_id, error = %err.message, "failed to store history");
         }
     }
 
@@ -1392,11 +1368,55 @@ pub async fn initial_sync(ctx: &EngineContext, runtime: &AccountRuntime) {
     repair_archive_media(ctx, runtime).await;
 }
 
+/// The account's stored chats, as the startup sync reads them to decide what a page repeats.
+///
+/// One local read of the account's chat rows (live and archived, every topic included): the sync
+/// needs the full set to know which chats are new and which forums moved, and it never reads a
+/// message here.
+struct StoredChats {
+    /// Remote chat id -> stored activity, `None` when the row carries no activity timestamp.
+    activity: HashMap<String, Option<i64>>,
+}
+
+impl StoredChats {
+    async fn load(ctx: &EngineContext, account_id: &str) -> Self {
+        let mut activity = HashMap::new();
+        for archived in [false, true] {
+            match ctx
+                .store
+                .list_chats(Some(account_id.to_string()), archived, u32::MAX)
+                .await
+            {
+                Ok(chats) => {
+                    for chat in chats {
+                        activity.insert(chat.remote_chat_id, chat.last_activity_at);
+                    }
+                }
+                // An unreadable projection is not a reason to trust it: an empty map makes the
+                // crawl follow every page, which is the safe direction.
+                Err(err) => {
+                    tracing::warn!(account = %account_id, error = %err, "chat projection unreadable");
+                }
+            }
+        }
+        Self { activity }
+    }
+
+    /// Whether the store already holds this chat at this activity or newer. A covered page
+    /// ends the crawl, but every fetched row still applies so titles can change at the same activity.
+    fn covers(&self, chat: &RemoteChat) -> bool {
+        matches!(
+            self.activity.get(&chat.remote_chat_id),
+            Some(Some(stored)) if *stored >= chat.last_activity_at
+        )
+    }
+}
+
 /// Re-applies archived messages whose media was stored before the archive kept its `e2ee:` reference.
 ///
 /// A Messenger archive attachment restored before 29b8d86 stored the archive CDN URL as the media
-/// `remote_ref`, so the cached file is the network's ciphertext and never decodes. The startup sync
-/// skips any chat that already has local messages, so those rows would otherwise stay broken. This
+/// `remote_ref`, so the cached file is the network's ciphertext and never decodes. Nothing the
+/// account does fetches history again, so those rows would otherwise stay broken. This
 /// pass re-runs the network's own backfill for the affected chats: every message that returns now
 /// carries the `e2ee:` reference, `apply_message` inserts a new media row and repoints
 /// `messages.media_id` at it, and the old row and its cached file are left untouched (cache reclaim
@@ -1404,24 +1424,32 @@ pub async fn initial_sync(ctx: &EngineContext, runtime: &AccountRuntime) {
 ///
 /// The pass is one-shot per account, recorded in `sync_state`, and only marked finished when every
 /// affected chat was handled. An unenrolled device, a PIN/auth failure or a transient network error
-/// leaves the marker unset so a later launch (or the enrolment handler) runs it again.
+/// leaves the pass unfinished, so a later launch (or the enrolment handler) runs it again — which
+/// is why the marker also counts the passes that paged: a chat that keeps failing would otherwise
+/// have every reconnect page the archive again, the reconnect traffic that rate-limits an account.
+/// Once [`ARCHIVE_MEDIA_REPAIR_MAX_ATTEMPTS`] passes have paged without finishing, the repair is
+/// abandoned; a successful enrolment clears the marker and gives it a fresh set of attempts.
 pub(crate) async fn repair_archive_media(ctx: &EngineContext, runtime: &AccountRuntime) {
     if runtime.network != StoreNetwork::Messenger {
         return;
     }
     let account_id = runtime.account_id.as_str();
-    match ctx
+    let attempts = match ctx
         .store
         .get_sync_cursor(account_id, ARCHIVE_MEDIA_REPAIR_SCOPE)
         .await
     {
-        Ok(Some(cursor)) if cursor == "done" => return,
-        Ok(_) => {}
+        Ok(Some(cursor)) if cursor == REPAIR_DONE || cursor == REPAIR_ABANDONED => return,
+        Ok(Some(cursor)) => cursor
+            .strip_prefix(REPAIR_ATTEMPTS_PREFIX)
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(0),
+        Ok(None) => 0,
         Err(err) => {
             tracing::warn!(account = %account_id, error = %err, "cannot read the archive media repair marker");
             return;
         }
-    }
+    };
     let chats = match ctx.store.chats_with_plain_e2ee_media(account_id).await {
         Ok(chats) => chats,
         Err(err) => {
@@ -1440,18 +1468,42 @@ pub(crate) async fn repair_archive_media(ctx: &EngineContext, runtime: &AccountR
         .enrolled;
     if !enrolled {
         // The archive cannot be read until the user enters the PIN; `EnrolHistory` runs this pass
-        // right after it succeeds, so nothing is lost by leaving the marker unset here.
+        // right after it succeeds, so nothing is lost by leaving the marker unset here (and an
+        // unenrolled start spends no attempt).
+        return;
+    }
+    if attempts >= ARCHIVE_MEDIA_REPAIR_MAX_ATTEMPTS {
+        tracing::warn!(
+            account = %account_id,
+            attempts,
+            "archive media repair abandoned: it has failed on every start and would keep paging the archive"
+        );
+        mark_archive_media_repair_abandoned(ctx, account_id).await;
+        return;
+    }
+    // Count the pass before it pages: a run the user kills halfway has already cost the network
+    // the pages it read, so it has to count against the bound.
+    if let Err(err) = ctx
+        .store
+        .set_sync_cursor(
+            account_id,
+            ARCHIVE_MEDIA_REPAIR_SCOPE,
+            &format!("{REPAIR_ATTEMPTS_PREFIX}{}", attempts + 1),
+        )
+        .await
+    {
+        tracing::warn!(account = %account_id, error = %err, "cannot record an archive media repair attempt");
         return;
     }
 
     let mut all_completed = true;
     'chats: for chat in chats {
-        let mut cursor: Option<String> = None;
+        let mut cursor = None;
         let mut pages = 0;
         loop {
             let page = match runtime
                 .connector
-                .backfill(&chat.remote_chat_id, cursor.clone(), BACKFILL_MESSAGES)
+                .backfill(&chat.remote_chat_id, cursor.clone(), REPAIR_PAGE)
                 .await
             {
                 Ok(page) => page,
@@ -1482,7 +1534,14 @@ pub(crate) async fn repair_archive_media(ctx: &EngineContext, runtime: &AccountR
                 .map(|message| message.sent_at)
                 .min()
                 .unwrap_or(chat.oldest_sent_at);
-            let next_cursor = page.next_cursor;
+            let next_cursor = page.next_cursor.map(|remote_msg_id| BackfillAnchor {
+                sent_at: page
+                    .items
+                    .iter()
+                    .find(|m| m.remote_msg_id == remote_msg_id)
+                    .map(|m| m.sent_at),
+                remote_msg_id,
+            });
             // `apply_messages_batch` emits the room list and timeline change once for the page,
             // so repaired messages become visible as soon as the page lands.
             if let Err(err) =
@@ -1540,10 +1599,35 @@ fn log_repair_failure(chat_id: &str, err: &ConnectorError) {
 async fn mark_archive_media_repair_done(ctx: &EngineContext, account_id: &str) {
     if let Err(err) = ctx
         .store
-        .set_sync_cursor(account_id, ARCHIVE_MEDIA_REPAIR_SCOPE, "done")
+        .set_sync_cursor(account_id, ARCHIVE_MEDIA_REPAIR_SCOPE, REPAIR_DONE)
         .await
     {
         tracing::warn!(account = %account_id, error = %err, "cannot record the archive media repair as finished");
+    }
+}
+
+async fn mark_archive_media_repair_abandoned(ctx: &EngineContext, account_id: &str) {
+    if let Err(err) = ctx
+        .store
+        .set_sync_cursor(account_id, ARCHIVE_MEDIA_REPAIR_SCOPE, REPAIR_ABANDONED)
+        .await
+    {
+        tracing::warn!(account = %account_id, error = %err, "cannot record the archive media repair as abandoned");
+    }
+}
+
+/// Forgets the repair's marker, so a fresh enrolment starts the pass with its attempts again.
+///
+/// The PIN is the one thing the user can change about a failing archive: an account that spent its
+/// attempts on `PinRejected` gets a real retry once the PIN is accepted, instead of staying
+/// abandoned for good.
+pub(crate) async fn clear_archive_media_repair_marker(ctx: &EngineContext, account_id: &str) {
+    if let Err(err) = ctx
+        .store
+        .set_sync_cursor(account_id, ARCHIVE_MEDIA_REPAIR_SCOPE, "")
+        .await
+    {
+        tracing::warn!(account = %account_id, error = %err, "cannot reset the archive media repair marker");
     }
 }
 

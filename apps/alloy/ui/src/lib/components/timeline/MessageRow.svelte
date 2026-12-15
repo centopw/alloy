@@ -3,7 +3,7 @@
   import type { MediaSource, TimelineItemDto } from '$lib/generated';
   import { Avatar, QuickReactions, UserName } from '../common';
   import Icon from '$lib/icons/Icon.svelte';
-  import { Reply, Pencil, Trash2, Copy, Download, Check, CheckCheck, Users, Forward, Ellipsis, Pin, PinOff } from '$lib/icons';
+  import { Reply, Pencil, Trash2, Copy, Download, Check, CheckCheck, Users, Forward, Ellipsis, Pin, PinOff, CircleAlert } from '$lib/icons';
   import {
     canDeleteForEveryone,
     canEditItem,
@@ -11,7 +11,13 @@
     timelineStore,
     transactionIdOf,
   } from '$lib/stores/timeline.svelte';
-  import { revealSpoiler, sanitizeHtml, SPOILER_SELECTOR } from '$lib/content/html';
+  import {
+    MENTION_SELECTOR,
+    MENTION_USER_ATTR,
+    revealSpoiler,
+    sanitizeHtml,
+    SPOILER_SELECTOR,
+  } from '$lib/content/html';
   import { formatDay, formatTime, isEmojiOnly, isFileName } from '$lib/content/format';
   import { prefs } from '$lib/stores/prefs.svelte';
   import { themeStore } from '$lib/theme/theme.svelte';
@@ -26,6 +32,8 @@
   import { displayNameFor } from '$lib/platform/names';
   import { joinNames } from '$lib/content/reactors';
   import { membersStore } from '$lib/stores/members.svelte';
+  import { roomsStore } from '$lib/stores/rooms.svelte';
+  import { mentionSegments } from '$lib/stores/mentions';
   import { forwardStore } from '$lib/stores/forward.svelte';
   import { resolveAvatar } from '$lib/stores/avatars.svelte';
   import { profileCard } from '$lib/stores/profileCard.svelte';
@@ -96,8 +104,6 @@
       item.timestamp_millis - prev!.timestamp_millis < GROUP_MS
   );
   const layout = $derived(prefs.messageLayout);
-  /** Bubbles layout: the quote is a bubble stacked above the reply, not a panel inside it. */
-  const stackedReply = $derived(layout === 'bubbles' && Boolean(item.reply_to));
   const time = $derived(formatTime(item.timestamp_millis, prefs.timeFormat));
   /** Gutter avatar diameter by density. Mirrors `--alloy-spacing-avatar-size` in tokens.css. */
   const DENSITY_AVATAR_PX = { compact: 28, normal: 36, cozy: 40 } as const;
@@ -444,24 +450,41 @@
     }, 650);
   }
 
-  /** A click on a hidden spoiler reveals it; every other click follows the link rules. */
+  /** A click on a hidden spoiler reveals it; a clickable mention opens its profile card; other clicks follow link rules. */
   function onBodyClick(e: MouseEvent) {
-    const spoiler = e.target instanceof Element ? e.target.closest<HTMLElement>(SPOILER_SELECTOR) : null;
+    const target = e.target instanceof Element ? e.target : null;
+    const spoiler = target?.closest<HTMLElement>(SPOILER_SELECTOR) ?? null;
     if (spoiler && revealSpoiler(spoiler)) {
       e.preventDefault();
+      return;
+    }
+    const mention = target?.closest<HTMLElement>(MENTION_SELECTOR) ?? null;
+    const userId = mention?.getAttribute(MENTION_USER_ATTR);
+    if (mention && userId) {
+      e.preventDefault();
+      openProfileAt(userId, e, mention);
       return;
     }
     interceptLinks(e);
   }
 
-  /** Enter or Space on a focused hidden spoiler reveals it without scrolling the timeline. */
+  /** Enter or Space reveals a focused hidden spoiler or opens a focused mention's profile card. */
   function onBodyKeyDown(e: KeyboardEvent) {
     if (e.key !== 'Enter' && e.key !== ' ') return;
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    const spoiler = e.target instanceof Element ? e.target.closest<HTMLElement>(SPOILER_SELECTOR) : null;
-    if (!spoiler || spoiler.hasAttribute('data-revealed')) return;
-    e.preventDefault();
-    revealSpoiler(spoiler);
+    const target = e.target instanceof Element ? e.target : null;
+    const spoiler = target?.closest<HTMLElement>(SPOILER_SELECTOR) ?? null;
+    if (spoiler && !spoiler.hasAttribute('data-revealed')) {
+      e.preventDefault();
+      revealSpoiler(spoiler);
+      return;
+    }
+    const mention = target?.closest<HTMLElement>(MENTION_SELECTOR) ?? null;
+    const userId = mention?.getAttribute(MENTION_USER_ATTR);
+    if (mention && userId) {
+      e.preventDefault();
+      profileCard.open(userId, timelineStore.roomId, centreOf(mention));
+    }
   }
 
   /** Reaction bar and mobile quick actions of the message menu. */
@@ -530,14 +553,23 @@
     };
   }
 
-  /** Opens the sender's profile card at the pointer, or centred on the avatar when activated from the keyboard. */
+  function centreOf(el: HTMLElement): { x: number; y: number } {
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  }
+
+  /** Opens a profile card at the pointer, or centred on the control when activated from the keyboard. */
+  function openProfileAt(userId: string, e: MouseEvent, anchor?: HTMLElement) {
+    const at =
+      e.detail === 0
+        ? centreOf(anchor ?? (e.currentTarget as HTMLElement))
+        : { x: e.clientX, y: e.clientY };
+    profileCard.open(userId, timelineStore.roomId, at);
+  }
+
+  /** The sender's profile card, from the avatar. */
   function openSenderProfile(e: MouseEvent) {
-    let at = { x: e.clientX, y: e.clientY };
-    if (e.detail === 0) {
-      const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-      at = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    }
-    profileCard.open(item.sender, timelineStore.roomId, at);
+    openProfileAt(item.sender, e);
   }
 
   /** In selection mode a click anywhere on the message toggles it instead of acting on what was clicked. */
@@ -548,11 +580,49 @@
     timelineStore.toggleSelect(item.event_id);
   }
 
-  const html = $derived(
-    item.content.kind === 'TextMessage' && item.content.data.formatted_body
-      ? sanitizeHtml(item.content.data.formatted_body)
-      : null
-  );
+  /** Whether this row renders text containing an `@`, warranting a one-time group roster load. */
+  const hasMentionToken = $derived.by(() => {
+    const c = item.content;
+    if (c.kind === 'TextMessage') {
+      if (c.data.body.includes('@') || c.data.formatted_body?.includes('@')) return true;
+    } else if (
+      c.kind === 'Media' &&
+      c.data.media_kind === 'image' &&
+      c.data.body &&
+      !isFileName(c.data.body) &&
+      c.data.body.includes('@')
+    ) {
+      return true;
+    }
+    const reply = item.reply_to?.content;
+    if (reply?.kind === 'TextMessage') {
+      return reply.data.body.includes('@') || Boolean(reply.data.formatted_body?.includes('@'));
+    }
+    return false;
+  });
+
+  const isGroupChat = $derived.by(() => {
+    const roomId = timelineStore.roomId;
+    if (!roomId) return false;
+    const room =
+      roomsStore.active?.id === roomId
+        ? roomsStore.active
+        : roomsStore.rooms.find((r) => r.id === roomId);
+    return Boolean(room && !room.is_direct && (room.kind === undefined || room.kind === 'group'));
+  });
+
+  $effect(() => {
+    const roomId = timelineStore.roomId;
+    if (!roomId || !hasMentionToken || !isGroupChat) return;
+    void membersStore.loadForMentions?.(roomId, true);
+  });
+
+  const html = $derived.by(() => {
+    if (item.content.kind !== 'TextMessage' || !item.content.data.formatted_body) return null;
+    const formatted = item.content.data.formatted_body;
+    const members = formatted.includes('@') ? membersStore.membersOf(timelineStore.roomId) : [];
+    return sanitizeHtml(formatted, members);
+  });
 
   /**
    * Block-level HTML endings (quotes, code blocks, paragraphs, lists, tables, rules) keep the
@@ -670,6 +740,22 @@
   }
 </script>
 
+{#snippet mentionText(body: string)}
+  <!-- Every v2 network sends mentions as plain text, so the body is split into runs: ordinary text,
+       and `@token`s. A token that names a member of this room opens their profile card, exactly as
+       their avatar does; a token that names nobody is still a mention, just not a control. Rendered
+       as nodes, never as HTML: nothing in a body can become markup. -->
+  {#each mentionSegments(body, body.includes('@') ? membersStore.membersOf(timelineStore.roomId) : []) as segment}
+    {#if segment.kind === 'text'}
+      {segment.text}
+    {:else if segment.userId}
+      <button type="button" class="alloy-pill" onclick={(e) => openProfileAt(segment.userId!, e)}>{segment.text}</button>
+    {:else}
+      <span class="alloy-pill">{segment.text}</span>
+    {/if}
+  {/each}
+{/snippet}
+
 {#snippet readTicks()}
   {#if showTick}
     <span
@@ -695,7 +781,6 @@
     class:arrived={arrived}
     class:grouped
     class:own={item.is_own}
-    class:replied={stackedReply}
     class:jumbo
     class:bare={bareMedia}
     class:highlighted
@@ -757,12 +842,10 @@
 
       <div class="message-anchor">
         <div class="message-stack">
-        {#if stackedReply && item.reply_to}
-          <ReplyQuote replyTo={item.reply_to} stacked own={item.is_own} />
-        {/if}
-
         <div class="bubble" class:has-reactions={canReact && item.reactions.length > 0} class:time-inline={inlineTime}>
-          {#if item.reply_to && !stackedReply}
+          {#if item.reply_to}
+            <!-- The quoted message is the bubble's first band, as Telegram draws it, never a second
+                 surface above it: one message reads as one bubble. -->
             <div class="reply-slot">
               <ReplyQuote replyTo={item.reply_to} inOwnBubble={layout === 'bubbles' && item.is_own} />
             </div>
@@ -773,7 +856,7 @@
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <div class="body html" onclick={onBodyClick} onkeydown={onBodyKeyDown} onauxclick={interceptLinks}>{@html html}{#if item.edited}<span class="edited">{t('message-row-edited')}</span>{/if}{#if inlineTime}<span class="time-space" aria-hidden="true">{time}{#if showTick}<span class="time-space-tick"></span>{/if}</span>{/if}</div>
             {:else}
-              <div class="body">{item.content.data.body}{#if item.edited}<span class="edited">{t('message-row-edited')}</span>{/if}{#if inlineTime}<span class="time-space" aria-hidden="true">{time}{#if showTick}<span class="time-space-tick"></span>{/if}</span>{/if}</div>
+              <div class="body">{@render mentionText(item.content.data.body)}{#if item.edited}<span class="edited">{t('message-row-edited')}</span>{/if}{#if inlineTime}<span class="time-space" aria-hidden="true">{time}{#if showTick}<span class="time-space-tick"></span>{/if}</span>{/if}</div>
             {/if}
           {:else if item.content.kind === 'Media'}
             <div class="block">
@@ -821,7 +904,7 @@
                 </div>
               {/if}
               {#if item.content.data.media_kind === 'image' && item.content.data.body && !isFileName(item.content.data.body)}
-                <div class="body caption">{item.content.data.body}{#if item.edited}<span class="edited">{t('message-row-edited')}</span>{/if}</div>
+                <div class="body caption">{@render mentionText(item.content.data.body)}{#if item.edited}<span class="edited">{t('message-row-edited')}</span>{/if}</div>
               {/if}
             </div>
           {:else if item.content.kind === 'Deleted'}
@@ -838,12 +921,6 @@
               {#if canCancel}
                 <button type="button" class="state-cancel" onclick={() => timelineStore.cancel(item)}>{t('message-row-discard')}</button>
               {/if}
-            </div>
-          {:else if failed}
-            <div class="failed-actions">
-              <span class="err">{t('message-row-failed-to-send')}</span>
-              {#if canRetry}<button type="button" onclick={() => timelineStore.retry(item)}>{t('common-retry')}</button>{/if}
-              {#if transactionIdOf(item)}<button type="button" onclick={() => timelineStore.cancel(item)}>{t('message-row-discard')}</button>{/if}
             </div>
           {/if}
 
@@ -869,6 +946,26 @@
           <span class="bubble-time">{time}{@render readTicks()}</span>
           </div>
         </div>
+        {#if failed}
+          <!-- The message is fine; its delivery is not. The bubble keeps its normal surface (dimming
+               it would cost the text contrast the message still needs) and the failure reads as one
+               quiet line under it, in meta size, with the two ways out. Retry only exists when the
+               engine says the send is retryable; Discard only when there is a transaction to drop. -->
+          <div class="send-failed">
+            <span class="send-failed-label" role="status">
+              <Icon icon={CircleAlert} size={16} />
+              <span>{t('message-row-failed-to-send')}</span>
+            </span>
+            {#if canRetry}
+              <span class="send-failed-sep" aria-hidden="true">·</span>
+              <button type="button" onclick={() => timelineStore.retry(item)}>{t('common-retry')}</button>
+            {/if}
+            {#if transactionIdOf(item)}
+              <span class="send-failed-sep" aria-hidden="true">·</span>
+              <button type="button" onclick={() => timelineStore.cancel(item)}>{t('message-row-discard')}</button>
+            {/if}
+          </div>
+        {/if}
       {#if canAct && canReact}
         <!-- Desktop: the quick reactions float over the message's top edge on hover or keyboard focus.
              Touch devices get the same bar from the long-press menu (`menuOptions().reactions`). -->
@@ -1169,13 +1266,31 @@
     color: var(--alloy-color-accent-primary);
     text-decoration: underline;
   }
-  /* A Matrix mention is a person, not a URL: the sanitizer marks the link and this draws the chip. */
-  .body.html :global(a.alloy-pill) {
-    color: var(--alloy-color-accent-primary);
-    text-decoration: none;
-    background: var(--alloy-color-accent-subtle);
-    border-radius: var(--alloy-radii-full);
+  /* A mention is a person, not a URL: one chip serves a formatted body's pill and a plain-text
+     `@token` alike. `status-mention` under `text-on-accent` is the pair the theme checker holds at
+     4.5:1 in every theme, so the chip reads on incoming and own bubbles in light and dark alike. */
+  .body :global(.alloy-pill) {
+    display: inline;
     padding: 0 var(--alloy-spacing-scale-2);
+    border: 0;
+    border-radius: var(--alloy-radii-full);
+    background: var(--alloy-color-status-mention);
+    color: var(--alloy-color-text-on-accent);
+    font: inherit;
+    font-weight: var(--alloy-typography-weight-medium);
+    text-decoration: none;
+  }
+  .body :global(button.alloy-pill) {
+    cursor: pointer;
+  }
+  @media (hover: hover) {
+    .body :global(button.alloy-pill:hover) {
+      filter: brightness(1.08);
+    }
+  }
+  .body :global(button.alloy-pill:focus-visible) {
+    outline: 2px solid var(--alloy-color-accent-primary);
+    outline-offset: 2px;
   }
   .body.html :global(span[data-mx-spoiler]:not([data-revealed])) {
     border-radius: var(--alloy-radii-sm);
@@ -1190,7 +1305,8 @@
     text-decoration-color: transparent;
     text-shadow: 0 0 8px var(--alloy-color-text-primary);
   }
-  .body.html :global(span[data-mx-spoiler]:not([data-revealed])) :global(a) {
+  .body.html :global(span[data-mx-spoiler]:not([data-revealed])) :global(a),
+  .body.html :global(span[data-mx-spoiler]:not([data-revealed])) :global(button) {
     pointer-events: none;
   }
   .body.html :global(span[data-mx-spoiler]:focus-visible) {
@@ -1257,30 +1373,59 @@
       opacity: 0.9;
     }
   }
-  .failed-actions {
+  /* A message that did not leave the device reads as one quiet meta line under its bubble, never as
+     an error plate inside it: the bubble keeps the surface and text contrast it needs to be read.
+     Own bubbles hang on the trailing edge, so the line follows them there. */
+  .send-failed {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--alloy-spacing-scale-1);
+    width: fit-content;
+    max-width: 100%;
+    margin-top: var(--alloy-spacing-scale-1);
+    font-size: var(--alloy-typography-size-xs);
+    line-height: var(--alloy-typography-line-height-normal);
+    /* The meta colour is the accessible one on every theme's chat surface (>= 4.5:1); the label
+       takes the error colour, which the theme tunes for text on that same surface. */
+    color: var(--alloy-color-text-muted);
+  }
+  .row.own[data-layout='bubbles'] .send-failed {
+    margin-left: auto;
+  }
+  .send-failed-label {
     display: inline-flex;
     align-items: center;
-    gap: var(--alloy-spacing-scale-3);
-    width: fit-content;
-    margin-top: var(--alloy-spacing-scale-1);
-    padding: var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
-    border-radius: var(--alloy-radii-sm);
-    background: var(--alloy-color-status-failed-bg);
-    color: var(--alloy-color-text-primary);
-    font-size: var(--alloy-typography-size-xs);
-  }
-  .err {
-    font-weight: var(--alloy-typography-weight-semibold);
+    gap: var(--alloy-spacing-scale-1);
+    font-weight: var(--alloy-typography-weight-medium);
     color: var(--alloy-color-status-error);
   }
-  .failed-actions button {
-    background: none;
+  .send-failed-sep {
+    user-select: none;
+  }
+  .send-failed button {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    padding: 0 var(--alloy-spacing-scale-1);
     border: 0;
-    color: var(--alloy-color-status-error);
-    cursor: pointer;
-    padding: 2px 0;
+    border-radius: var(--alloy-radii-sm);
+    background: none;
+    color: inherit;
     font: inherit;
-    text-decoration: underline;
+    cursor: pointer;
+    transition: color var(--alloy-motion-duration-fast) ease;
+  }
+  /* Hover and focus lift the action to the accent that stays legible as text on every theme. */
+  @media (hover: hover) {
+    .send-failed button:hover {
+      color: var(--alloy-color-text-link);
+    }
+  }
+  .send-failed button:focus-visible {
+    color: var(--alloy-color-text-link);
+    outline: 2px solid var(--alloy-color-accent-primary);
+    outline-offset: 1px;
   }
   .reactions {
     /* Height of one chip's tap area; the pill inside is smaller on phones. */
@@ -1569,8 +1714,7 @@
   .toolbar > button:active:not(:disabled) {
     transform: scale(0.95);
   }
-  .toolbar button:focus-visible,
-  .failed-actions button:focus-visible {
+  .toolbar button:focus-visible {
     outline: 2px solid var(--alloy-color-accent-primary);
     outline-offset: 1px;
   }
@@ -1636,6 +1780,13 @@
   .bubble-time {
     display: none;
   }
+  .reply-slot {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .row[data-layout='modern'] .reply-slot {
+    margin-bottom: var(--alloy-spacing-scale-1);
+  }
   .block {
     min-width: 0;
   }
@@ -1675,27 +1826,11 @@
   .row[data-layout='irc'] .reply-slot,
   .row[data-layout='irc'] .block,
   .row[data-layout='irc'] .state,
-  .row[data-layout='irc'] .failed-actions,
+  .row[data-layout='irc'] .send-failed,
   .row[data-layout='irc'] .reactions {
     flex: 0 0 calc(100% - var(--irc-name-width));
     margin-left: var(--irc-name-width);
     min-width: 0;
-  }
-
-  /* A quote rendered inside the message is a flat card, never a second surface: the quoted sender's
-     colour is a 2px start border, the fill is at most the subtle surface, and the excerpt stays on
-     two lines. The stacked reply variant keeps its own anatomy above the bubble. */
-  .row .reply-slot :global(.reply-quote) {
-    gap: 2px;
-    margin: 0 0 var(--alloy-spacing-scale-1) 0;
-    padding: var(--alloy-spacing-scale-2);
-    border-left: 2px solid var(--quote-border-color, var(--alloy-color-border-prominent));
-    border-radius: var(--alloy-bubble-radius-nested);
-    background: var(--alloy-color-surface-subtle);
-  }
-  .row .reply-slot :global(.reply-quote .sender),
-  .row .reply-slot :global(.reply-quote .excerpt) {
-    font-size: var(--alloy-typography-size-xs);
   }
 
   .row[data-layout='bubbles'] {
@@ -1719,29 +1854,10 @@
   .row.own[data-layout='bubbles'] .stack {
     align-items: flex-end;
   }
-  /* A replied message stacks header, quote card and reply bubble as three separately rounded
-     surfaces. Nothing is glued and no width is shared: each hugs its content and the sender edge
-     aligns, so a short reply beside a long quote does not open a notch. */
+  /* The bubble is the only surface a message has: a quote is its first band, never a card stacked
+     above it. The stack wrapper stays transparent for the anchor's sizing. */
   .row[data-layout='bubbles'] .message-stack {
     display: contents;
-  }
-  .row.replied[data-layout='bubbles'] .message-stack {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: var(--alloy-spacing-scale-1);
-    width: fit-content;
-    /* The anchor holds the 72% cap, and the stack must take it: with `none`, an unbreakable name
-       (a long file title) sized the stack to its own content past the anchor, over the pane. */
-    max-width: 100%;
-    min-width: 0;
-  }
-  .row.own.replied[data-layout='bubbles'] .message-stack {
-    align-items: flex-end;
-  }
-  .row.replied[data-layout='bubbles'] .message-stack .bubble {
-    width: fit-content;
-    max-width: 100%;
   }
   .row[data-layout='bubbles'] .head {
     margin-bottom: 2px;
@@ -1758,6 +1874,9 @@
     gap: 2px;
     width: 400px;
     max-width: 100%;
+  }
+  .row[data-layout='bubbles'] .reply-slot {
+    margin-bottom: 2px;
   }
   .row[data-layout='bubbles'] .bubble {
     position: relative;
@@ -1783,10 +1902,8 @@
     --audio-play-fg: var(--alloy-color-bubble-own-background);
     --audio-wave-played: var(--alloy-color-bubble-own-text);
   }
-  /* Own bubbles end where the composer ends: the stack aligns the anchor to its right edge, and the
-     auto margins keep the replied column on that edge when the quote and bubble share one column. */
-  .row.own[data-layout='bubbles'] .bubble,
-  .row.own.replied[data-layout='bubbles'] .message-stack {
+  /* Own bubbles end where the composer ends, on the same edge as the composer. */
+  .row.own[data-layout='bubbles'] .bubble {
     margin-left: auto;
   }
   .row[data-layout='bubbles'] .bubble .edited,
@@ -1796,12 +1913,6 @@
   }
   .row.own[data-layout='bubbles'] .body.html :global(a:not(.alloy-pill)) {
     color: inherit;
-  }
-  /* On the sender's own blue bubble a chip cut from the canvas reads as a mistake, so the plate is
-     made from the bubble's own text colour instead. */
-  .row.own[data-layout='bubbles'] .body.html :global(a.alloy-pill) {
-    color: var(--alloy-color-bubble-own-text);
-    background: color-mix(in srgb, var(--alloy-color-bubble-own-text) 18%, transparent);
   }
   /* Reactions sit on the bottom edge of the bubble, half over it, as in Messenger. Their inner half
      is the message's last band, so the time's own line starts under the chips instead of on top of
@@ -1837,22 +1948,6 @@
   }
   .row.grouped.own[data-layout='bubbles'] .bubble {
     border-top-right-radius: var(--alloy-bubble-radius-tail);
-  }
-  /* In a group the first card of the stack carries the tight outer corner, not the bubble: the
-     quote card is what sits at the top, and the bubble keeps its own full radius below it. */
-  .row.replied.grouped[data-layout='bubbles'] .bubble {
-    border-top-left-radius: var(--alloy-bubble-radius);
-    border-top-right-radius: var(--alloy-bubble-radius);
-  }
-  .row.grouped[data-layout='bubbles']:not(.own) :global(.reply-quote.stacked) {
-    border-top-left-radius: var(--alloy-bubble-radius-tail);
-  }
-  .row.grouped.own[data-layout='bubbles'] :global(.reply-quote.stacked) {
-    border-top-right-radius: var(--alloy-bubble-radius-tail);
-  }
-  /* Two replied messages in a group need air between the stacks; plain bubbles may sit closer. */
-  .row.replied.grouped[data-layout='bubbles'] {
-    padding-top: max(calc(var(--alloy-spacing-message-padding) / 2), var(--alloy-spacing-scale-2));
   }
   /* The time is always present: showing it only on hover grew the bubble and shifted every message below. */
   .row[data-layout='bubbles'] .bubble-time {
@@ -1997,9 +2092,7 @@
       margin-bottom: var(--alloy-spacing-scale-6);
       padding-bottom: calc(var(--alloy-spacing-bubble-y) + var(--alloy-spacing-scale-6));
     }
-    .failed-actions button {
-      display: inline-flex;
-      align-items: center;
+    .send-failed button {
       min-height: 44px;
       padding: 0 var(--alloy-spacing-scale-2);
     }

@@ -1319,6 +1319,8 @@ export type RoomMediaKind =
 export type RoomMemberDto = {
 	user_id: UserId,
 	display_name: string | null,
+	/**  Network handle without the leading @. */
+	username?: string | null,
 	avatar: MediaSource | null,
 	/**  Network role name such as `"admin"` or `"owner"`; `None` for an ordinary member. */
 	role: string | null,

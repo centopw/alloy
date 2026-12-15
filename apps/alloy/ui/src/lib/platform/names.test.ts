@@ -29,6 +29,20 @@ describe('localpart', () => {
     expect(localpart(':matrix.org')).toBe('');
   });
 
+  it('names the user, not the network, for a network-prefixed id', () => {
+    expect(localpart('tg:201884557')).toBe('201884557');
+    expect(localpart('fb:100048821337')).toBe('100048821337');
+    expect(localpart('fake:12')).toBe('12');
+    expect(localpart('  tg:201884557  ')).toBe('201884557');
+    expect(localpart('TG:201884557')).toBe('201884557');
+    expect(localpart('fake:')).toBe('');
+  });
+
+  it('keeps a Matrix localpart that happens to match a network prefix', () => {
+    expect(localpart('@tg:matrix.org')).toBe('tg');
+    expect(localpart('@fb:example.org')).toBe('fb');
+  });
+
   it('trims surrounding whitespace', () => {
     expect(localpart('  @alice:matrix.org  ')).toBe('alice');
     expect(localpart('@ alice :matrix.org')).toBe('alice');
@@ -56,6 +70,11 @@ describe('displayNameFor', () => {
     expect(displayNameFor(ID)).toBe('facebookbot');
     expect(displayNameFor(ID, null, null)).toBe('facebookbot');
     expect(displayNameFor(ID, '', '')).toBe('facebookbot');
+  });
+
+  it('falls back to the user id, never the network prefix', () => {
+    expect(displayNameFor('tg:201884557')).toBe('201884557');
+    expect(displayNameFor('fb:100048821337', null, null)).toBe('100048821337');
   });
 
   it('treats whitespace-only names as absent', () => {

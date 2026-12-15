@@ -25,10 +25,14 @@
     /** Called when the panel is dragged past `collapseBelow`. */
     oncollapse?: () => void;
     /**
-     * True while the panel is hidden. The handle stays on the boundary it shares with the rail, so
-     * the same edge that collapsed the panel is the one that brings it back.
+     * True while the panel is collapsed (hidden or shrunk to a compact rail). The handle stays on
+     * the boundary so the same edge that collapsed the panel is the one that brings it back.
      */
     collapsed?: boolean;
+    /** Width of the collapsed rail in pixels (`0` when collapsed hides the panel completely). */
+    collapsedWidth?: number;
+    /** Accessible value text while collapsed; defaults to "Hidden". */
+    collapsedText?: string;
     /** Called when a drag, key press or double-click starts from the collapsed state. */
     onexpand?: () => void;
   }
@@ -45,6 +49,8 @@
     ondone,
     oncollapse,
     collapsed = false,
+    collapsedWidth = 0,
+    collapsedText,
     onexpand,
   }: Props = $props();
 
@@ -52,7 +58,12 @@
   const KEY_STEP_LARGE = 64;
 
   let handleEl: HTMLDivElement | undefined = $state();
-  let drag: { startX: number; startValue: number } | null = null;
+  let drag: {
+    startX: number;
+    startValue: number;
+    restoreValue: number;
+    startedCollapsed: boolean;
+  } | null = null;
   let collapsing = false;
 
   function clamp(v: number): number {
@@ -67,12 +78,18 @@
   function onPointerDown(e: PointerEvent) {
     if (e.button !== 0 || !handleEl) return;
     e.preventDefault();
-    // Grabbing the edge of a hidden panel opens it at its stored width, and the same drag keeps
-    // resizing from there: one gesture, no separate "open" step.
-    if (collapsed) onexpand?.();
+    const fromRail = collapsed && collapsedWidth > 0 && collapseBelow !== undefined;
+    // When collapsed to 0px, grabbing the edge opens the panel at once. When collapsed to a visible
+    // rail, drag tracks the pointer from the rail edge and expands once pulled past `collapseBelow`.
+    if (collapsed && !fromRail) onexpand?.();
     handleEl.setPointerCapture(e.pointerId);
-    drag = { startX: e.clientX, startValue: value };
-    collapsing = false;
+    drag = {
+      startX: e.clientX,
+      startValue: fromRail ? collapsedWidth : value,
+      restoreValue: value,
+      startedCollapsed: fromRail,
+    };
+    collapsing = fromRail;
     document.body.classList.add('alloy-resizing');
   }
 
@@ -80,25 +97,30 @@
     if (drag === null) return;
     const dx = e.clientX - drag.startX;
     const raw = drag.startValue + (edge === 'end' ? dx : -dx);
-    // Past the collapse threshold the panel hides; the drag ends with it.
+    // Past the collapse threshold the panel collapses; dragging back out expands it again.
     if (collapseBelow !== undefined && raw <= collapseBelow) {
       if (!collapsing) {
         collapsing = true;
         // Put the width back where the drag began, so expanding later does not restore the
         // minimum width the drag passed through on its way to the collapse threshold.
-        onchange(clamp(drag.startValue));
+        onchange(clamp(drag.restoreValue));
         oncollapse?.();
       }
       return;
+    }
+    if (collapsing) {
+      collapsing = false;
+      onexpand?.();
     }
     onchange(clamp(raw));
   }
 
   function endDrag() {
     if (drag === null) return;
+    const stayedCollapsed = drag.startedCollapsed && collapsing;
     drag = null;
     document.body.classList.remove('alloy-resizing');
-    ondone?.();
+    if (!stayedCollapsed) ondone?.();
   }
 
   function onKeyDown(e: KeyboardEvent) {
@@ -153,10 +175,10 @@
   role="separator"
   aria-orientation="vertical"
   aria-label={label}
-  aria-valuenow={collapsed ? 0 : Math.round(value)}
-  aria-valuemin={collapsed ? 0 : min}
+  aria-valuenow={collapsed ? collapsedWidth : Math.round(value)}
+  aria-valuemin={collapsed ? collapsedWidth : min}
   aria-valuemax={max}
-  aria-valuetext={collapsed ? t('resize-handle-hidden') : undefined}
+  aria-valuetext={collapsed ? (collapsedText ?? t('resize-handle-hidden')) : undefined}
   tabindex="0"
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}

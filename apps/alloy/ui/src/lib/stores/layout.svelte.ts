@@ -10,6 +10,9 @@ export const LAYOUT_LIMITS = {
   detailsWidth: { min: 320, max: 420, default: 380 },
 } as const;
 
+/** Width of the desktop chat list when collapsed into its compact avatar rail. */
+export const SIDEBAR_RAIL_WIDTH = 72;
+
 export type LayoutKey = keyof typeof LAYOUT_LIMITS;
 
 export interface LayoutStorage {
@@ -38,7 +41,7 @@ export class LayoutStore {
 
   sidebarWidth = $state<number>(LAYOUT_LIMITS.sidebarWidth.default);
   detailsWidth = $state<number>(LAYOUT_LIMITS.detailsWidth.default);
-  /** The room list is hidden but stays mounted, so its scroll position and state survive. */
+  /** Desktop shows the compact avatar rail while collapsed; the stored width survives for expanding. */
   sidebarCollapsed = $state(false);
 
   constructor(storage: LayoutStorage | null = defaultStorage()) {
@@ -52,7 +55,7 @@ export class LayoutStore {
     this.#write();
   }
 
-  /** Show or hide the room list, keeping its width for when it comes back. */
+  /** Collapse the room list to its rail or expand it back, keeping its width for when it comes back. */
   setSidebarCollapsed(collapsed: boolean): void {
     this.sidebarCollapsed = collapsed;
     this.#write();

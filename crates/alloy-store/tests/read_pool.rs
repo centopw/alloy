@@ -469,7 +469,7 @@ async fn in_memory_store_supports_all_read_and_write_workflows() {
     );
 
     store
-        .upsert_participant(&chat_id, "peer-1", Some("Bob".to_owned()), None, None)
+        .upsert_participant(&chat_id, "peer-1", Some("Bob".to_owned()), None, None, None)
         .await
         .expect("upsert participant");
     assert_eq!(

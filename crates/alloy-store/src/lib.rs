@@ -290,6 +290,7 @@ mod tests {
                 "u-peer",
                 Some("Alice".to_owned()),
                 None,
+                None,
                 Some("member".to_owned()),
             )
             .await

@@ -37,7 +37,9 @@ use tokio::sync::Mutex;
 use tokio::sync::mpsc::Sender;
 
 use crate::capabilities::{Capabilities, HistoryCapabilities};
-use crate::connector::{Connector, HistoryEnrolment, HistoryPin, OutgoingMessage, Page, SendAck};
+use crate::connector::{
+    BackfillAnchor, Connector, HistoryEnrolment, HistoryPin, OutgoingMessage, Page, SendAck,
+};
 use crate::error::ConnectorError;
 use crate::events::{ConnectionState, ConnectorEvent};
 use crate::login::{ChallengeKind, CodeChannel, LoginFailure, LoginInput, LoginStep};
@@ -84,6 +86,11 @@ pub struct FakeConnector {
 }
 
 impl FakeConnector {
+    /// Anchor supplied to the most recent history request.
+    pub async fn last_backfill_anchor(&self) -> Option<BackfillAnchor> {
+        self.inner.lock().await.last_backfill.clone()
+    }
+
     /// Creates a connector with the seeded chats and history, logged out.
     pub fn new() -> Self {
         Self {
@@ -358,6 +365,7 @@ impl Connector for FakeConnector {
         let user = RemoteUser {
             remote_user_id: remote_user_id.to_string(),
             display_name: FAKE_DISPLAY_NAME.to_string(),
+            username: None,
             avatar: None,
         };
         let mut inner = self.inner.lock().await;
@@ -473,12 +481,13 @@ impl Connector for FakeConnector {
     async fn backfill(
         &self,
         remote_chat_id: &str,
-        before: Option<String>,
+        before: Option<BackfillAnchor>,
         limit: usize,
     ) -> Result<Page<RemoteMessage>, ConnectorError> {
-        let inner = self.inner.lock().await;
+        let mut inner = self.inner.lock().await;
         logged_in_user(&inner)?;
         validate_limit(limit)?;
+        inner.last_backfill = before.clone();
 
         let messages =
             inner
@@ -488,7 +497,7 @@ impl Connector for FakeConnector {
                     message: format!("unknown chat: {remote_chat_id}"),
                 })?;
 
-        let end = match before {
+        let end = match before.map(|anchor| anchor.remote_msg_id) {
             None => messages.len(),
             Some(anchor) => messages
                 .iter()
@@ -1028,6 +1037,7 @@ struct Inner {
     history: HistoryCapabilities,
     enrolment_error: Option<ConnectorError>,
     enrolment_calls: usize,
+    last_backfill: Option<BackfillAnchor>,
     send_error: Option<ConnectorError>,
     /// Every message `send` accepted, in order: what the network was handed.
     sends: Vec<OutgoingMessage>,
@@ -1185,6 +1195,7 @@ impl Inner {
             history: HistoryCapabilities::default(),
             enrolment_error: None,
             enrolment_calls: 0,
+            last_backfill: None,
             send_error: None,
             sends: Vec::new(),
             media_error: None,
@@ -1228,6 +1239,7 @@ fn fake_user() -> RemoteUser {
     RemoteUser {
         remote_user_id: FAKE_USER_ID.to_string(),
         display_name: FAKE_DISPLAY_NAME.to_string(),
+        username: None,
         avatar: None,
     }
 }
@@ -1243,6 +1255,7 @@ fn fake_profile(remote_user_id: &str) -> Option<RemoteUser> {
     Some(RemoteUser {
         remote_user_id: remote_user_id.to_string(),
         display_name: display_name.to_string(),
+        username: Some(remote_user_id.replace("-", "_")),
         avatar: None,
     })
 }

@@ -15,6 +15,7 @@ impl Store {
         chat_id: &str,
         remote_user_id: &str,
         display_name: Option<String>,
+        username: Option<String>,
         avatar_media_id: Option<String>,
         role: Option<String>,
     ) -> Result<ParticipantRecord, StoreError> {
@@ -33,15 +34,23 @@ impl Store {
             }
             let record = tx.query_row(
                 "INSERT INTO participants
-                     (chat_id, remote_user_id, display_name, avatar_media_id, role)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                     (chat_id, remote_user_id, display_name, username, avatar_media_id, role)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT (chat_id, remote_user_id) DO UPDATE SET
                      display_name = COALESCE(excluded.display_name, participants.display_name),
+                     username = COALESCE(excluded.username, participants.username),
                      avatar_media_id =
                          COALESCE(excluded.avatar_media_id, participants.avatar_media_id),
                      role = COALESCE(excluded.role, participants.role)
-                 RETURNING chat_id, remote_user_id, display_name, avatar_media_id, role",
-                rusqlite::params![chat_id, remote_user_id, display_name, avatar_media_id, role],
+                 RETURNING chat_id, remote_user_id, display_name, username, avatar_media_id, role",
+                rusqlite::params![
+                    chat_id,
+                    remote_user_id,
+                    display_name,
+                    username,
+                    avatar_media_id,
+                    role
+                ],
                 rows::participant,
             )?;
             tx.commit()?;
@@ -59,7 +68,7 @@ impl Store {
         let chat_id = chat_id.to_owned();
         self.with_read_conn(move |conn| {
             let mut stmt = conn.prepare(
-                "SELECT chat_id, remote_user_id, display_name, avatar_media_id, role
+                "SELECT chat_id, remote_user_id, display_name, username, avatar_media_id, role
                  FROM participants
                  WHERE chat_id = ?1
                  ORDER BY display_name IS NULL, display_name COLLATE NOCASE ASC,
@@ -81,7 +90,7 @@ impl Store {
         self.with_read_conn(move |conn| {
             Ok(conn
                 .query_row(
-                    "SELECT chat_id, remote_user_id, display_name, avatar_media_id, role
+                    "SELECT chat_id, remote_user_id, display_name, username, avatar_media_id, role
                      FROM participants
                      WHERE chat_id = ?1 AND remote_user_id = ?2",
                     rusqlite::params![chat_id, remote_user_id],

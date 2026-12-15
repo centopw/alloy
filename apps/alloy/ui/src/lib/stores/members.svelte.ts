@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import { client } from '../ipc/index.js';
 import type { RoomDetails, RoomMemberDto } from '../generated/index.js';
 import { expect } from './errors.js';
@@ -7,6 +8,8 @@ class MembersStore {
   private members = $state<Record<string, RoomMemberDto[]>>({});
   private details = $state<Record<string, RoomDetails>>({});
   private inflight = new Map<string, Promise<void>>();
+  /** Rooms whose roster has already been requested lazily for mentions during this session. */
+  private mentionAttempted = new Set<string>();
   /** Per-member-list display-name index, keyed by array identity so multiple rooms never thrash. */
   private nameIndexes = new WeakMap<readonly RoomMemberDto[], Map<string, string>>();
 
@@ -50,6 +53,21 @@ class MembersStore {
     return p;
   }
 
+  /**
+   * Lazily loads a group chat's roster at most once per app session when a rendered message
+   * contains an `@`. Never forces reloads, and skips non-group chats.
+   */
+  loadForMentions(roomId: string | null | undefined, isGroup: boolean): Promise<void> {
+    if (!roomId || !isGroup) return Promise.resolve();
+    return untrack(() => {
+      if (this.members[roomId] || this.mentionAttempted.has(roomId)) return Promise.resolve();
+      this.mentionAttempted.add(roomId);
+      return this.loadMembers(roomId, false).catch(() => {
+        // Mention chips stay styled without opening a profile when the roster cannot load.
+      });
+    });
+  }
+
   async loadDetails(roomId: string): Promise<void> {
     const res = await client.invoke({ action: 'GetRoomDetails', params: { room_id: roomId } });
     this.details[roomId] = expect(res, 'RoomDetailsRetrieved').payload.details;
@@ -64,6 +82,7 @@ class MembersStore {
     this.members = {};
     this.details = {};
     this.inflight.clear();
+    this.mentionAttempted.clear();
   }
 }
 

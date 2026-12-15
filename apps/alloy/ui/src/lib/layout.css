@@ -32,6 +32,96 @@
   --alloy-z-menu: 110;
   --alloy-z-tooltip: 120;
   --alloy-z-dev: 9999;
+  /* Shared reply-quote sender accent (overridden per quote via inline style). */
+  --alloy-quote-color: var(--alloy-color-border-prominent);
+  /* Expanded composer overlay bounds (overridden by the conversation pane). */
+  --alloy-composer-expand-top: 0px;
+  --alloy-composer-expand-right: 0px;
+  --alloy-composer-expand-bottom: 0px;
+  --alloy-composer-expand-left: 0px;
+}
+
+/* Shared Telegram-style reply quote block (used by timeline ReplyQuote and composer reply banner).
+ * Set `--alloy-quote-color` to the quoted sender's colour; add `.alloy-quote--own` inside the
+ * sender's own bubble so the plate derives from own-bubble text/background instead of a sender
+ * tint, and `.alloy-quote--muted` when no sender is named (e.g. composer edit banner). */
+.alloy-quote {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: fit-content;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  text-align: start;
+  padding: 3px var(--alloy-spacing-scale-2);
+  border: 0;
+  border-left: 3px solid var(--alloy-quote-color, var(--alloy-color-border-prominent));
+  border-radius: var(--alloy-radii-sm);
+  background: color-mix(
+    in srgb,
+    var(--alloy-quote-color, var(--alloy-color-border-prominent)) 8%,
+    transparent
+  );
+  font: inherit;
+  color: inherit;
+  text-decoration: none;
+}
+
+.alloy-quote-sender {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--alloy-quote-color, var(--alloy-color-text-secondary));
+  font-size: var(--alloy-typography-size-xs);
+  font-weight: var(--alloy-typography-weight-semibold);
+  line-height: var(--alloy-typography-line-height-tight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.alloy-quote-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--alloy-color-text-secondary);
+  font-size: var(--alloy-typography-size-sm);
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.alloy-quote--muted .alloy-quote-sender {
+  color: var(--alloy-color-text-secondary);
+}
+
+/* Inside the sender's own bubble the plate is mixed from own-bubble text toward own-bubble
+ * background so it reads as part of the bubble rather than a separate box, keeping >= 4.5:1
+ * contrast for both sender name and excerpt in light and dark themes. */
+.alloy-quote--own {
+  border-left-color: color-mix(
+    in srgb,
+    var(--alloy-color-bubble-own-text) 60%,
+    var(--alloy-color-bubble-own-background)
+  );
+  background: color-mix(
+    in srgb,
+    var(--alloy-color-bubble-own-text) 8%,
+    var(--alloy-color-bubble-own-background)
+  );
+}
+
+.alloy-quote--own .alloy-quote-sender {
+  color: var(--alloy-color-bubble-own-text);
+}
+
+.alloy-quote--own .alloy-quote-excerpt {
+  color: color-mix(in srgb, var(--alloy-color-bubble-own-text) 82%, transparent);
 }
 
 /* Phones: controls become touch targets and headers expand to 56px. */
