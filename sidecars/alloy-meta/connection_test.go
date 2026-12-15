@@ -774,3 +774,58 @@ func TestE2EEPreAdmittedSendOvertakenByStopFailsAsNetwork(t *testing.T) {
 		t.Errorf("pre-admitted encrypted send failed as %v", werr)
 	}
 }
+
+func TestE2EESupervisorSleepHonorsBanWithNilClient(t *testing.T) {
+	m := newTestMessenger(t)
+	m.handleE2EEEvent(&events.TemporaryBan{Expire: time.Hour})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if m.e2eeSupervisorSleep(ctx, time.Millisecond) {
+		t.Fatal("e2eeSupervisorSleep returned true during an active TemporaryBan with nil client")
+	}
+}
+
+func TestE2EESupervisorSleepExtendsWaitOnMidSleepBan(t *testing.T) {
+	m := newTestMessenger(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		time.Sleep(5 * time.Millisecond)
+		m.handleE2EEEvent(&events.TemporaryBan{Expire: time.Hour})
+	}()
+
+	ok := m.e2eeSupervisorSleep(ctx, 20*time.Millisecond)
+	<-done
+	if ok {
+		t.Fatal("e2eeSupervisorSleep returned true after a TemporaryBan arrived mid-backoff")
+	}
+}
+
+func TestE2EESupervisorSleepWithoutBanReturnsPromptly(t *testing.T) {
+	m := newTestMessenger(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if !m.e2eeSupervisorSleep(ctx, time.Millisecond) {
+		t.Fatal("e2eeSupervisorSleep returned false with no ban")
+	}
+}
+
+func TestE2EETemporaryBanIgnoredAfterStop(t *testing.T) {
+	m := newTestMessenger(t)
+	stoppedCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	m.ctx = stoppedCtx
+
+	m.handleE2EEEvent(&events.TemporaryBan{Expire: time.Hour})
+
+	m.e2eeMu.Lock()
+	floor := m.e2eeMinRetryAt
+	m.e2eeMu.Unlock()
+	if !floor.IsZero() {
+		t.Fatalf("late TemporaryBan after stop recorded floor %v, want zero", floor)
+	}
+}
