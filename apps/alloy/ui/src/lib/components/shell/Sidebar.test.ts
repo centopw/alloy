@@ -3,9 +3,10 @@ import { flushSync, mount, unmount } from 'svelte';
 import type { RoomSummary } from '$lib/generated';
 
 /**
- * The room list's two top rows, mounted against the real stores: row one is the network switcher,
- * row two the search field with its filter control. Only IPC-backed stores and DOM plumbing are
- * stubbed, so a click here writes the same store field the app writes.
+ * The room list's top chrome, mounted against the real stores: quiet top bar with the overflow
+ * menu, full Alloy logo above search, and the search field with its unified filter/network/sort
+ * menu. Only IPC-backed stores and DOM plumbing are stubbed, so a click here writes the same store
+ * field the app writes.
  */
 
 // RoomSwipe measures its row; jsdom has no ResizeObserver and nothing here asserts on the swipe.
@@ -18,6 +19,10 @@ globalThis.ResizeObserver ??= class {
 const mocks = vi.hoisted(() => ({
   openAddAccount: vi.fn(),
   onsettings: vi.fn(),
+  onselect: vi.fn(),
+  onexpand: vi.fn(),
+  onsearch: vi.fn(),
+  contextMenus: new WeakMap<HTMLElement, () => unknown[]>(),
   resolveAvatar: vi.fn(async (src?: { media_id: string } | null) => (src ? `asset://${src.media_id}` : null)),
   tagDefs: [] as Array<{ id: string; name: string; colour: 'grey' | 'blue' | 'green'; order: number }>,
 }));
@@ -50,7 +55,19 @@ vi.mock('$lib/stores/tags.svelte', () => ({
   },
 }));
 
-vi.mock('$lib/platform/contextmenu', () => ({ contextmenu: () => ({ destroy() {} }) }));
+vi.mock('$lib/platform/contextmenu', () => ({
+  contextmenu: (node: HTMLElement, getter: () => unknown[]) => {
+    mocks.contextMenus.set(node, getter);
+    return {
+      update(next: () => unknown[]) {
+        mocks.contextMenus.set(node, next);
+      },
+      destroy() {
+        mocks.contextMenus.delete(node);
+      },
+    };
+  },
+}));
 vi.mock('$lib/platform/pullToRefresh', () => ({ pullToRefresh: () => ({ destroy() {} }) }));
 vi.mock('$lib/platform/swipe', () => ({ swipe: () => ({ destroy() {} }) }));
 vi.mock('$lib/platform/shortcuts', () => ({ shortcutLabel: (key: string) => key }));
@@ -70,6 +87,7 @@ vi.mock('./roomMenus', async () => {
 });
 
 import { setLocale } from '$lib/i18n';
+import { accessibleName, tooltipText } from '$lib/platform/tooltip';
 import { contextMenu, type MenuAction, type MenuItem } from '$lib/stores/contextmenu.svelte';
 import { prefs } from '$lib/stores/prefs.svelte';
 import { refreshStore } from '$lib/stores/refresh.svelte';
@@ -95,10 +113,19 @@ const ROOM = {
 const menuRows = (items: MenuItem[]): MenuAction[] =>
   items.filter((item): item is MenuAction => item.separator !== true);
 
-function render() {
+function render(extraProps: { compact?: boolean; onselect?: (roomId: string) => void; onexpand?: () => void; onsearch?: () => void } = {}) {
   const target = document.createElement('div');
   document.body.appendChild(target);
-  const component = mount(Sidebar, { target, props: { onsettings: mocks.onsettings } });
+  const component = mount(Sidebar, {
+    target,
+    props: {
+      onsettings: mocks.onsettings,
+      onselect: mocks.onselect,
+      onexpand: mocks.onexpand,
+      onsearch: mocks.onsearch,
+      ...extraProps,
+    },
+  });
   flushSync();
   return { target, component };
 }
@@ -119,6 +146,8 @@ beforeEach(() => {
   mocks.tagDefs = [];
   (prefs as { roomSort: string }).roomSort = 'activity';
   roomsStore.rooms = [ROOM];
+  roomsStore.accounts = [];
+  roomsStore.activeRoomId = null;
   roomsStore.filter = 'all';
   roomsStore.networkFilter = null;
   roomsStore.accountFilter = null;
@@ -128,27 +157,53 @@ beforeEach(() => {
 });
 
 describe('sidebar top rows', () => {
-  it('makes row one the network switcher and leaves the title to the phone heading', () => {
+  it('renders the quiet top bar and full Alloy logo above search without desktop headings', () => {
     const { target, component } = render();
-    const nets = [...target.querySelectorAll<HTMLButtonElement>('.head .network')];
-    expect(nets.map((b) => b.getAttribute('aria-label'))).toEqual(['All', 'Telegram', 'Messenger']);
-    expect(nets[0].querySelector('svg.alloy-mark')).not.toBeNull();
-    expect(nets[1].querySelector('svg.network-icon')).not.toBeNull();
+    expect(target.querySelectorAll('.head .network')).toHaveLength(0);
+    expect(target.querySelector('.head .pane-more')).not.toBeNull();
+    const logos = [...target.querySelectorAll<HTMLImageElement>('.brand-bar img.alloy-logo')];
+    expect(logos).toHaveLength(2);
+    expect(logos.every((img) => img.getAttribute('alt') === 'Alloy')).toBe(true);
     expect(target.querySelector('h1, h2')).toBeNull();
     dispose(component, target);
   });
 
-  it('scopes the list to one network, clears the account scope and moves aria-pressed', () => {
+  it('puts the network filter inside the filter menu, updates active state and resets cleanly', () => {
     const { target, component } = render();
     roomsStore.accountFilter = 'account-9';
-    press(target, '.head .network[data-network="telegram"]');
+    press(target, '.search-row .filter-open');
+
+    const networkItems = menuRows(contextMenu.items).filter((item) => item.id.startsWith('network-'));
+    expect(networkItems.map((item) => item.id)).toEqual(['network-all', 'network-telegram', 'network-messenger']);
+    expect(networkItems.map((item) => item.label)).toEqual(['All networks', 'Telegram', 'Messenger']);
+
+    networkItems.find((item) => item.id === 'network-telegram')?.onselect?.();
+    flushSync();
+
     expect(roomsStore.networkFilter).toBe('telegram');
     expect(roomsStore.accountFilter).toBeNull();
-    expect([...target.querySelectorAll('.head .network')].map((b) => b.getAttribute('aria-pressed'))).toEqual([
-      'false',
-      'true',
-      'false',
-    ]);
+
+    const filterBtn = target.querySelector<HTMLButtonElement>('.search-row .filter-open')!;
+    expect(filterBtn.classList.contains('on')).toBe(true);
+    expect(filterBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(filterBtn.getAttribute('aria-label')).toContain('Telegram');
+    expect(target.querySelector('.filter-dot')).not.toBeNull();
+    expect(target.querySelector('.filter-context-label')?.textContent?.trim()).toBe('Telegram');
+
+    // Reopening the menu shows Telegram checked in the network group.
+    press(target, '.search-row .filter-open');
+    const reopened = menuRows(contextMenu.items).filter((item) => item.id.startsWith('network-'));
+    expect(reopened.map((item) => item.selected)).toEqual([false, true, false]);
+
+    // Combining a room filter and a network filter shows both and resets both in one press.
+    roomsStore.filter = 'unread';
+    flushSync();
+    expect(target.querySelector('.filter-context-label')?.textContent?.trim()).toBe('Unread · Telegram');
+    press(target, '.filter-reset');
+    expect(roomsStore.filter).toBe('all');
+    expect(roomsStore.networkFilter).toBeNull();
+    expect(roomsStore.accountFilter).toBeNull();
+    expect(filterBtn.classList.contains('on')).toBe(false);
     dispose(component, target);
   });
 
@@ -161,17 +216,14 @@ describe('sidebar top rows', () => {
     dispose(component, target);
   });
 
-  it('relabels the switcher and the sort menu on a live locale switch', async () => {
+  it('relabels the filter menu network group and sort menu on a live locale switch', async () => {
     const { target, component } = render();
     await setLocale('vi');
     flushSync();
     expect(target.querySelector('.search input')?.getAttribute('placeholder')).toBe('Tìm kiếm');
-    expect([...target.querySelectorAll('.head .network')].map((b) => b.getAttribute('aria-label'))).toEqual([
-      'Tất cả',
-      'Telegram',
-      'Messenger',
-    ]);
     press(target, '.search-row .filter-open');
+    const networkItems = menuRows(contextMenu.items).filter((item) => item.id.startsWith('network-'));
+    expect(networkItems.map((item) => item.label)).toEqual(['Tất cả mạng', 'Telegram', 'Messenger']);
     const submenu = menuRows(contextMenu.items).find((item) => item.id === 'sort')?.submenu;
     const sortItems = (typeof submenu?.items === 'function' ? submenu.items() : submenu?.items) ?? [];
     expect(menuRows(sortItems).map((item) => item.label)).toContain('Theo nhãn');
@@ -369,6 +421,255 @@ describe('sidebar virtualization and pre-indexed lookups', () => {
 
     second.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
     expect(document.activeElement).toBe(first);
+    dispose(component, target);
+  });
+});
+
+describe('pinned chats visual distinction', () => {
+  it('shows a muted pin glyph under the time when a pinned chat has no unread badge and names it as pinned', () => {
+    roomsStore.rooms = [
+      {
+        ...ROOM,
+        id: 'p1',
+        name: 'Pinned quiet',
+        pinned: true,
+        pin_order: 0,
+        unread_notifications: { highlight_count: 0, notification_count: 0 },
+        last_activity_millis: 1_700_000_000_000,
+        tags: ['work'],
+      },
+      {
+        ...ROOM,
+        id: 'u1',
+        name: 'Regular chat',
+        pinned: false,
+        unread_notifications: { highlight_count: 0, notification_count: 0 },
+        last_activity_millis: 1_700_000_000_000,
+      },
+    ] as unknown as RoomSummary[];
+
+    const { target, component } = render();
+    const pinnedRow = target.querySelector<HTMLButtonElement>('button.row[data-room-id="p1"]')!;
+    const regularRow = target.querySelector<HTMLButtonElement>('button.row[data-room-id="u1"]')!;
+
+    expect(pinnedRow.querySelector('.mark .pin-mark')).not.toBeNull();
+    expect(pinnedRow.querySelector('.mark .alloy-badge')).toBeNull();
+    expect(pinnedRow.textContent).toContain('Pinned');
+
+    expect(regularRow.querySelector('.mark .pin-mark')).toBeNull();
+    expect(regularRow.textContent).not.toContain('Pinned');
+    dispose(component, target);
+  });
+
+  it('gives the unread badge priority over the pin glyph while keeping pinned in the accessible name', () => {
+    roomsStore.rooms = [
+      {
+        ...ROOM,
+        id: 'p-unread',
+        name: 'Pinned unread',
+        pinned: true,
+        pin_order: 0,
+        unread_notifications: { highlight_count: 0, notification_count: 4 },
+      },
+      {
+        ...ROOM,
+        id: 'p-marked',
+        name: 'Pinned marked',
+        pinned: true,
+        pin_order: 1,
+        marked_unread: true,
+        unread_notifications: { highlight_count: 0, notification_count: 0 },
+      },
+    ] as unknown as RoomSummary[];
+
+    const { target, component } = render();
+    const unreadRow = target.querySelector<HTMLButtonElement>('button.row[data-room-id="p-unread"]')!;
+    expect(unreadRow.querySelector('.mark .alloy-badge')?.textContent?.trim()).toBe('4');
+    expect(unreadRow.querySelector('.mark .pin-mark')).toBeNull();
+    expect(unreadRow.textContent).toContain('Pinned');
+
+    const markedRow = target.querySelector<HTMLButtonElement>('button.row[data-room-id="p-marked"]')!;
+    expect(markedRow.querySelector('.mark .dot.accent')).not.toBeNull();
+    expect(markedRow.querySelector('.mark .pin-mark')).toBeNull();
+    expect(markedRow.textContent).toContain('Pinned');
+    dispose(component, target);
+  });
+
+  it('renders a hairline divider between pinned and unpinned chats, except in archive or single-section lists', () => {
+    roomsStore.rooms = [
+      { ...ROOM, id: 'p1', name: 'Pinned 1', pinned: true, pin_order: 0, last_activity_millis: 100 },
+      { ...ROOM, id: 'u1', name: 'Regular 1', pinned: false, last_activity_millis: 200 },
+    ] as unknown as RoomSummary[];
+
+    const { target, component } = render();
+    expect(target.querySelectorAll('.pin-divider')).toHaveLength(1);
+    const items = [...target.querySelectorAll('.vlist-row button.row, .pin-divider')];
+    expect(items.map((el) => el.getAttribute('data-room-id') ?? 'divider')).toEqual(['p1', 'divider', 'u1']);
+    dispose(component, target);
+
+    // No divider when all chats are pinned.
+    roomsStore.rooms = [{ ...ROOM, id: 'p1', name: 'Only pinned', pinned: true, pin_order: 0 }] as unknown as RoomSummary[];
+    const allPinned = render();
+    expect(allPinned.target.querySelectorAll('.pin-divider')).toHaveLength(0);
+    dispose(allPinned.component, allPinned.target);
+
+    // No divider in the archive filter, which has no pinned block.
+    roomsStore.rooms = [
+      { ...ROOM, id: 'a1', name: 'Archived pinned', pinned: true, archived: true, last_activity_millis: 200 },
+      { ...ROOM, id: 'a2', name: 'Archived normal', pinned: false, archived: true, last_activity_millis: 100 },
+    ] as unknown as RoomSummary[];
+    roomsStore.filter = 'archive';
+    const archived = render();
+    expect(archived.target.querySelectorAll('.pin-divider')).toHaveLength(0);
+    expect(archived.target.querySelector('.pin-mark')).toBeNull();
+    dispose(archived.component, archived.target);
+  });
+});
+
+describe('sidebar compact avatar rail', () => {
+  it('renders avatars, network badges, unread badges, active highlight and pin divider for the same rows', () => {
+    mocks.tagDefs = [{ id: 'work', name: 'Work', colour: 'blue', order: 0 }];
+    roomsStore.accounts = [
+      { id: 'a1', network: 'telegram', display_name: 'TG' },
+      { id: 'a2', network: 'messenger', display_name: 'FB' },
+    ] as unknown as typeof roomsStore.accounts;
+    roomsStore.rooms = [
+      {
+        ...ROOM,
+        id: 'p1',
+        account_id: 'a1',
+        network: 'telegram',
+        name: 'Dev Circle',
+        pinned: true,
+        pin_order: 0,
+        unread_notifications: { highlight_count: 0, notification_count: 0 },
+        last_activity_millis: 100,
+      },
+      {
+        ...ROOM,
+        id: 'u1',
+        account_id: 'a2',
+        network: 'messenger',
+        name: 'Lena Fischer',
+        pinned: false,
+        unread_notifications: { highlight_count: 1, notification_count: 5 },
+        last_activity_millis: 200,
+      },
+      {
+        ...ROOM,
+        id: 'u2',
+        account_id: 'a2',
+        network: 'messenger',
+        name: 'Flat 4B',
+        pinned: false,
+        marked_unread: true,
+        unread_notifications: { highlight_count: 0, notification_count: 0 },
+        last_activity_millis: 150,
+      },
+    ] as unknown as RoomSummary[];
+    roomsStore.activeRoomId = 'p1';
+
+    const { target, component } = render({ compact: true });
+    expect(target.querySelector('.sidebar.compact')).not.toBeNull();
+    // Chrome hidden in compact mode.
+    expect(target.querySelector('.brand-bar')).toBeNull();
+    expect(target.querySelector('.search-row')).toBeNull();
+    expect(target.querySelector('.tag-filter')).toBeNull();
+    expect(target.querySelector('.more')).toBeNull();
+
+    // Top controls: expand and search.
+    const expandBtn = target.querySelector<HTMLButtonElement>('.head .rail-expand')!;
+    const searchBtn = target.querySelector<HTMLButtonElement>('.head .rail-search')!;
+    expect(expandBtn).not.toBeNull();
+    expect(searchBtn).not.toBeNull();
+    expandBtn.click();
+    searchBtn.click();
+    expect(mocks.onexpand).toHaveBeenCalledOnce();
+    expect(mocks.onsearch).toHaveBeenCalledOnce();
+
+    // Same order + pin divider separating pinned from unpinned avatars.
+    const sequence = [...target.querySelectorAll('button.row.compact-row, .pin-divider')];
+    expect(sequence.map((el) => el.getAttribute('data-room-id') ?? 'divider')).toEqual(['p1', 'divider', 'u1', 'u2']);
+
+    // Active highlight, avatar, network badge, unread badge, accessible name, tooltip, context menu.
+    const p1Btn = target.querySelector<HTMLButtonElement>('button.row.compact-row[data-room-id="p1"]')!;
+    expect(p1Btn.classList.contains('active')).toBe(true);
+    expect(p1Btn.getAttribute('aria-current')).toBe('true');
+    expect(accessibleName(p1Btn)).toBe('Dev Circle, Pinned');
+    expect(p1Btn.getAttribute('data-tooltip')).toBe('Dev Circle');
+    expect(tooltipText(p1Btn)).toBe('Dev Circle');
+    expect(p1Btn.querySelector('.alloy-avatar')).not.toBeNull();
+    expect(p1Btn.querySelector('.net[data-network="telegram"]')).not.toBeNull();
+    expect(p1Btn.querySelector('.rail-badge')).toBeNull();
+    expect(mocks.contextMenus.has(p1Btn)).toBe(true);
+    const p1Menu = menuRows(mocks.contextMenus.get(p1Btn)!() as MenuItem[]);
+    expect(p1Menu.map((item) => item.id)).toContain('pin');
+
+    const u1Btn = target.querySelector<HTMLButtonElement>('button.row.compact-row[data-room-id="u1"]')!;
+    expect(u1Btn.querySelector('.rail-badge .alloy-badge')?.textContent?.trim()).toBe('5');
+    expect(accessibleName(u1Btn)).toBe('Lena Fischer, 5 unread');
+    expect(u1Btn.getAttribute('data-tooltip')).toBe('Lena Fischer');
+    expect(tooltipText(u1Btn)).toBe('Lena Fischer');
+    expect(u1Btn.querySelector('.net[data-network="messenger"]')).not.toBeNull();
+
+    const u2Btn = target.querySelector<HTMLButtonElement>('button.row.compact-row[data-room-id="u2"]')!;
+    expect(u2Btn.querySelector('.rail-badge .dot.accent')).not.toBeNull();
+    expect(accessibleName(u2Btn)).toBe('Flat 4B, Marked as unread');
+
+    // Click selects the chat and notifies parent.
+    u1Btn.click();
+    flushSync();
+    expect(roomsStore.activeRoomId).toBe('u1');
+    expect(mocks.onselect).toHaveBeenCalledWith('u1');
+    expect(u1Btn.classList.contains('active')).toBe(true);
+
+    // Arrow key navigation works in compact mode too.
+    p1Btn.focus();
+    p1Btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(u1Btn);
+
+    dispose(component, target);
+  });
+
+  it('clears hidden search and list filters when entering compact rail so the rail is never silently narrowed', () => {
+    mocks.tagDefs = [{ id: 'work', name: 'Work', colour: 'blue', order: 0 }];
+    roomsStore.rooms = [
+      { ...ROOM, id: 'bob', name: 'Bob', tags: ['work'], archived: false, last_activity_millis: 300 },
+      {
+        ...ROOM,
+        id: 'alice',
+        name: 'Alice',
+        tags: [],
+        archived: false,
+        unread_notifications: { highlight_count: 0, notification_count: 0 },
+        last_activity_millis: 200,
+      },
+      { ...ROOM, id: 'old', name: 'Archived Chat', tags: [], archived: true, last_activity_millis: 100 },
+    ] as unknown as RoomSummary[];
+
+    // Simulate active search query, tag chip, archive filter and network filter before collapsing.
+    roomsStore.query = 'bob';
+    roomsStore.tagFilter = 'work';
+    roomsStore.filter = 'archive';
+    roomsStore.networkFilter = 'telegram';
+    roomsStore.accountFilter = 'a1';
+
+    const { target, component } = render({ compact: true });
+    expect(roomsStore.query).toBe('');
+    expect(roomsStore.tagFilter).toBeNull();
+    expect(roomsStore.filter).toBe('all');
+    expect(roomsStore.networkFilter).toBeNull();
+    expect(roomsStore.accountFilter).toBeNull();
+
+    const ids = [...target.querySelectorAll<HTMLButtonElement>('button.row.compact-row')].map(
+      (b) => b.getAttribute('data-room-id'),
+    );
+    expect(ids).toEqual(['bob', 'alice']);
+
+    // Read, unpinned chat still gets both its accessible name and a hover tooltip.
+    const aliceBtn = target.querySelector<HTMLButtonElement>('button.row.compact-row[data-room-id="alice"]')!;
+    expect(accessibleName(aliceBtn)).toBe('Alice');
+    expect(tooltipText(aliceBtn)).toBe('Alice');
     dispose(component, target);
   });
 });

@@ -101,7 +101,7 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
 name = "alloy-app"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "aes 0.8.4",
  "alloy-engine",
@@ -183,10 +183,10 @@ dependencies = [
  "bip39",
  "chacha20poly1305",
  "ed25519-dalek",
+ "fs4",
  "getrandom 0.3.4",
  "hmac 0.12.1",
  "reqwest 0.13.5",
- "rustix",
  "rustls",
  "serde",
  "serde_json",
@@ -2169,6 +2169,16 @@ checksum = "e246562084dde8ebbcc943b261c406ce4f68e5032ec28029a251a47d6a295500"
 dependencies = [
  "num",
  "num-bigint 0.4.8",
+]
+
+[[package]]
+name = "fs4"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d30c8899ca6ce4566c407ee75aa6331c666bddaca6ed846e7712d2db0ecdcd46"
+dependencies = [
+ "rustix",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

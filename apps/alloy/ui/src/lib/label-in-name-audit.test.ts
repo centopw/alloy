@@ -14,7 +14,7 @@ import path from 'node:path';
 const ALLOWLIST: Record<string, string> = {
   'components/common/Button.svelte:44':
     'shared Button primitive forwards optional ariaLabel prop for icon-only callers',
-  'components/common/ContextMenu.svelte:748':
+  'components/common/ContextMenu.svelte:750':
     'aria-label matches visible t("common-more") label identically',
   'components/common/EmojiPicker.svelte:430':
     'emoji-only glyph button; aria-label provides the emoji name',
@@ -26,7 +26,7 @@ const ALLOWLIST: Record<string, string> = {
     'aria-label matches visible {opt.label} identically',
   'components/common/Select.svelte:112':
     'aria-label includes both field label and visible {selectedLabel}',
-  'components/composer/Composer.svelte:719':
+  'components/composer/Composer.svelte:800':
     'attachment preview aria-label includes fallback visible {item.name}',
   'components/settings/controls/SettingQuickReactions.svelte:38':
     'emoji-only quick-reaction glyph button; aria-label names the slot',

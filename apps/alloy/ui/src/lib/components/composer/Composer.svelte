@@ -41,7 +41,8 @@
   import MentionPicker from './MentionPicker.svelte';
   import AttachmentPreview from './AttachmentPreview.svelte';
   import FormatToolbar from './FormatToolbar.svelte';
-  import { wrapKindForKey, wrapSelection, type WrapKind } from '$lib/content/markdownWrap';
+  import { wrapKindForKey, wrapSelection, type WrapKind, type WrapResult } from '$lib/content/markdownWrap';
+  import { continueList, indentListLines } from '$lib/content/listEdit';
   import { Button, Modal, TextField } from '../common';
 
   import { t } from '$lib/i18n';
@@ -57,6 +58,7 @@
 
   let text = $state('');
   let field: HTMLTextAreaElement | undefined = $state();
+  let multiline = $state(false);
   let mention = $state<ActiveMention | null>(null);
   // Key (`start:query`) of a mention dismissed with Escape; it reopens once the query changes.
   let mentionDismissed = $state<string | null>(null);
@@ -95,15 +97,43 @@
     selected = !!field && field.selectionEnd > field.selectionStart;
   }
 
-  async function applyWrap(kind: WrapKind, url = '', range?: { start: number; end: number }) {
+  async function applyEdit(r: WrapResult) {
     if (!field) return;
-    const r = wrapSelection(text, range?.start ?? field.selectionStart, range?.end ?? field.selectionEnd, kind, url);
-    text = r.text;
+    const prev = text;
+    let applied = false;
+    if (prev !== r.text && typeof document.execCommand === 'function') {
+      // Replace only the changed span via execCommand so native undo (Cmd/Ctrl+Z) stays intact.
+      let prefix = 0;
+      const minLen = Math.min(prev.length, r.text.length);
+      while (prefix < minLen && prev[prefix] === r.text[prefix]) prefix++;
+      let suffix = 0;
+      while (
+        suffix < minLen - prefix &&
+        prev[prev.length - 1 - suffix] === r.text[r.text.length - 1 - suffix]
+      ) {
+        suffix++;
+      }
+      field.focus();
+      field.setSelectionRange(prefix, prev.length - suffix);
+      const inserted = r.text.slice(prefix, r.text.length - suffix);
+      applied = document.execCommand(inserted ? 'insertText' : 'delete', false, inserted);
+      if (applied && field.value !== r.text) applied = false;
+    }
+    if (!applied || text !== r.text) {
+      text = r.text;
+    }
     await tick();
     field.focus();
     field.setSelectionRange(r.start, r.end);
     syncSelection();
+    syncMention();
     onInput();
+  }
+
+  async function applyWrap(kind: WrapKind, url = '', range?: { start: number; end: number }) {
+    if (!field) return;
+    const r = wrapSelection(text, range?.start ?? field.selectionStart, range?.end ?? field.selectionEnd, kind, url);
+    await applyEdit(r);
   }
 
   function onWrap(kind: WrapKind) {
@@ -166,6 +196,7 @@
       wasEditing = true;
       text = e.content.data.body;
       field?.focus();
+      void tickResize();
     } else {
       wasEditing = false;
     }
@@ -190,6 +221,7 @@
   $effect(() => {
     const id = roomId;
     text = '';
+    multiline = false;
     staged = [];
     draftReady = false;
     preEditDraft = null;
@@ -197,6 +229,7 @@
     untrack(() => emojiPicker.close());
     mention = null;
     mentionDismissed = null;
+    untrack(() => void tickResize());
     // Without loaded members the picker stays empty; sending is unaffected.
     // Untracked: the cache read inside must not make members arriving later wipe the draft.
     untrack(() => void membersStore.loadMembers(roomId).catch(() => {}));
@@ -293,8 +326,41 @@
   function resize() {
     if (!field) return;
     field.style.height = 'auto';
-    field.style.height = `${Math.min(field.scrollHeight, 160)}px`;
+    const contentHeight = field.scrollHeight;
+    field.style.height = `${Math.min(contentHeight, 160)}px`;
+    if (!text) {
+      multiline = false;
+      return;
+    }
+    if (text.includes('\n')) {
+      multiline = true;
+      return;
+    }
+    const style = getComputedStyle(field);
+    const lineHeight = parseFloat(style.lineHeight);
+    const padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+    const borderY = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+    if (Number.isFinite(lineHeight) && lineHeight > 0) {
+      const singleLine = Math.max(lineHeight + padY + borderY, parseFloat(style.minHeight) || 0);
+      multiline = contentHeight > singleLine + lineHeight * 0.5;
+    } else {
+      multiline = false;
+    }
   }
+
+  // Re-check line wrapping whenever the textarea's width changes (window resize, sidebar drag, rotation).
+  $effect(() => {
+    const el = field;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let lastWidth = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth === lastWidth) return;
+      lastWidth = el.clientWidth;
+      resize();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
 
   async function submit() {
     // Attachments waiting in the strip are what this send is about; the text becomes their caption.
@@ -314,7 +380,7 @@
   }
 
   async function tickResize() {
-    await Promise.resolve();
+    await tick();
     resize();
   }
 
@@ -580,6 +646,15 @@
         return;
       }
     }
+    // Tab / Shift+Tab indents or outdents list lines; outside lists (and Shift+Tab at level 0) Tab moves focus normally.
+    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && field) {
+      const edit = indentListLines(text, field.selectionStart, field.selectionEnd, e.shiftKey ? 'outdent' : 'indent');
+      if (edit) {
+        e.preventDefault();
+        void applyEdit(edit);
+        return;
+      }
+    }
     // Enter sends on desktop by default. Phones always insert a newline and send with the Send button.
     // Elsewhere with enterToSend off, Enter inserts a newline and Ctrl/Cmd+Enter sends.
     const sendKey = viewport.isPhone
@@ -590,6 +665,12 @@
     if (e.key === 'Enter' && !e.isComposing && sendKey) {
       e.preventDefault();
       void submit();
+    } else if (e.key === 'Enter' && !e.isComposing && !e.ctrlKey && !e.metaKey && !e.altKey && field) {
+      const edit = continueList(text, field.selectionStart, field.selectionEnd);
+      if (edit) {
+        e.preventDefault();
+        void applyEdit(edit);
+      }
     } else if (e.key === 'Escape') {
       if (emojiPicker.isOpen) emojiPicker.close();
       else if (replying || editing) cancelActiveCompose();
@@ -775,7 +856,7 @@
     onremove={(path) => unstage(path)}
   />
 
-  <div class="field" class:recording>
+  <div class="field" class:recording class:multiline={multiline && !recording}>
     <button
       type="button"
       class="round"
@@ -1032,6 +1113,12 @@
       border-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
       background var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
   }
+  /* Multi-line text trades the pill for a rounded rectangle and pins controls to the bottom line. */
+  .field.multiline {
+    align-items: flex-end;
+    padding: var(--alloy-spacing-scale-2);
+    border-radius: var(--alloy-radii-xl);
+  }
   /* Border-first focus: the field reads as one flat control, not a boxed toolbar. */
   .field:focus-within {
     border-color: var(--alloy-color-accent-primary);
@@ -1063,7 +1150,7 @@
     background: transparent;
     color: var(--alloy-color-text-primary);
     font: inherit;
-    padding: var(--alloy-spacing-scale-1);
+    padding: 5px var(--alloy-spacing-scale-1); /* token-audit: centres the last text line on the 32px action buttons */
     max-height: 160px;
     line-height: var(--alloy-typography-line-height-normal);
   }

@@ -28,8 +28,10 @@
   const TYPEAHEAD_RESET_MS = 600;
   const HOVER_OPEN_MS = 150;
   const FLYOUT_MAX_HEIGHT = 320;
-  /** The root panel scrolls past this height; a select can carry hundreds of rows. */
+  /** The root panel scrolls past this height; a searchable select can carry hundreds of rows. */
   const ROOT_MAX_HEIGHT = 360;
+  /** Standard desktop menus fit grouped filters without clipping the trailing action. */
+  const ROOT_MENU_MAX_HEIGHT = 440;
   const NAV_SELECTOR = '[role^="menuitem"]:not([aria-disabled="true"])';
   const ROW_SELECTOR = '.row:not([aria-disabled="true"])';
 
@@ -627,7 +629,7 @@
         aria-label={f ? f.label : (contextMenu.options?.ariaLabel ?? t('context-menu-actions'))}
         data-context-menu
         style:max-height={!viewport.isPhone
-          ? `min(${f ? (f.sub.maxHeight ?? FLYOUT_MAX_HEIGHT) : ROOT_MAX_HEIGHT}px, calc(100dvh - 16px))`
+          ? `min(${f ? (f.sub.maxHeight ?? FLYOUT_MAX_HEIGHT) : search ? ROOT_MAX_HEIGHT : ROOT_MENU_MAX_HEIGHT}px, calc(100dvh - 16px))`
           : undefined}
         use:portal
         use:placeLevel={{ depth, rows: view.rows }}

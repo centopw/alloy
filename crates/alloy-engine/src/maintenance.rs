@@ -9,22 +9,13 @@ use std::path::Path;
 
 use crate::context::EngineContext;
 
-/// Free bytes on the volume behind `path`, or `None` when this platform cannot measure it.
+/// Free bytes available to the caller on the volume behind `path`, or `None` when the filesystem
+/// cannot be queried.
 ///
-/// Only crates already in `Cargo.lock` are used: `rustix` on unix. Windows has no measurement
-/// here on purpose — the Win32 call is `unsafe extern "system"` and this crate is
-/// `#![forbid(unsafe_code)]`, so it reports `None` and the reclaim skips rather than guesses (the
-/// gate needs a free-disk number it does not have; it never blocks a running app).
-#[cfg(unix)]
+/// Uses `fs4::available_space`, which queries `statvfs` (`f_frsize * f_bavail`) on unix and
+/// `GetDiskFreeSpaceExW` on Windows without introducing `unsafe` code into this crate.
 pub fn free_disk_bytes(path: &Path) -> Option<u64> {
-    let stats = rustix::fs::statvfs(path).ok()?;
-    // `f_bavail` is blocks available to an unprivileged writer; `f_frsize` is the block size.
-    Some(stats.f_bavail.saturating_mul(stats.f_frsize))
-}
-
-#[cfg(not(unix))]
-pub fn free_disk_bytes(_path: &Path) -> Option<u64> {
-    None
+    fs4::available_space(path).ok()
 }
 
 /// Spawns the one-shot space reclaim. Never awaited: a failure is logged and retried at the next
@@ -116,4 +107,16 @@ fn gate_closed() -> bool {
 #[cfg(feature = "testing")]
 fn gate() -> std::sync::Arc<tokio::sync::Semaphore> {
     gate::semaphore()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn free_disk_bytes_reports_positive_space_for_existing_dir() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let bytes = free_disk_bytes(dir.path()).expect("free disk bytes should be measurable");
+        assert!(bytes > 0, "expected positive free disk space, got {bytes}");
+    }
 }
