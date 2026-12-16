@@ -1234,9 +1234,8 @@
     overflow-wrap: anywhere;
     line-height: var(--alloy-typography-line-height-normal);
   }
-  .body.html {
-    white-space: normal;
-  }
+  /* Telegram's formatted HTML keeps line breaks as literal `\n`, so `.body.html` inherits
+     `.body`'s `white-space: pre-wrap` instead of collapsing them with `normal`. */
   .body.html :global(p) {
     margin: 0;
   }

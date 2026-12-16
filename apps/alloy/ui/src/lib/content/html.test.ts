@@ -155,6 +155,43 @@ describe("sanitizeHtml", () => {
 
     expect(body.querySelector("span")?.hasAttribute("data-evil")).toBe(false);
   });
+
+  it("preserves literal newlines and indentation in multi-line formatted bodies without adding whitespace", () => {
+    const members = [member("u201", "Jonas Weber", "jonas")];
+    const input =
+      "Kế hoạch:\n" +
+      "- Giao diện\n" +
+      "  - Sửa lỗi hiển thị\n" +
+      "\n" +
+      "- Kiểm tra ( @Jonas Weber )\n" +
+      "  - Cập nhật tài liệu\n" +
+      "\n" +
+      "Nhánh: fix/newlines#42";
+
+    const out = sanitizeHtml(input, members);
+    expect(out).toBe(
+      "Kế hoạch:\n" +
+        "- Giao diện\n" +
+        "  - Sửa lỗi hiển thị\n" +
+        "\n" +
+        '- Kiểm tra ( <button type="button" class="alloy-pill" data-mention-user="u201">@Jonas Weber</button> )\n' +
+        "  - Cập nhật tài liệu\n" +
+        "\n" +
+        "Nhánh: fix/newlines#42",
+    );
+
+    const body = render(input, members);
+    expect(body.textContent).toBe(input);
+    expect(body.querySelector("button.alloy-pill")?.textContent).toBe("@Jonas Weber");
+  });
+
+  it("keeps newlines intact across pre, blockquote and links without doubling up", () => {
+    const input =
+      'Intro\n<blockquote>quote 1\nquote 2</blockquote>\n<pre><code>let x = 1;\nlet y = 2;</code></pre>\n<a href="https://example.org">line 1\nline 2</a>';
+    const out = sanitizeHtml(input, []);
+
+    expect(out).toBe(input);
+  });
 });
 
 describe("mentions", () => {

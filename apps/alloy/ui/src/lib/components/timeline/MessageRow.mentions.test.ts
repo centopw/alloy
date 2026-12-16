@@ -363,4 +363,29 @@ describe('mentions in a message body', () => {
     upgraded!.click();
     expect(mocks.openProfile).toHaveBeenCalledWith('u101', 'room-1', { x: 0, y: 0 });
   });
+
+  it('keeps literal newlines in a multi-line formatted body inside .body.html alongside mention pills', async () => {
+    await seedMembers([member('u-jonas', 'Jonas Weber', 'jonas')]);
+    const body =
+      'Release checklist:\n' +
+      '- Timeline rendering\n' +
+      '  - Keep line breaks\n' +
+      '\n' +
+      '- Review ( @Jonas Weber )\n' +
+      'Branch: fix/formatted-newlines#1612';
+    const target = render(textMessage(body, {}, body));
+
+    const el = target.querySelector<HTMLElement>('.body.html');
+    expect(el).not.toBeNull();
+    // jsdom does not evaluate component stylesheets, so assert both the `.body.html` container and
+    // verbatim `\n` / indentation preservation (CSS inherits `white-space: pre-wrap` from `.body`).
+    const renderedText = el!.textContent ?? '';
+    expect(renderedText.startsWith(body)).toBe(true);
+    expect(renderedText.match(/\n/g)).toHaveLength(5);
+
+    const pill = el!.querySelector<HTMLButtonElement>('button.alloy-pill');
+    expect(pill?.textContent).toBe('@Jonas Weber');
+    pill!.click();
+    expect(mocks.openProfile).toHaveBeenCalledWith('u-jonas', 'room-1', { x: 0, y: 0 });
+  });
 });
