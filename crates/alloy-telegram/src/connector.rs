@@ -4052,7 +4052,9 @@ mod tests {
         connector.stop().await.expect("cleanup");
     }
 
-    #[tokio::test]
+    // Paused clock: tokio advances time only when every task is waiting, so the 15ms chunks always
+    // land inside the 35ms idle window, however loaded the CI runner is.
+    #[tokio::test(start_paused = true)]
     async fn idle_timeout_allows_progressing_transfer_and_aborts_stall() {
         // 1. A transfer whose total runtime (75ms) exceeds the idle timeout (35ms) MUST succeed as
         //    long as chunks keep ticking progress.

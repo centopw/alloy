@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.6.8 (pre-release)
+
+### Added
+- **An expanded editor for long messages.** The Expand button in the message field opens a large editor over the conversation. It edits the same draft, with the formatting toolbar (lists, indent, outdent, bold, quote and the rest). X or Esc closes it and keeps the text. On phones it is a full-screen sheet.
+- **Animated stickers play.** Telegram's animated (.tgs) stickers play through a lazily loaded player, and video (.webm) stickers loop silently. A sticker that cannot play shows its still preview. Reduced motion pauses them.
+- **Telegram @username mentions stand out and open the person's card.** A mention of a chat member is highlighted in their name colour, in messages and in reply quotes, and clicking it opens the same profile card as their avatar.
+
+### Changed
+- **The message field sits below the chat, at full width.** The rounded chat card now frames only the conversation. The message field sits under it on the window background, exactly as wide as the card, with no box. A thin underline shows while you type. Forum topics work the same way. Phones stay edge to edge.
+- **Tab indents any line.** Tab indents the line or selection in the message field, list item or plain text, and Shift+Tab outdents, without leaving the field. Tab still leaves an empty field, and Esc then Tab leaves a filled one.
+- **Motion.** The sidebar slides between the full list and the avatar rail, the message field's underline grows in on focus and fades on blur, and the expanded editor opens and closes with a short reveal. Reduced motion turns all of it off.
+- **Reply quotes are compact.** A quoted reply is a coloured bar, the sender's name and one line, only as wide as it needs, in messages and above the message field.
+- **Messenger uses its own blue.** Messenger's mark and labels change from salmon to Facebook Blue (#0866FF), the colour of Meta's Messenger icon since February 2025, with a text shade that stays readable in every theme. Telegram's colour is unchanged.
+- **A quieter focus outline.** The message list and the chat pane show a thin grey outline when focused, instead of a thick copper frame.
+
+### Fixed
+- **Encrypted Messenger chats no longer say "username".** Messenger sends "username" as the name of people seen only in encrypted chats, so 0.6.7's fix had no name to use. Alloy now treats it as no name and looks the person up once per session, one lookup at a time, and stops looking if Messenger rate-limits it.
+- **Telegram usernames are stored.** A new database migration (0009) adds each member's username, so mentions can be matched to people. It runs once on first start and does not change existing data.
+
 ## 0.6.7 (pre-release)
 
 ### Fixed
