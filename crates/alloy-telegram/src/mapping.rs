@@ -1143,7 +1143,7 @@ pub(crate) fn pointer_location(
     if pointer.kind == PointerKind::Avatar {
         return Ok(MediaLocation {
             location: tl::types::InputPeerPhotoFileLocation {
-                big: true,
+                big: false,
                 peer: peer.into(),
                 photo_id: pointer.id,
             }
@@ -1839,6 +1839,18 @@ mod tests {
 
         // Avatars are already small; no preview pointer is built for them.
         assert_eq!(avatar_ref("u7", 5).thumbnail, None);
+    }
+
+    #[test]
+    fn avatar_location_requests_the_small_photo() {
+        let pointer = decode_pointer(&avatar_ref("u7", 5).remote_ref).unwrap();
+        let location = pointer_location(&pointer, peer_ref("u7", 1).unwrap()).unwrap();
+        let tl::enums::InputFileLocation::InputPeerPhotoFileLocation(photo) = location.location
+        else {
+            panic!("expected a peer photo");
+        };
+        assert!(!photo.big);
+        assert_eq!(photo.photo_id, 5);
     }
 
     #[test]

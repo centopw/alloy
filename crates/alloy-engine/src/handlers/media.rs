@@ -1,6 +1,9 @@
 //! Media commands: the local cache and outbound attachments.
 
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Cursor};
+use std::path::{Path, PathBuf};
+
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 
 use alloy_connector::MediaRef;
 use alloy_protocol::{EngineCommand, EngineResponse, MediaSource};
@@ -81,59 +84,71 @@ async fn get_media(
         .map_err(map_store)?
         .ok_or_else(|| EngineError::not_found(format!("media '{}'", source.media_id)))?;
 
-    if kind == "thumbnail"
-        && let Some(response) = cached_thumbnail(ctx, &record).await?
-    {
-        return Ok(response);
+    let mime = record.mime.as_deref().or(mime_type.as_deref());
+    let thumbnail = kind == "thumbnail";
+    if thumbnail && let Some(path) = cached_thumbnail(ctx, &record).await? {
+        return Ok(EngineResponse::Media { path });
     }
+    let mut path = full_path(ctx, &record, mime, thumbnail).await?;
+    if thumbnail
+        && let Some(thumb) = bounded_thumbnail(ctx, &record.media_id, PathBuf::from(&path)).await?
+    {
+        path = thumb;
+    }
+    Ok(EngineResponse::Media { path })
+}
 
+async fn full_path(
+    ctx: &EngineContext,
+    record: &MediaRecord,
+    mime: Option<&str>,
+    thumbnail: bool,
+) -> Result<String, EngineError> {
     if let Some(path) = record.local_path.as_deref()
         && touch_if_file(PathBuf::from(path)).await
     {
-        return Ok(EngineResponse::Media {
-            path: path.to_string(),
-        });
+        return Ok(path.to_string());
     }
 
     // A cache miss for a full file goes to the archive before the network, and only for a full
     // file: the thumbnail fallback path must never reassemble a multi-gigabyte entry.
-    if kind != "thumbnail" {
-        let mime = record.mime.as_deref().or(mime_type.as_deref());
-        if let Some(path) = crate::archive::restore_to_cache(ctx, &record.media_id, mime).await {
-            return Ok(EngineResponse::Media { path });
-        }
+    if !thumbnail
+        && let Some(path) = crate::archive::restore_to_cache(ctx, &record.media_id, mime).await
+    {
+        return Ok(path);
     }
 
     let runtime = support::runtime_for(ctx, &record.account_id).await?;
     // The network's own type names the file; the caller's is only a fallback. A video asked for
     // as a picture must not be cached as `.jpg`.
-    let mime = record.mime.as_deref().or(mime_type.as_deref());
-    let media = media_ref(&record, mime);
+    let media = media_ref(record, mime);
     // Only a genuine full-file download is archived; a thumbnail that fell back to the full file
     // is a grid tile, and a tile never writes a copy into the user's folder.
-    let path = download(
-        ctx,
-        &runtime,
-        &record.media_id,
-        media,
-        mime,
-        kind != "thumbnail",
-    )
-    .await?;
-    Ok(EngineResponse::Media { path })
+    download(ctx, &runtime, &record.media_id, media, mime, !thumbnail).await
 }
 
 /// Serves the cached thumbnail when the row has one, touching it for the eviction order.
 async fn cached_thumbnail(
     ctx: &EngineContext,
     record: &MediaRecord,
-) -> Result<Option<EngineResponse>, EngineError> {
+) -> Result<Option<String>, EngineError> {
     if let Some(path) = record.thumbnail_path.as_deref()
         && touch_if_file(PathBuf::from(path)).await
     {
-        return Ok(Some(EngineResponse::Media {
-            path: path.to_string(),
-        }));
+        if let Some(thumb) = bounded_thumbnail(ctx, &record.media_id, PathBuf::from(path)).await? {
+            if thumb != path && record.local_path.as_deref() != Some(path) {
+                // A format change (e.g. WebP to PNG) leaves the old preview under another name.
+                let old = PathBuf::from(path);
+                if old.parent() == Some(ctx.media_dir().as_path())
+                    && old.file_stem()
+                        == Some(std::ffi::OsStr::new(&format!("{}.t", record.media_id)))
+                {
+                    let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(old)).await;
+                }
+            }
+            return Ok(Some(thumb));
+        }
+        return Ok(Some(path.to_string()));
     }
     let Some(thumbnail_ref) = record.thumbnail_ref.as_deref() else {
         return Ok(None);
@@ -155,14 +170,14 @@ async fn cached_thumbnail(
         thumbnail: None,
     };
     match download_thumbnail(ctx, &runtime, &record.media_id, media, mime).await {
-        Ok(path) => Ok(Some(EngineResponse::Media { path })),
+        Ok(path) => Ok(Some(path)),
         Err(err) => {
             // An expired Messenger preview URL or a dropped connection is not a failure: fall
-            // back to the full file and let the next view retry the preview.
+            // back to the full file.
             tracing::debug!(
                 media_id = %record.media_id,
                 message = %err.message,
-                "thumbnail fetch failed; serving the full file"
+                "thumbnail fetch failed; using the full file"
             );
             Ok(None)
         }
@@ -258,6 +273,14 @@ async fn download_thumbnail(
         let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(&partial_remove)).await;
         return Err(map_connector(err));
     }
+    // Never publish an oversized preview over a concurrent request's finished thumbnail.
+    if let Some(result) = bounded_thumbnail(ctx, media_id, partial.clone())
+        .await
+        .transpose()
+    {
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(partial)).await;
+        return result;
+    }
     let destination_rename = destination.clone();
     tokio::task::spawn_blocking(move || {
         std::fs::rename(&partial, &destination_rename).map_err(|err| {
@@ -270,6 +293,94 @@ async fn download_thumbnail(
     .await
     .map_err(|err| EngineError::internal_error(format!("thumbnail rename task failed: {err}")))??;
 
+    record_thumbnail(ctx, media_id, destination, mime).await
+}
+
+// MediaView caps a frame at 400 × 360 CSS pixels. Keep two device pixels per CSS pixel.
+const THUMB_EDGE: u32 = 800;
+static THUMB_WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+async fn bounded_thumbnail(
+    ctx: &EngineContext,
+    media_id: &str,
+    source: PathBuf,
+) -> Result<Option<String>, EngineError> {
+    let permit = THUMB_WORKERS
+        .acquire()
+        .await
+        .expect("static semaphore stays open");
+    let target = ctx.media_dir().join(format!("{media_id}.t"));
+    let resized = tokio::task::spawn_blocking(move || {
+        // Keep the permit through completion even if the requesting view disappears.
+        let _permit = permit;
+        resize_thumbnail(&source, &target)
+    })
+    .await
+    .map_err(|err| EngineError::internal_error(format!("thumbnail task failed: {err}")))?
+    .map_err(|err| EngineError::internal_error(format!("cannot resize thumbnail: {err}")))?;
+    match resized {
+        Some((destination, mime)) => record_thumbnail(ctx, media_id, destination, mime)
+            .await
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
+fn resize_thumbnail(
+    source: &Path,
+    target: &Path,
+) -> image::ImageResult<Option<(PathBuf, &'static str)>> {
+    let mut input = BufReader::new(std::fs::File::open(source)?);
+    let header = input.fill_buf()?;
+    let Ok(format @ (ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP)) =
+        image::guess_format(header)
+    else {
+        return Ok(None);
+    };
+    // The JPEG decoder buffers its entire input. Try the first buffer before reading past it.
+    if format == ImageFormat::Jpeg
+        && let Ok((w, h)) = ImageReader::with_format(Cursor::new(header), format).into_dimensions()
+        && w.max(h) <= THUMB_EDGE
+    {
+        return Ok(None);
+    }
+    let mut decoder = ImageReader::with_format(input, format).into_decoder()?;
+    let (w, h) = decoder.dimensions();
+    if w.max(h) <= THUMB_EDGE {
+        return Ok(None);
+    }
+    image::Limits::default().reserve(decoder.total_bytes())?;
+    let orientation = decoder.orientation()?;
+    let mut thumb = DynamicImage::from_decoder(decoder)?.thumbnail(THUMB_EDGE, THUMB_EDGE);
+    thumb.apply_orientation(orientation);
+    let alpha = thumb.color().has_alpha();
+    let mime = if alpha { "image/png" } else { "image/jpeg" };
+    let destination = target.with_extension(format!("t.{}", cache_extension(Some(mime))));
+    let partial = target.with_extension(format!("t.{}.part", uuid::Uuid::new_v4()));
+    let write = || -> image::ImageResult<()> {
+        if alpha {
+            thumb.save_with_format(&partial, ImageFormat::Png)?;
+        } else {
+            let file = std::fs::File::create(&partial)?;
+            image::codecs::jpeg::JpegEncoder::new_with_quality(file, 80)
+                .encode_image(&thumb.into_rgb8())?;
+        }
+        std::fs::rename(&partial, &destination)?;
+        Ok(())
+    };
+    if let Err(err) = write() {
+        let _ = std::fs::remove_file(partial);
+        return Err(err);
+    }
+    Ok(Some((destination, mime)))
+}
+
+async fn record_thumbnail(
+    ctx: &EngineContext,
+    media_id: &str,
+    destination: PathBuf,
+    mime: &str,
+) -> Result<String, EngineError> {
     let path = destination.to_string_lossy().into_owned();
     ctx.store
         .set_media_thumbnail_path(media_id, Some(path.clone()), Some(mime.to_string()))
