@@ -1078,6 +1078,7 @@ export function seedDemo(): DemoState {
     kind: init.kind,
     is_direct: init.kind === 'direct',
     unread_notifications: init.unread,
+    stickers_as_photos: false,
     latest_event: latestPreview(timelines.get(init.id) ?? []),
     pinned: init.pinned ?? false,
     pin_order: init.pin_order ?? null,

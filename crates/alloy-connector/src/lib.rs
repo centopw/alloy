@@ -37,7 +37,7 @@ pub mod fake;
 pub use capabilities::{Capabilities, HistoryCapabilities};
 pub use connector::{
     BackfillAnchor, Connector, HistoryEnrolment, HistoryPin, LocalAttachment, OutgoingMessage,
-    Page, SendAck,
+    OutgoingSticker, Page, SendAck,
 };
 pub use error::ConnectorError;
 pub use events::{ConnectionState, ConnectorEvent};
@@ -46,6 +46,7 @@ pub use login::{
 };
 pub use rpc::{Frame, PROTOCOL_VERSION, decode_frame, encode_frame};
 pub use types::{
-    ChatKind, MediaRef, MessageKind, Network, RemoteChat, RemoteMember, RemoteMessage, RemoteUser,
-    SessionBlob,
+    ChatKind, MediaRef, MessageKind, Network, RemoteChat, RemoteMember, RemoteMessage,
+    RemotePackKind, RemoteSticker, RemoteStickerPack, RemoteUser, SessionBlob, StickerFormat,
+    StickerLibrary,
 };

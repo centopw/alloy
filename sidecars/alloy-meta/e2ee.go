@@ -859,6 +859,11 @@ func (m *Messenger) handleE2EEContent(ctx context.Context, chatID string, chatJI
 			msg.ReplyToRemoteMsgID = replyTo
 		}
 		m.mu.Lock()
+		if previous := m.messages[msg.RemoteMsgID]; previous != nil && previous.emitted {
+			m.mu.Unlock()
+			return
+		}
+		m.forgetTxnLocked(string(evt.Info.ID))
 		msg.Sender = m.profileLocked(int64(sender.UserInt()))
 		m.rememberMessageLocked(msg.RemoteMsgID, &msgMeta{
 			ThreadKey:   -1,
@@ -868,6 +873,7 @@ func (m *Messenger) handleE2EEContent(ctx context.Context, chatID string, chatJI
 			IsOwn:       msg.IsOwn,
 			TimestampMs: msg.SentAt,
 			Text:        deref(msg.Body),
+			emitted:     true,
 		})
 		m.mu.Unlock()
 		m.emit(NewMessageEvent(msg))
@@ -960,6 +966,11 @@ func (m *Messenger) emitE2EEMedia(chatID string, chatJID waTypes.JID, evt *event
 		msg.Body = &caption
 	}
 	m.mu.Lock()
+	if previous := m.messages[msg.RemoteMsgID]; previous != nil && previous.emitted {
+		m.mu.Unlock()
+		return
+	}
+	m.forgetTxnLocked(string(evt.Info.ID))
 	msg.Sender = m.profileLocked(int64(senderJID.UserInt()))
 	m.rememberMessageLocked(msg.RemoteMsgID, &msgMeta{
 		ThreadKey:   -1,
@@ -969,6 +980,7 @@ func (m *Messenger) emitE2EEMedia(chatID string, chatJID waTypes.JID, evt *event
 		IsOwn:       msg.IsOwn,
 		TimestampMs: sentAt,
 		Text:        caption,
+		emitted:     true,
 	})
 	m.mu.Unlock()
 	m.emit(NewMessageEvent(msg))
@@ -1125,8 +1137,6 @@ func (m *Messenger) sendE2EE(ctx context.Context, cli *messagix.Client, msg Outg
 	if werr != nil {
 		return nil, werr
 	}
-	otid := methods.GenerateEpochID()
-	id := strconv.FormatInt(otid, 10)
 
 	var content *waConsumerApplication.ConsumerApplication_Content
 	if msg.Attachment != nil {
@@ -1143,6 +1153,111 @@ func (m *Messenger) sendE2EE(ctx context.Context, cli *messagix.Client, msg Outg
 			},
 		}
 	}
+	_ = cli
+	return m.sendE2EEContent(ctx, client, msg, jid, content)
+}
+
+func (m *Messenger) sendE2EESticker(ctx context.Context, msg OutgoingMessage, jid waTypes.JID, form stickerForm, att *LocalAttachment, mime string, fileW, fileH uint32) (any, *WireError) {
+	var client *whatsmeow.Client
+	if m.uploadE2EE == nil || m.sendE2EEApp == nil {
+		var werr *WireError
+		client, werr = m.e2eeClient()
+		if werr != nil {
+			return nil, werr
+		}
+	}
+	content, werr := m.buildE2EEStickerContent(ctx, client, msg.Sticker, form, att, mime, fileW, fileH)
+	if werr != nil {
+		return nil, werr
+	}
+	return m.sendE2EEContent(ctx, client, msg, jid, content)
+}
+
+func (m *Messenger) buildE2EEStickerContent(
+	ctx context.Context,
+	client *whatsmeow.Client,
+	sticker *OutgoingSticker,
+	form stickerForm,
+	att *LocalAttachment,
+	mime string,
+	fileW, fileH uint32,
+) (*waConsumerApplication.ConsumerApplication_Content, *WireError) {
+	file, err := os.Open(att.Path)
+	if err != nil {
+		return nil, errInvalidInput(fmt.Sprintf("sticker file %q: %v", att.Path, err))
+	}
+	defer file.Close()
+
+	var uploaded whatsmeow.UploadResponse
+	if m.uploadE2EE != nil {
+		uploaded, err = m.uploadE2EE(ctx, file, whatsmeow.MediaImage)
+	} else {
+		uploaded, err = client.UploadReader(ctx, file, nil, whatsmeow.MediaImage)
+	}
+	if err != nil {
+		return nil, mapE2EEError(err)
+	}
+
+	width := fileW
+	if sticker != nil && sticker.Width != nil && *sticker.Width > 0 {
+		width = *sticker.Width
+	}
+	height := fileH
+	if sticker != nil && sticker.Height != nil && *sticker.Height > 0 {
+		height = *sticker.Height
+	}
+
+	transport := &waMediaTransport.WAMediaTransport{
+		Integral: &waMediaTransport.WAMediaTransport_Integral{
+			FileSHA256:        uploaded.FileSHA256,
+			MediaKey:          uploaded.MediaKey,
+			FileEncSHA256:     uploaded.FileEncSHA256,
+			DirectPath:        &uploaded.DirectPath,
+			MediaKeyTimestamp: new(time.Now().Unix()),
+		},
+		Ancillary: &waMediaTransport.WAMediaTransport_Ancillary{
+			FileLength: new(uploaded.FileLength),
+			Mimetype:   &mime,
+			Thumbnail: &waMediaTransport.WAMediaTransport_Ancillary_Thumbnail{
+				ThumbnailWidth:  new(width),
+				ThumbnailHeight: new(height),
+			},
+			ObjectID: &uploaded.ObjectID,
+		},
+	}
+	integral := &waMediaTransport.StickerTransport_Integral{
+		Transport: transport,
+	}
+	if form == formE2EEAnimated {
+		integral.IsAnimated = new(true)
+	}
+	stickerMsg := &waConsumerApplication.ConsumerApplication_StickerMessage{}
+	if err := stickerMsg.Set(&waMediaTransport.StickerTransport{
+		Integral: integral,
+		Ancillary: &waMediaTransport.StickerTransport_Ancillary{
+			Height: new(height),
+			Width:  new(width),
+		},
+	}); err != nil {
+		return nil, errProtocol("encode sticker transport: " + err.Error())
+	}
+	return &waConsumerApplication.ConsumerApplication_Content{
+		Content: &waConsumerApplication.ConsumerApplication_Content_StickerMessage{
+			StickerMessage: stickerMsg,
+		},
+	}, nil
+}
+
+func (m *Messenger) sendE2EEContent(
+	ctx context.Context,
+	client *whatsmeow.Client,
+	msg OutgoingMessage,
+	jid waTypes.JID,
+	content *waConsumerApplication.ConsumerApplication_Content,
+) (any, *WireError) {
+	otid := methods.GenerateEpochID()
+	id := strconv.FormatInt(otid, 10)
+
 	app := &waConsumerApplication.ConsumerApplication{
 		Payload: &waConsumerApplication.ConsumerApplication_Payload{
 			Payload: &waConsumerApplication.ConsumerApplication_Payload_Content{Content: content},
@@ -1158,12 +1273,29 @@ func (m *Messenger) sendE2EE(ctx context.Context, cli *messagix.Client, msg Outg
 		}
 	}
 	m.mu.Lock()
-	m.txns[id] = msg.TxnID
+	m.rememberTxnLocked(id, msg.TxnID)
 	m.mu.Unlock()
-	resp, err := client.SendFBMessage(ctx, jid, app, metadata, whatsmeow.SendRequestExtra{ID: id})
+
+	sent := false
+	defer func() {
+		if !sent {
+			m.mu.Lock()
+			m.forgetTxnLocked(id)
+			m.mu.Unlock()
+		}
+	}()
+
+	var resp whatsmeow.SendResponse
+	var err error
+	if m.sendE2EEApp != nil {
+		resp, err = m.sendE2EEApp(ctx, jid, app, metadata, whatsmeow.SendRequestExtra{ID: id})
+	} else {
+		resp, err = client.SendFBMessage(ctx, jid, app, metadata, whatsmeow.SendRequestExtra{ID: id})
+	}
 	if err != nil {
 		return nil, mapE2EEError(err)
 	}
+	sent = true
 	sentAt := resp.Timestamp.UnixMilli()
 	if sentAt == 0 {
 		sentAt = time.Now().UnixMilli()
@@ -1177,16 +1309,18 @@ func (m *Messenger) sendE2EE(ctx context.Context, cli *messagix.Client, msg Outg
 		senderJID = device.ID.ToNonAD()
 	}
 	m.mu.Lock()
+	alreadyEmitted := m.messages[id] != nil && m.messages[id].emitted
 	m.rememberMessageLocked(id, &msgMeta{
+		ThreadKey:   -1,
 		ChatID:      chatID,
 		SenderID:    m.ownID,
 		SenderJID:   senderJID,
 		IsOwn:       true,
 		TimestampMs: sentAt,
 		Text:        deref(msg.Body),
+		emitted:     alreadyEmitted,
 	})
 	m.mu.Unlock()
-	_ = cli
 	return SendAck{TxnID: msg.TxnID, RemoteMsgID: id, SentAt: sentAt}, nil
 }
 

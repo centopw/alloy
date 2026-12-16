@@ -1213,6 +1213,7 @@ async fn get_media_caches_the_whole_file_under_its_final_name() {
     let account = login(&engine).await;
     let media_id = store
         .insert_media(alloy_store::NewMedia {
+            catalogue_sticker_id: None,
             account_id: account.id.0.clone(),
             remote_ref: "clip-1".to_string(),
             mime: Some("video/mp4".to_string()),

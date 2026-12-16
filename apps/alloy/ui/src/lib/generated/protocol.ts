@@ -185,7 +185,23 @@ export type DraftSummary = {
 	text: string,
 };
 
-export type EngineCommand = 
+export type EngineCommand = { action: "ListStickers" } | { action: "SendSticker"; params: {
+	room_id: RoomId,
+	sticker_id: string,
+	reply_to: EventId | null,
+	txn_id: string | null,
+} } | { action: "SaveSticker"; params: {
+	room_id: RoomId,
+	event_id: EventId,
+} } | { action: "ImportSticker"; params: {
+	file_path: string,
+} } | { action: "RemoveSticker"; params: {
+	sticker_id: string,
+} } | { action: "ConvertSticker"; params: {
+	sticker_id: string,
+	frame_paths: string[],
+	frame_ms: number,
+} } | 
 /**  Lists every locally stored account, with its state and capabilities. */
 { action: "ListAccounts" } | 
 /**  Lists the networks this build can connect (a build without the Messenger sidecar omits it). */
@@ -608,7 +624,7 @@ export type EngineError = {
 	reason: string | null,
 };
 
-export type EngineEvent = { type: "ConnectionStatus"; payload: {
+export type EngineEvent = { type: "StickersChanged" } | { type: "ConnectionStatus"; payload: {
 	account_id: AccountId,
 	status: ConnectionStatus,
 } } | 
@@ -651,7 +667,15 @@ export type EngineEvent = { type: "ConnectionStatus"; payload: {
 	detail: string | null,
 } };
 
-export type EngineResponse = { type: "AccountsList"; payload: {
+export type EngineResponse = { type: "Done" } | { type: "StickersListed"; payload: {
+	packs: StickerPackDto[],
+	recent: StickerDto[],
+} } | { type: "StickerSaved"; payload: {
+	sticker: StickerDto,
+} } | { type: "StickerConverted"; payload: {
+	sticker_id: string,
+	animated: boolean,
+} } | { type: "AccountsList"; payload: {
 	accounts: Account[],
 } } | 
 /**  The networks this build can offer, with readiness and any setup they still need. */
@@ -1339,6 +1363,7 @@ export type RoomSearchHit = {
 
 /**  One chat in the room list. */
 export type RoomSummary = {
+	stickers_as_photos?: boolean,
 	id: RoomId,
 	account_id: AccountId,
 	network: Network,
@@ -1391,6 +1416,29 @@ export type RoomTagDef = {
 	name: string,
 	colour: TagColour,
 };
+
+export type StickerDto = {
+	id: string,
+	pack_id: string,
+	emoji: string | null,
+	format: StickerFormatDto,
+	width: number | null,
+	height: number | null,
+	media_id: string | null,
+	file_path: string | null,
+	converted: boolean,
+};
+
+export type StickerFormatDto = "static" | "lottie" | "video";
+
+export type StickerPackDto = {
+	id: string,
+	kind: StickerPackKindDto,
+	title: string,
+	stickers: StickerDto[],
+};
+
+export type StickerPackKindDto = "saved" | "telegram_favourites" | "telegram_set";
 
 /**  Id of a live subscription created by `SubscribeRoomList` or `SubscribeTimeline`. */
 export type SubscriptionId = string;

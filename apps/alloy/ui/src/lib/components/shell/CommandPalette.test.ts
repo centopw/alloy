@@ -34,6 +34,7 @@ function room(overrides: Partial<RoomSummary> = {}): RoomSummary {
     kind: 'direct',
     is_direct: true,
     unread_notifications: { highlight_count: 0, notification_count: 0 },
+    stickers_as_photos: false,
     latest_event: null,
     pinned: false,
     pin_order: null,

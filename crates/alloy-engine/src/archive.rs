@@ -1578,6 +1578,7 @@ mod tests {
         let id = ctx
             .store
             .insert_media(alloy_store::NewMedia {
+                catalogue_sticker_id: None,
                 account_id: account.account_id.clone(),
                 remote_ref: format!("tg:{}", bytes.len()),
                 mime: Some("application/octet-stream".to_string()),
@@ -1661,6 +1662,7 @@ mod tests {
         let (account, id) = cached_media(&ctx, &dir, b"a profile picture").await;
         ctx.store
             .upsert_chat(alloy_store::ChatUpsert {
+                stickers_as_photos: false,
                 account_id: account,
                 remote_chat_id: "tg:chat-1".to_string(),
                 kind: alloy_store::ChatKind::Direct,
@@ -1701,6 +1703,7 @@ mod tests {
         let chat_id = ctx
             .store
             .upsert_chat(alloy_store::ChatUpsert {
+                stickers_as_photos: false,
                 account_id: account,
                 remote_chat_id: "tg:chat-2".to_string(),
                 kind: alloy_store::ChatKind::Direct,
@@ -1834,6 +1837,7 @@ mod tests {
             .expect("account");
         let chat_id = store
             .upsert_chat(alloy_store::ChatUpsert {
+                stickers_as_photos: false,
                 account_id: account.account_id.clone(),
                 remote_chat_id: "chat".to_string(),
                 kind: alloy_store::ChatKind::Direct,

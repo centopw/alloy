@@ -34,6 +34,7 @@ fn config(directory: &Path, env: &[(&str, &str)]) -> SidecarConfig {
 
 fn outgoing(txn_id: &str, body: &str) -> OutgoingMessage {
     OutgoingMessage {
+        sticker: None,
         txn_id: txn_id.to_string(),
         remote_chat_id: FAKE_CHAT_DIRECT.to_string(),
         body: Some(body.to_string()),
@@ -321,6 +322,7 @@ async fn upload_progress_crosses_the_sidecar() {
     let attachment = directory.path().join("clip.bin");
     std::fs::write(&attachment, vec![3u8; 2_048]).expect("write the attachment");
     let message = OutgoingMessage {
+        sticker: None,
         attachment: Some(alloy_connector::LocalAttachment {
             path: attachment.to_string_lossy().into_owned(),
             mime: Some("application/octet-stream".to_string()),
@@ -1563,4 +1565,114 @@ async fn start_forwards_stored_chats_and_drops_repaired_entries_on_restart() {
         .filter_map(|item| item["remote_chat_id"].as_str())
         .collect();
     assert_eq!(second_ids, vec!["e2ee:1002@msgr"]);
+}
+
+#[tokio::test]
+async fn sticker_send_params_round_trip() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let send_log = directory.path().join("send-params.log");
+    let send_log_str = send_log.to_str().expect("UTF-8 temp path").to_string();
+
+    let cfg = config(
+        directory.path(),
+        &[
+            ("ALLOY_FAKE_SIDECAR_SEND_PARAMS_LOG", send_log_str.as_str()),
+            ("ALLOY_FAKE_SIDECAR_STICKERS_AS_PHOTOS_CHAT", "plain-chat-1"),
+        ],
+    );
+    let connector = SidecarConnector::spawn(cfg).await.expect("spawn");
+    login(&connector).await;
+
+    let (sender, mut events) = channel(64);
+    connector.start(sender).await.expect("start");
+    wait_for_online(&mut events).await;
+
+    // Verify `RemoteChat.stickers_as_photos` crosses the NDJSON wire.
+    loop {
+        if let ConnectorEvent::ChatUpserted { chat } = next_event(&mut events).await
+            && chat.remote_chat_id == "plain-chat-1"
+        {
+            assert!(
+                chat.stickers_as_photos,
+                "plain chat should report stickers_as_photos == true"
+            );
+            break;
+        }
+    }
+
+    let sticker_msg = OutgoingMessage {
+        txn_id: "txn-sticker-roundtrip".to_string(),
+        remote_chat_id: FAKE_CHAT_DIRECT.to_string(),
+        body: None,
+        formatted: None,
+        reply_to: None,
+        attachment: None,
+        sticker: Some(alloy_connector::OutgoingSticker {
+            native_ref: Some("tg-doc-ref-1".to_string()),
+            set_short_name: Some("demo_pack".to_string()),
+            remote_id: Some("777000111".to_string()),
+            catalogue_id: Some("9223372036854775807".to_string()),
+            file: Some(alloy_connector::LocalAttachment {
+                path: "/tmp/demo-file.webp".to_string(),
+                mime: Some("image/webp".to_string()),
+                file_name: Some("demo-file.webp".to_string()),
+                voice: false,
+                duration_ms: None,
+            }),
+            animated_webp: Some(alloy_connector::LocalAttachment {
+                path: "/tmp/demo-anim.webp".to_string(),
+                mime: Some("image/webp".to_string()),
+                file_name: None,
+                voice: false,
+                duration_ms: None,
+            }),
+            still: Some(alloy_connector::LocalAttachment {
+                path: "/tmp/demo-still.png".to_string(),
+                mime: Some("image/png".to_string()),
+                file_name: None,
+                voice: false,
+                duration_ms: None,
+            }),
+            emoji: Some("⭐".to_string()),
+            width: Some(512),
+            height: Some(512),
+        }),
+    };
+
+    let ack = connector
+        .send(sticker_msg)
+        .await
+        .expect("send sticker through sidecar");
+    assert_eq!(ack.txn_id, "txn-sticker-roundtrip");
+    assert!(!ack.remote_msg_id.is_empty());
+
+    let echo = wait_for_message(&mut events, "txn-sticker-roundtrip").await;
+    assert_eq!(echo.kind, alloy_connector::MessageKind::Sticker);
+    assert_eq!(echo.remote_msg_id, ack.remote_msg_id);
+    assert!(echo.is_own);
+    let media = echo.media.expect("sticker echo carries MediaRef");
+    assert_eq!(
+        media.catalogue_sticker_id.as_deref(),
+        Some("9223372036854775807")
+    );
+    assert_eq!(media.width, Some(512));
+    assert_eq!(media.height, Some(512));
+
+    connector.stop().await.expect("stop");
+
+    // Verify every OutgoingSticker field crossed the NDJSON wire verbatim.
+    let logged = std::fs::read_to_string(&send_log).expect("read send params log");
+    let frame: serde_json::Value =
+        serde_json::from_str(logged.trim()).expect("valid send params JSON");
+    let sticker = &frame["message"]["sticker"];
+    assert_eq!(sticker["native_ref"], "tg-doc-ref-1");
+    assert_eq!(sticker["set_short_name"], "demo_pack");
+    assert_eq!(sticker["remote_id"], "777000111");
+    assert_eq!(sticker["catalogue_id"], "9223372036854775807");
+    assert_eq!(sticker["file"]["path"], "/tmp/demo-file.webp");
+    assert_eq!(sticker["animated_webp"]["path"], "/tmp/demo-anim.webp");
+    assert_eq!(sticker["still"]["path"], "/tmp/demo-still.png");
+    assert_eq!(sticker["emoji"], "⭐");
+    assert_eq!(sticker["width"], 512);
+    assert_eq!(sticker["height"], 512);
 }

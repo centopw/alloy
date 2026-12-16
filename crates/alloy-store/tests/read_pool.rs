@@ -24,6 +24,7 @@ async fn seed_chat(store: &Store) -> (String, String) {
         .expect("insert account");
     let chat_id = store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account.account_id.clone(),
             remote_chat_id: "remote-chat-1".to_owned(),
             kind: ChatKind::Direct,
@@ -313,6 +314,7 @@ async fn in_memory_store_supports_all_read_and_write_workflows() {
 
     let media_id = store
         .insert_media(NewMedia {
+            catalogue_sticker_id: None,
             account_id: account_id.clone(),
             remote_ref: "m-ref".to_owned(),
             mime: Some("image/jpeg".to_owned()),

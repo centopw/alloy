@@ -139,6 +139,8 @@ async fn send_text(
             reply_to,
             txn_id,
             attachment: None,
+            sticker: None,
+            media_id: None,
         },
     )
     .await?;

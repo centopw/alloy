@@ -115,6 +115,7 @@ async fn login(engine: &AppEngine) -> Account {
 
 fn media(remote_ref: &str, mime: &str) -> MediaRef {
     MediaRef {
+        catalogue_sticker_id: None,
         remote_ref: remote_ref.to_string(),
         mime: mime.to_string(),
         size_bytes: None,
@@ -1105,6 +1106,7 @@ async fn an_avatar_is_never_archived() {
     let store = &harness.engine.context().store;
     let avatar_id = store
         .insert_media(NewMedia {
+            catalogue_sticker_id: None,
             account_id: account.id.0.clone(),
             remote_ref: "tg:avatar-1".to_string(),
             mime: Some("image/jpeg".to_string()),
@@ -1125,6 +1127,7 @@ async fn an_avatar_is_never_archived() {
         .expect("the chat exists");
     store
         .upsert_chat(alloy_store::ChatUpsert {
+            stickers_as_photos: false,
             account_id: account.id.0.clone(),
             remote_chat_id: CHAT.to_string(),
             kind: chat.kind,

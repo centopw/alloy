@@ -80,6 +80,7 @@ impl Harness {
         let chat_id = self
             .store
             .upsert_chat(ChatUpsert {
+                stickers_as_photos: false,
                 account_id: self.account_id.0.clone(),
                 remote_chat_id: title.to_lowercase(),
                 kind: ChatKind::Direct,
@@ -311,6 +312,7 @@ async fn a_chat_stored_while_the_room_list_snapshot_is_read_still_arrives() {
         Box::pin(async move {
             ctx.store
                 .upsert_chat(ChatUpsert {
+                    stickers_as_photos: false,
                     account_id: ctx
                         .store
                         .get_chat(&hook_room)
@@ -1011,6 +1013,7 @@ async fn paginate_backwards_does_not_block_live_updates_or_resend_and_avoids_req
     let chat_id = harness
         .store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: harness.account_id.0.clone(),
             remote_chat_id: "backfill-room".to_string(),
             kind: ChatKind::Direct,
@@ -1210,6 +1213,7 @@ async fn unanchored_backfill_deduplicates_live_messages_arriving_in_flight() {
     let chat_id = harness
         .store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: harness.account_id.0.clone(),
             remote_chat_id: "empty-room".to_string(),
             kind: ChatKind::Direct,
@@ -1331,6 +1335,7 @@ async fn map_messages_preserves_text_media_replies_and_missing_media_fallback() 
     let old_media_id = harness
         .store
         .insert_media(NewMedia {
+            catalogue_sticker_id: None,
             account_id: harness.account_id.0.clone(),
             remote_ref: "old-photo".to_string(),
             mime: Some("image/jpeg".to_string()),
@@ -1393,6 +1398,7 @@ async fn map_messages_preserves_text_media_replies_and_missing_media_fallback() 
     let page_media_id = harness
         .store
         .insert_media(NewMedia {
+            catalogue_sticker_id: None,
             account_id: harness.account_id.0.clone(),
             remote_ref: "page-photo".to_string(),
             mime: Some("image/png".to_string()),
@@ -1572,6 +1578,7 @@ async fn map_messages_and_room_media_use_constant_store_queries() {
         let old_mid = harness
             .store
             .insert_media(NewMedia {
+                catalogue_sticker_id: None,
                 account_id: harness.account_id.0.clone(),
                 remote_ref: format!("{title}-old-media"),
                 mime: Some("image/jpeg".to_string()),
@@ -1612,6 +1619,7 @@ async fn map_messages_and_room_media_use_constant_store_queries() {
             let mid = harness
                 .store
                 .insert_media(NewMedia {
+                    catalogue_sticker_id: None,
                     account_id: harness.account_id.0.clone(),
                     remote_ref: format!("{title}-media-{i}"),
                     mime: Some("image/png".to_string()),
@@ -1752,6 +1760,7 @@ async fn bench_200_message_room_with_replies_and_media() {
             let mid = harness
                 .store
                 .insert_media(NewMedia {
+                    catalogue_sticker_id: None,
                     account_id: harness.account_id.0.clone(),
                     remote_ref: format!("old-media-{i}"),
                     mime: Some("image/jpeg".to_string()),
@@ -1799,6 +1808,7 @@ async fn bench_200_message_room_with_replies_and_media() {
         let mid = harness
             .store
             .insert_media(NewMedia {
+                catalogue_sticker_id: None,
                 account_id: harness.account_id.0.clone(),
                 remote_ref: format!("page-media-{i}"),
                 mime: Some("image/png".to_string()),

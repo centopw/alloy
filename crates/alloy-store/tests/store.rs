@@ -26,6 +26,7 @@ async fn account_and_chat(store: &Store) -> (String, String) {
         .expect("insert account");
     let chat_id = store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account.account_id.clone(),
             remote_chat_id: "remote-chat-1".to_owned(),
             kind: ChatKind::Direct,
@@ -479,6 +480,7 @@ async fn an_account_claims_only_its_own_due_rows() {
         .expect("insert second account");
     let chat_b = store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: other.account_id.clone(),
             remote_chat_id: "remote-chat-2".to_owned(),
             kind: ChatKind::Direct,
@@ -749,6 +751,7 @@ async fn vacuum_keeps_full_text_index_aligned() {
 async fn extra_chat(store: &Store, account_id: &str, remote: &str, activity: i64) -> String {
     store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account_id.to_owned(),
             remote_chat_id: remote.to_owned(),
             kind: ChatKind::Group,
@@ -921,6 +924,7 @@ async fn pinned_messages_are_listed_newest_first_without_deleted_ones() {
 
 fn topic(account_id: &str, remote: &str, parent: &str, activity: i64) -> ChatUpsert {
     ChatUpsert {
+        stickers_as_photos: false,
         account_id: account_id.to_owned(),
         remote_chat_id: remote.to_owned(),
         kind: ChatKind::Group,
@@ -940,6 +944,7 @@ async fn forum_topics_round_trip_list_newest_first_and_keep_their_parent() {
 
     store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account_id.clone(),
             remote_chat_id: "ch123".to_owned(),
             kind: ChatKind::Group,
@@ -988,6 +993,7 @@ async fn forum_topics_round_trip_list_newest_first_and_keep_their_parent() {
     // Sync re-upserts a topic without a parent: the stored parent is kept.
     store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account_id.clone(),
             remote_chat_id: "ch123/t45".to_owned(),
             kind: ChatKind::Group,
@@ -1011,6 +1017,7 @@ async fn forum_topics_round_trip_list_newest_first_and_keep_their_parent() {
     // A later sync that omits the forum flag does not clear it.
     store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account_id.clone(),
             remote_chat_id: "ch123".to_owned(),
             kind: ChatKind::Group,
@@ -1058,6 +1065,7 @@ async fn a_topic_message_is_found_through_its_forum_only() {
 
     store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account_id.clone(),
             remote_chat_id: "ch123".to_owned(),
             kind: ChatKind::Group,
@@ -1159,6 +1167,7 @@ async fn a_tag_write_stamps_the_set_and_only_tagged_chats_are_listed() {
             .expect("insert account");
         store
             .upsert_chat(ChatUpsert {
+                stickers_as_photos: false,
                 account_id: account.account_id.clone(),
                 remote_chat_id: "remote-chat-2".to_owned(),
                 kind: ChatKind::Group,
@@ -1228,6 +1237,7 @@ async fn media_thumbnails_refresh_on_insert_and_clear_independently() {
 
     let media_id = store
         .insert_media(NewMedia {
+            catalogue_sticker_id: None,
             account_id: account_id.clone(),
             remote_ref: "tg:photo-7".to_owned(),
             mime: Some("image/jpeg".to_owned()),
@@ -1265,6 +1275,7 @@ async fn media_thumbnails_refresh_on_insert_and_clear_independently() {
     // cache columns.
     let same = store
         .insert_media(NewMedia {
+            catalogue_sticker_id: None,
             account_id: account_id.clone(),
             remote_ref: "tg:photo-7".to_owned(),
             mime: None,
@@ -1296,6 +1307,7 @@ async fn media_thumbnails_refresh_on_insert_and_clear_independently() {
     // A row that has no network thumbnail keeps `None` through a re-sync that carries none.
     let doc = store
         .insert_media(NewMedia {
+            catalogue_sticker_id: None,
             account_id: account_id.clone(),
             remote_ref: "tg:doc-1".to_owned(),
             mime: Some("application/pdf".to_owned()),
@@ -1363,6 +1375,7 @@ async fn media_ids_for_account_returns_evicted_rows_too() {
         async move {
             store
                 .insert_media(NewMedia {
+                    catalogue_sticker_id: None,
                     account_id,
                     remote_ref: remote_ref.to_owned(),
                     mime: None,
@@ -1420,6 +1433,7 @@ async fn cached_media_returns_only_rows_with_something_on_disk() {
         async move {
             store
                 .insert_media(NewMedia {
+                    catalogue_sticker_id: None,
                     account_id,
                     remote_ref: remote_ref.to_owned(),
                     mime: None,
@@ -1622,6 +1636,7 @@ async fn archived_media_message(
 ) -> (String, String) {
     let chat_id = store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account_id.to_owned(),
             remote_chat_id: seed.remote_chat_id.to_owned(),
             kind: ChatKind::Group,
@@ -1636,6 +1651,7 @@ async fn archived_media_message(
         .expect("seed chat");
     let media_id = store
         .insert_media(NewMedia {
+            catalogue_sticker_id: None,
             account_id: account_id.to_owned(),
             remote_ref: seed.remote_ref.to_owned(),
             mime: Some("image/jpeg".to_owned()),
@@ -1771,6 +1787,7 @@ async fn chats_with_plain_e2ee_media_names_only_chats_the_repair_must_revisit() 
     // An avatar is named on the chat, not by a message, and is never in scope.
     let avatar_id = store
         .insert_media(NewMedia {
+            catalogue_sticker_id: None,
             account_id: account_id.clone(),
             remote_ref: "https://cdn.example/avatar.jpg".to_owned(),
             mime: Some("image/jpeg".to_owned()),
@@ -1799,6 +1816,7 @@ async fn chats_with_plain_e2ee_media_names_only_chats_the_repair_must_revisit() 
     .await;
     store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account_id.clone(),
             remote_chat_id: "e2ee:archive-avatar".to_owned(),
             kind: ChatKind::Group,

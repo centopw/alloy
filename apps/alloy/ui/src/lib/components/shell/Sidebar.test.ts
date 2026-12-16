@@ -106,6 +106,7 @@ const ROOM = {
   muted_until: null,
   pinned: false,
   parent_id: null,
+  stickers_as_photos: false,
   latest_event: null,
   tags: [],
 } as unknown as RoomSummary;

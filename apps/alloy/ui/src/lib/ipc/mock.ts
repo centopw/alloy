@@ -1982,6 +1982,14 @@ export class MockTransport implements Transport {
         };
       }
 
+      case 'ListStickers':
+      case 'SendSticker':
+      case 'SaveSticker':
+      case 'ImportSticker':
+      case 'RemoveSticker':
+      case 'ConvertSticker':
+        throw new MockEngineError('unavailable', 'stickers are not ready');
+
       default: {
         const unhandled: never = command;
         throw invalidArgument(`unhandled command ${JSON.stringify(unhandled)}`);

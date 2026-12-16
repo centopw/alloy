@@ -62,6 +62,7 @@ async fn seed_tagged_chat(engine: &AppEngine, tag_id: &str) -> String {
         .expect("insert account");
     let chat_id = store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account.account_id.clone(),
             remote_chat_id: "42".into(),
             kind: ChatKind::Direct,
@@ -103,6 +104,7 @@ async fn seed_untagged_chat(engine: &AppEngine) -> String {
         .expect("insert account");
     store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account.account_id.clone(),
             remote_chat_id: "42".into(),
             kind: ChatKind::Direct,

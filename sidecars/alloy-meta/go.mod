@@ -12,6 +12,7 @@ require (
 	go.mau.fi/mautrix-meta v0.2611.1-0.20261204034619-0896a5760af3
 	go.mau.fi/whatsmeow v0.0.0-20261116172437-19d61352436f
 	golang.org/x/crypto v0.60.0
+	golang.org/x/image v0.49.0
 	google.golang.org/protobuf v1.36.12
 	maunium.net/go/mautrix v0.33.1-0.20261202125714-450fe6fead9e
 	modernc.org/sqlite v1.44.3
@@ -57,8 +58,8 @@ require (
 	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4 // indirect
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	modernc.org/libc v1.67.6 // indirect

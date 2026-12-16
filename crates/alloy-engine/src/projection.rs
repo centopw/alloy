@@ -613,6 +613,7 @@ fn room_summary(
     let is_topic = chat.parent_remote_chat_id.is_some();
 
     RoomSummary {
+        stickers_as_photos: chat.stickers_as_photos,
         id: RoomId(chat.chat_id.clone()),
         account_id: AccountId(chat.account_id.clone()),
         network: convert::network_store_to_protocol(account.network),

@@ -233,6 +233,7 @@ fn measure_100mib_attachment_copy_and_1000_file_eviction_jitter() {
             .expect("store session");
         let chat_id = store
             .upsert_chat(ChatUpsert {
+                stickers_as_photos: false,
                 account_id: account.account_id.clone(),
                 remote_chat_id: "fake-chat-direct".to_string(),
                 kind: ChatKind::Direct,

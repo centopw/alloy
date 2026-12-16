@@ -95,6 +95,7 @@ pub struct AccountRuntime {
     /// keeps draining the same receiver.
     events: mpsc::Sender<ConnectorEvent>,
     wake: Arc<Notify>,
+    pub(crate) sticker_sync: Notify,
     /// Whether the connector's last reported state was `Offline`; see
     /// [`AccountRuntime::mark_connection_lost`].
     offline: AtomicBool,
@@ -187,6 +188,9 @@ impl AccountRuntime {
         // A failed runtime's channel is closed; its late reports must not overwrite the failure.
         if !from_failure && !terminal && self.has_failed() {
             return false;
+        }
+        if status == ConnectionStatusDto::Connected && current.as_ref() != Some(&status) {
+            self.sticker_sync.notify_one();
         }
         *current = Some(status.clone());
         ctx.sink.emit(EngineEvent::ConnectionStatus {
@@ -1281,6 +1285,7 @@ pub(crate) async fn start_with_connector_raw(
         connector: connector.clone(),
         events: sender.clone(),
         wake: Arc::new(Notify::new()),
+        sticker_sync: Notify::new(),
         offline: AtomicBool::new(false),
         status: Mutex::new(None),
         failed: AtomicBool::new(false),
@@ -1326,6 +1331,11 @@ pub(crate) async fn start_with_connector_raw(
         crate::outbox::run(ctx.clone(), runtime.clone()),
     );
 
+    runtime.spawn_supervised(
+        ctx,
+        "sticker sync",
+        crate::stickers::run(ctx.clone(), runtime.clone()),
+    );
     ctx.accounts.insert(runtime.clone()).await;
     if let Ok(accounts) = accounts_dto(ctx).await {
         ctx.sink.emit(EngineEvent::AccountsChanged { accounts });
@@ -1831,6 +1841,7 @@ mod tests {
                 &ctx,
                 &account.account_id,
                 RemoteChat {
+                    stickers_as_photos: false,
                     remote_chat_id: id.into(),
                     kind,
                     title: title.into(),

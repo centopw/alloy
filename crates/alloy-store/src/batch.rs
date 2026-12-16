@@ -13,10 +13,11 @@ use uuid::Uuid;
 
 use crate::Store;
 use crate::error::StoreError;
+use crate::media::upsert_media_cached;
 use crate::messages::{find_existing, insert_message, update_message};
 use crate::model::{
     BatchIngestOutcome, BatchMessageIngest, BatchSender, ChatKind, MirrorChatImport,
-    MirrorImportBatch, MirrorImportOutcome, MirrorMessageImport, MirrorReadMarkerImport, NewMedia,
+    MirrorImportBatch, MirrorImportOutcome, MirrorMessageImport, MirrorReadMarkerImport,
     NewMessage, SendState,
 };
 
@@ -388,42 +389,6 @@ fn ensure_chat_for_batch(
         pending_preview: None,
         unread_delta: 0,
     })
-}
-
-fn upsert_media_cached(conn: &Connection, media: &NewMedia) -> Result<String, StoreError> {
-    let mut stmt = conn.prepare_cached(
-        "INSERT INTO media
-             (media_id, account_id, remote_ref, mime, size_bytes, width, height,
-              duration_ms, file_name, thumbnail_ref, thumbnail_mime)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-         ON CONFLICT (account_id, remote_ref) DO UPDATE SET
-             mime = COALESCE(excluded.mime, media.mime),
-             size_bytes = COALESCE(excluded.size_bytes, media.size_bytes),
-             width = COALESCE(excluded.width, media.width),
-             height = COALESCE(excluded.height, media.height),
-             duration_ms = COALESCE(excluded.duration_ms, media.duration_ms),
-             file_name = COALESCE(excluded.file_name, media.file_name),
-             thumbnail_ref = COALESCE(excluded.thumbnail_ref, media.thumbnail_ref),
-             thumbnail_mime = COALESCE(excluded.thumbnail_mime, media.thumbnail_mime)
-         RETURNING media_id",
-    )?;
-    let media_id: String = stmt.query_row(
-        rusqlite::params![
-            Uuid::new_v4().to_string(),
-            media.account_id,
-            media.remote_ref,
-            media.mime,
-            media.size_bytes,
-            media.width,
-            media.height,
-            media.duration_ms,
-            media.file_name,
-            media.thumbnail_ref,
-            media.thumbnail_mime,
-        ],
-        |row| row.get(0),
-    )?;
-    Ok(media_id)
 }
 
 fn find_message_id_by_remote_cached(

@@ -633,6 +633,8 @@ pub struct TimelineItemPreview {
 /// One chat in the room list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct RoomSummary {
+    #[serde(default)]
+    pub stickers_as_photos: bool,
     pub id: RoomId,
     pub account_id: AccountId,
     pub network: Network,
@@ -1097,11 +1099,70 @@ pub struct SyncStatusReport {
     pub devices: Vec<DeviceDto>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum StickerFormatDto {
+    Static,
+    Lottie,
+    Video,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum StickerPackKindDto {
+    Saved,
+    TelegramFavourites,
+    TelegramSet,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StickerDto {
+    pub id: String,
+    pub pack_id: String,
+    pub emoji: Option<String>,
+    pub format: StickerFormatDto,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub media_id: Option<String>,
+    pub file_path: Option<String>,
+    pub converted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StickerPackDto {
+    pub id: String,
+    pub kind: StickerPackKindDto,
+    pub title: String,
+    pub stickers: Vec<StickerDto>,
+}
+
 // === Commands ===
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "action", content = "params")]
 pub enum EngineCommand {
+    ListStickers,
+    SendSticker {
+        room_id: RoomId,
+        sticker_id: String,
+        reply_to: Option<EventId>,
+        txn_id: Option<String>,
+    },
+    SaveSticker {
+        room_id: RoomId,
+        event_id: EventId,
+    },
+    ImportSticker {
+        file_path: String,
+    },
+    RemoveSticker {
+        sticker_id: String,
+    },
+    ConvertSticker {
+        sticker_id: String,
+        frame_paths: Vec<String>,
+        frame_ms: u32,
+    },
     // Accounts
     /// Lists every locally stored account, with its state and capabilities.
     ListAccounts,
@@ -1506,6 +1567,18 @@ pub enum EngineCommand {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", content = "payload")]
 pub enum EngineResponse {
+    Done,
+    StickersListed {
+        packs: Vec<StickerPackDto>,
+        recent: Vec<StickerDto>,
+    },
+    StickerSaved {
+        sticker: StickerDto,
+    },
+    StickerConverted {
+        sticker_id: String,
+        animated: bool,
+    },
     // Accounts
     AccountsList {
         accounts: Vec<Account>,
@@ -1942,6 +2015,7 @@ pub enum ConnectionStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", content = "payload")]
 pub enum EngineEvent {
+    StickersChanged,
     ConnectionStatus {
         account_id: AccountId,
         status: ConnectionStatus,
@@ -2229,6 +2303,7 @@ mod tests {
 
     fn sample_summary() -> RoomSummary {
         RoomSummary {
+            stickers_as_photos: false,
             id: RoomId("chat-1".into()),
             account_id: AccountId("acc-1".into()),
             network: Network::Telegram,
@@ -2425,5 +2500,54 @@ mod tests {
         let target = out_dir.join("protocol.ts");
         let _ = export_typescript_to_file(&target);
         let _ = std::fs::write(out_dir.join("pairing.ts"), pairing_typescript());
+    }
+
+    #[test]
+    fn send_sticker_round_trips() {
+        let wire = serde_json::json!({"action":"SendSticker","params":{
+            "room_id":"1","sticker_id":"2","reply_to":null,"txn_id":null
+        }});
+        let command: EngineCommand = serde_json::from_value(wire.clone()).unwrap();
+        assert!(matches!(
+            command,
+            EngineCommand::SendSticker { txn_id: None, .. }
+        ));
+        assert_eq!(serde_json::to_value(command).unwrap(), wire);
+    }
+
+    #[test]
+    fn old_room_defaults_to_native_stickers() {
+        let room:RoomSummary=serde_json::from_value(serde_json::json!({"id":"1","account_id":"2","network":"telegram","kind":"direct","is_direct":true,"unread_notifications":{"highlight_count":0,"notification_count":0},"pinned":false,"archived":false,"tags":[]})).unwrap();
+        assert!(!room.stickers_as_photos);
+    }
+
+    #[test]
+    fn sticker_wire_shapes() {
+        use serde_json::json;
+        fn check<T: serde::de::DeserializeOwned + serde::Serialize>(wire: serde_json::Value) {
+            let value = serde_json::from_value::<T>(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(value).unwrap(), wire);
+        }
+        for wire in [
+            json!({"action":"ListStickers"}),
+            json!({"action":"SaveSticker","params":{"room_id":"1","event_id":"2"}}),
+            json!({"action":"ImportSticker","params":{"file_path":"demo.webp"}}),
+            json!({"action":"RemoveSticker","params":{"sticker_id":"1"}}),
+            json!({"action":"ConvertSticker","params":{"sticker_id":"1","frame_paths":["1.png"],"frame_ms":50}}),
+            json!({"action":"SendSticker","params":{"room_id":"1","sticker_id":"2","reply_to":"3","txn_id":"4"}}),
+        ] {
+            check::<EngineCommand>(wire);
+        }
+        let sticker = json!({"id":"1","pack_id":"2","emoji":null,"format":"static","width":null,"height":null,"media_id":null,"file_path":"demo.webp","converted":false});
+        check::<EngineResponse>(
+            json!({"type":"StickersListed","payload":{"packs":[{"id":"2","kind":"saved","title":"Saved","stickers":[sticker]}],"recent":[sticker]}}),
+        );
+        check::<EngineResponse>(json!({"type":"StickerSaved","payload":{"sticker":sticker}}));
+        for animated in [false, true] {
+            check::<EngineResponse>(
+                json!({"type":"StickerConverted","payload":{"sticker_id":"1","animated":animated}}),
+            );
+        }
+        check::<EngineEvent>(json!({"type":"StickersChanged"}));
     }
 }

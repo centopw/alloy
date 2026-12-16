@@ -12,6 +12,7 @@ function room(id: string, patch: Partial<RoomSummary> = {}): RoomSummary {
     kind: 'group',
     is_direct: false,
     unread_notifications: { highlight_count: 0, notification_count: 0 },
+    stickers_as_photos: false,
     latest_event: null,
     pinned: false,
     pin_order: null,

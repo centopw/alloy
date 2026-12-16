@@ -42,6 +42,25 @@ impl GroupHandler for MediaHandler {
     ) -> Result<EngineResponse, EngineError> {
         let name = command_name(&cmd);
         match cmd {
+            EngineCommand::ListStickers => super::stickers::list(ctx).await,
+            EngineCommand::SendSticker {
+                room_id,
+                sticker_id,
+                reply_to,
+                txn_id,
+            } => super::stickers::send(ctx, room_id, sticker_id, reply_to, txn_id).await,
+            EngineCommand::SaveSticker { room_id, event_id } => {
+                super::stickers::save(ctx, room_id, event_id).await
+            }
+            EngineCommand::ImportSticker { file_path } => {
+                super::stickers::import(ctx, file_path).await
+            }
+            EngineCommand::RemoveSticker { sticker_id } => {
+                super::stickers::remove(ctx, sticker_id).await
+            }
+            EngineCommand::ConvertSticker { .. } => {
+                Err(EngineError::not_implemented("ConvertSticker"))
+            }
             // `kind` distinguishes thumbnails from full files. A thumbnail is its own cache entry
             // and its own network reference; when neither exists, or the fetch fails (an expired
             // preview URL), it falls back to the full file — never an error.
@@ -98,7 +117,7 @@ async fn get_media(
     Ok(EngineResponse::Media { path })
 }
 
-async fn full_path(
+pub(crate) async fn full_path(
     ctx: &EngineContext,
     record: &MediaRecord,
     mime: Option<&str>,
@@ -160,6 +179,7 @@ async fn cached_thumbnail(
     // `.jpg`, never `.mp4`.
     let mime = record.thumbnail_mime.as_deref().unwrap_or("image/jpeg");
     let media = MediaRef {
+        catalogue_sticker_id: None,
         remote_ref: thumbnail_ref.to_string(),
         mime: mime.to_string(),
         size_bytes: None,
@@ -417,6 +437,8 @@ async fn send_attachment(
         send_body: body,
         reply_to: None,
         txn_id,
+        sticker: None,
+        media_id: None,
         attachment: Some(OutboxAttachment {
             path: stored.to_string_lossy().into_owned(),
             mime: mime_type,
@@ -461,6 +483,8 @@ async fn send_voice(
         send_body: None,
         reply_to: None,
         txn_id,
+        sticker: None,
+        media_id: None,
         attachment: Some(OutboxAttachment {
             path: stored.to_string_lossy().into_owned(),
             mime,
@@ -539,7 +563,7 @@ async fn touch_if_file(path: PathBuf) -> bool {
 }
 
 /// Validates allowlist, existence, and file metadata on a blocking thread.
-async fn checked_file_metadata(
+pub(super) async fn checked_file_metadata(
     ctx: &EngineContext,
     file_path: String,
     require_regular_file: bool,
@@ -581,6 +605,7 @@ fn checked_file(ctx: &EngineContext, file_path: &str) -> Result<PathBuf, EngineE
 
 fn media_ref(record: &MediaRecord, mime: Option<&str>) -> MediaRef {
     MediaRef {
+        catalogue_sticker_id: None,
         remote_ref: record.remote_ref.clone(),
         mime: mime.unwrap_or("application/octet-stream").to_string(),
         size_bytes: record
@@ -713,6 +738,7 @@ mod tests {
             .expect("store session");
         let chat_id = store
             .upsert_chat(ChatUpsert {
+                stickers_as_photos: false,
                 account_id: account.account_id.clone(),
                 remote_chat_id: "fake-chat-direct".to_string(),
                 kind: StoreChatKind::Direct,
