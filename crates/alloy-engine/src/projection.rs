@@ -34,6 +34,7 @@ const MAX_ROOM_LIST: u32 = 500;
 const PAGE_MESSAGES: u32 = 50;
 /// Extra messages a live update reads, so a new message never pushes a loaded page out of view.
 const LIVE_SLACK: u32 = 50;
+const REOPEN_WINDOW: u32 = 200;
 const DAY_MILLIS: i64 = 86_400_000;
 
 /// A store mutation a projection must observe.
@@ -677,13 +678,14 @@ pub async fn subscribe_timeline(
     ctx: &EngineContext,
     room_id: &RoomId,
 ) -> Result<SubscriptionId, EngineError> {
-    subscribe_timeline_with(ctx, room_id, None).await
+    subscribe_timeline_with(ctx, room_id, None, None).await
 }
 
 /// [`subscribe_timeline`], with a hook the ordering test runs between the receiver and the query.
 pub async fn subscribe_timeline_with(
     ctx: &EngineContext,
     room_id: &RoomId,
+    oldest_event_id: Option<EventId>,
     hook: SnapshotHook,
 ) -> Result<SubscriptionId, EngineError> {
     let chat = ctx
@@ -696,7 +698,12 @@ pub async fn subscribe_timeline_with(
     // Take the receiver before reading the snapshot, for the reason `subscribe_room_list_with`
     // documents: a message written during the query must still arrive as a diff.
     let changes = ctx.bus.subscribe();
-    let items = query_timeline(ctx, &chat.chat_id, PAGE_MESSAGES).await?;
+    let limit = if oldest_event_id.is_some() {
+        REOPEN_WINDOW
+    } else {
+        PAGE_MESSAGES
+    };
+    let items = load_timeline(ctx, &chat, limit, oldest_event_id).await?;
     // See `subscribe_room_list_with`: the hook lands in the window between the snapshot and the
     // task's first poll, which is what the receiver taken above now covers.
     if let Some(hook) = hook {
@@ -832,16 +839,32 @@ pub async fn query_timeline(
         .await
         .map_err(map_store)?
         .ok_or_else(|| EngineError::not_found(format!("chat '{chat_id}'")))?;
+    load_timeline(ctx, &chat, limit, None).await
+}
+
+async fn load_timeline(
+    ctx: &EngineContext,
+    chat: &ChatRecord,
+    limit: u32,
+    oldest_event_id: Option<EventId>,
+) -> Result<Vec<TimelineItemDto>, EngineError> {
+    let chat_id = &chat.chat_id;
     let account = ctx
         .store
         .get_account(&chat.account_id)
         .await
         .map_err(map_store)?;
-    let records = ctx
+    let mut records = ctx
         .store
         .page_messages(chat_id, None, limit.max(1))
         .await
         .map_err(map_store)?;
+    // Trim newest-first records before mapping so the first retained day gets its divider.
+    if let Some(anchor) = oldest_event_id
+        && let Some(index) = records.iter().position(|row| row.message_id == anchor.0)
+    {
+        records.truncate(index + 1);
+    }
     map_messages(ctx, chat_id, records, account.as_ref()).await
 }
 

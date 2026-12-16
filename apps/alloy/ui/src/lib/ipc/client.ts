@@ -242,8 +242,8 @@ export class AlloyClient {
 
   // === Timeline ===
 
-  async subscribeTimeline(room_id: RoomId) {
-    return this.transport.invoke({ action: 'SubscribeTimeline', params: { room_id } });
+  async subscribeTimeline(room_id: RoomId, oldest_event_id: EventId | null = null) {
+    return this.transport.invoke({ action: 'SubscribeTimeline', params: { room_id, oldest_event_id } });
   }
 
   /** Aborts the timeline subscription of one chat and drops its cached timeline. */

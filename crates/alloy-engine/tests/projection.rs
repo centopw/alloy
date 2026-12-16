@@ -362,6 +362,68 @@ async fn a_chat_stored_while_the_room_list_snapshot_is_read_still_arrives() {
 }
 
 #[tokio::test]
+async fn reopen_includes_the_cached_anchor_up_to_200_messages() {
+    let harness = Harness::new().await;
+    let room = harness.add_chat("Reopen").await;
+    let mut ids = Vec::new();
+    for i in 0..205 {
+        ids.push(harness.add_message(&room, &i.to_string()).await.message_id);
+    }
+    // All timestamps tie, so the store breaks ties by message id.
+    ids.sort();
+    let mut events = harness.events();
+    for (anchor, start) in [(125, 125), (0, 5)] {
+        let id = alloy_protocol::EventId(ids[anchor].clone());
+        let sub = subscribe_timeline_with(&harness.ctx, &room, Some(id), None)
+            .await
+            .unwrap();
+        let EngineEvent::TimelineDiff {
+            subscription_id,
+            diff,
+            ..
+        } = events.recv().await.unwrap()
+        else {
+            panic!("expected timeline");
+        };
+        assert_eq!(subscription_id, sub);
+        let VectorDiffDto::Reset { values } = *diff else {
+            panic!("expected reset")
+        };
+        assert!(matches!(
+            values[0].content,
+            TimelineItemContent::DayDivider { .. }
+        ));
+        assert_eq!(
+            values[1..]
+                .iter()
+                .map(|row| row.internal_id.clone())
+                .collect::<Vec<_>>(),
+            ids[start..]
+        );
+        let window = harness.ctx.timelines.get(&room.0).await.unwrap();
+        assert_eq!(*window.items.lock().await, values);
+
+        // Replay the real same-day prepend, including the shared leading divider.
+        let mut replay = values;
+        assert_eq!(
+            paginate_backwards(&harness.ctx, &room, 2).await.unwrap(),
+            None
+        );
+        for index in 1..=2 {
+            let EngineEvent::TimelineDiff { diff, .. } = events.try_recv().expect("page diff")
+            else {
+                panic!("expected timeline");
+            };
+            assert!(matches!(*diff, VectorDiffDto::Insert { index: i, .. } if i == index));
+            apply_diffs(&mut replay, &[*diff]);
+        }
+        assert_eq!(replay[1].internal_id, ids[start - 2]);
+        assert_eq!(replay[2].internal_id, ids[start - 1]);
+        assert_eq!(*window.items.lock().await, replay);
+    }
+}
+
+#[tokio::test]
 async fn a_message_stored_while_the_timeline_snapshot_is_read_still_arrives() {
     let harness = Harness::new().await;
     let room = harness.add_chat("Ada Lovelace").await;
@@ -396,7 +458,7 @@ async fn a_message_stored_while_the_timeline_snapshot_is_read_still_arrives() {
         })
     }));
 
-    let subscription = subscribe_timeline_with(&harness.ctx, &room, hook)
+    let subscription = subscribe_timeline_with(&harness.ctx, &room, None, hook)
         .await
         .expect("open the timeline");
 
@@ -455,7 +517,7 @@ fn row(id: &'static str, value: u32) -> Row {
     Row { id, value }
 }
 
-fn apply_diffs(current: &mut Vec<Row>, diffs: &[VectorDiffDto<Row>]) {
+fn apply_diffs<T: Clone + std::fmt::Debug>(current: &mut Vec<T>, diffs: &[VectorDiffDto<T>]) {
     for diff in diffs {
         match diff {
             VectorDiffDto::Reset { values } => *current = values.clone(),

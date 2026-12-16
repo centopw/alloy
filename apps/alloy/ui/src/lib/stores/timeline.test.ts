@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { TimelineItemDto } from '$lib/generated';
+import type { EngineEvent, TimelineItemDto, VectorDiffDto } from '$lib/generated';
 import { timelineStore, findRowIndexByEventId, readersByEvent, selectedRows } from './timeline.svelte';
 
-const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), subscribe: vi.fn((_handler: (event: EngineEvent) => void) => () => {}) }));
 const uploads = vi.hoisted(() => ({ begin: vi.fn(), end: vi.fn() }));
-vi.mock('../ipc/index.js', () => ({
-  client: { invoke: ipc.invoke, subscribe: () => () => {}, unsubscribe: vi.fn().mockResolvedValue(undefined) },
-  applyDiff: vi.fn(),
+vi.mock('../ipc/index.js', async () => ({
+  client: { invoke: ipc.invoke, subscribe: ipc.subscribe, unsubscribe: vi.fn().mockResolvedValue(undefined) },
+  applyDiff: (await import('../ipc/client.js')).applyDiff,
 }));
 vi.mock('./rooms.svelte.js', () => ({ roomsStore: { markRead: vi.fn(), activeCapabilities: null } }));
 vi.mock('./uploads.svelte.js', () => ({ uploadsStore: { begin: uploads.begin, end: uploads.end } }));
@@ -321,4 +321,60 @@ describe('timelineStore.hasEvent and eventIds', () => {
 
     await timelineStore.close();
   });
+});
+
+it('applies delivery, reactions, removal and paging at engine indices after a cached reopen', async () => {
+  const room_id = 'cached-reopen';
+  const subscription_id = 'timeline';
+  const row = (id: string, timestamp_millis: number) => ({
+    internal_id: id, event_id: id, timestamp_millis, content: { kind: 'Text' },
+    send_state: { status: 'Sent', data: { event_id: id } },
+  }) as unknown as TimelineItemDto;
+  const [m1, m2, m3, m4, m5, m6] = Array.from({ length: 6 }, (_, i) => row(`m${i + 1}`, i + 1));
+  await timelineStore.close();
+  timelineStore.roomId = room_id;
+  timelineStore.items = [m1, m2, m3, m4];
+  timelineStore.reachedStart = true;
+  ipc.invoke.mockResolvedValueOnce({ type: 'TimelineSubscribed', payload: { subscription_id } });
+  await timelineStore.open(room_id);
+  expect(timelineStore.items).toEqual([m1, m2, m3, m4]);
+  const receive = ipc.subscribe.mock.lastCall![0];
+  const emit = (diff: VectorDiffDto<TimelineItemDto>) =>
+    receive({ type: 'TimelineDiff', payload: { subscription_id, room_id, diff } });
+  vi.useFakeTimers();
+  try {
+    emit({ type: 'Reset', content: { values: [m3, m4, m5, m6] } });
+    const sent = { ...row('new', 7), is_own: true };
+    const sending: TimelineItemDto = {
+      ...sent, send_state: { status: 'Sending', data: { transaction_id: 'txn' } },
+    };
+    emit({ type: 'Append', content: { values: [sending] } });
+    emit({ type: 'Set', content: { index: 4, value: sent } });
+    vi.runAllTimers();
+    expect(timelineStore.items).toEqual([m3, m4, m5, m6, sent]);
+    expect(timelineStore.items.at(-1)?.send_state.status).toBe('Sent');
+    expect(ipc.invoke).toHaveBeenCalledWith({
+      action: 'SubscribeTimeline', params: { room_id, oldest_event_id: 'm1' },
+    });
+    const reacted = { ...m5, reactions: [{ key: 'ok', count: 1, senders: ['a'], by_me: false }] };
+    emit({ type: 'Set', content: { index: 2, value: reacted } });
+    emit({ type: 'Remove', content: { index: 1 } });
+    vi.runAllTimers();
+    expect(timelineStore.items).toEqual([m3, reacted, m6, sent]);
+
+    ipc.invoke.mockResolvedValueOnce({ type: 'Paginated', payload: { reached_start: false } });
+    await timelineStore.loadOlder(2);
+    expect(ipc.invoke).toHaveBeenLastCalledWith({
+      action: 'PaginateBackwards', params: { room_id, count: 2 },
+    });
+    emit({ type: 'Insert', content: { index: 0, value: m1 } });
+    emit({ type: 'Insert', content: { index: 1, value: m2 } });
+    const edited = { ...m6, edited: true };
+    emit({ type: 'Set', content: { index: 4, value: edited } });
+    vi.runAllTimers();
+    expect(timelineStore.items).toEqual([m1, m2, m3, reacted, edited, sent]);
+  } finally {
+    vi.useRealTimers();
+    await timelineStore.close();
+  }
 });

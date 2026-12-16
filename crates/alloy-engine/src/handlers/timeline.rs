@@ -39,8 +39,13 @@ impl GroupHandler for TimelineHandler {
     ) -> Result<EngineResponse, EngineError> {
         let name = command_name(&cmd);
         match cmd {
-            EngineCommand::SubscribeTimeline { room_id } => {
-                let subscription_id = projection::subscribe_timeline(ctx, &room_id).await?;
+            EngineCommand::SubscribeTimeline {
+                room_id,
+                oldest_event_id,
+            } => {
+                let subscription_id =
+                    projection::subscribe_timeline_with(ctx, &room_id, oldest_event_id, None)
+                        .await?;
                 Ok(EngineResponse::TimelineSubscribed { subscription_id })
             }
             EngineCommand::CloseTimeline { room_id } => {

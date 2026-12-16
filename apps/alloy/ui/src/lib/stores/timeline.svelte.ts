@@ -148,39 +148,6 @@ export function lastOwnEventId(items: readonly TimelineItemDto[]): string | null
 }
 
 /**
- * A `Reset` replaces the window the engine sends, not necessarily everything the cache holds: the
- * cache can carry older history the reset does not cover. Keep cached items older than the reset
- * window, take the reset as authoritative for what it contains, and keep local echoes it has not
- * seen yet. Deduplicated by internal id, so reopening never doubles a row.
- */
-export function mergeTimelineReset(
-  cached: readonly TimelineItemDto[],
-  reset: readonly TimelineItemDto[]
-): TimelineItemDto[] {
-  // A day divider carries no event id either, so the kind is what tells it apart from an unsent
-  // message. Dividers belong to the window that generated them and the reset brings its own; an
-  // echo has to keep its place at the end.
-  const isVirtual = (i: TimelineItemDto) => i.content.kind === 'DayDivider';
-  const resetIds = new Set(reset.map((i) => i.event_id).filter((id): id is string => !!id));
-  // A reset normally opens with the day divider for its window, and virtual items carry no real
-  // timestamp. Measuring the window from that divider would make every cached message look newer
-  // than it and drop the history the cache exists to keep, so the window starts at the first event.
-  const firstResetTs = reset.find((i) => i.event_id)?.timestamp_millis ?? Number.POSITIVE_INFINITY;
-  const older = cached.filter(
-    (i) => i.event_id && !resetIds.has(i.event_id) && i.timestamp_millis < firstResetTs
-  );
-  const echoes = cached.filter((i) => !i.event_id && !isVirtual(i));
-  const seen = new Set<string>();
-  const out: TimelineItemDto[] = [];
-  for (const item of [...older, ...reset, ...echoes]) {
-    if (seen.has(item.internal_id)) continue;
-    seen.add(item.internal_id);
-    out.push(item);
-  }
-  return out;
-}
-
-/**
  * The pinned messages of a room, newest first: what `GetPinnedMessages` returned, corrected by the
  * loaded timeline rows. A loaded row is fresher than the fetched copy (edits, reactions), a loaded
  * row pinned after the fetch joins the list, and one unpinned since leaves it.
@@ -284,8 +251,6 @@ class TimelineStore {
   pendingScroll = $state<number | null>(null);
   /** Cached timelines by room, least recently used first. */
   private cache = new Map<string, CachedTimeline>();
-  /** The next diff for the open room is its first `Reset`, which merges rather than clears. */
-  private awaitingReset = false;
 
   /** Open a room (closing the previous one). Pass null to just close. */
   async open(roomId: string | null) {
@@ -314,16 +279,18 @@ class TimelineStore {
       this.pendingScroll = null;
       this.loading = true;
     }
-    this.awaitingReset = true;
+    const oldestEventId = cached?.items.find((item) => item.event_id)?.event_id ?? null;
     const batcher = new FrameBatcher<TimelineDiffEvent>((events) => {
       for (const e of events) {
         if (e.payload.room_id !== roomId) continue;
         const diff = e.payload.diff;
         if (diff.type === 'Reset') {
-          this.items = this.awaitingReset
-            ? mergeTimelineReset(this.items, diff.content.values)
-            : diff.content.values;
-          this.awaitingReset = false;
+          // Every later index refers to exactly this window, including day dividers.
+          this.items = diff.content.values;
+          if (oldestEventId && !this.items.some((item) => item.event_id === oldestEventId)) {
+            this.reachedStart = false;
+            this.historyLimit = null;
+          }
         } else {
           applyDiff(this.items, diff);
         }
@@ -343,7 +310,13 @@ class TimelineStore {
     );
     try {
       const res = expect(
-        await client.invoke({ action: 'SubscribeTimeline', params: { room_id: roomId } }),
+        await client.invoke({
+          action: 'SubscribeTimeline',
+          params: {
+            room_id: roomId,
+            oldest_event_id: oldestEventId,
+          },
+        }),
         'TimelineSubscribed'
       );
       sub.attach(res.payload.subscription_id);
@@ -367,7 +340,6 @@ class TimelineStore {
     this.items = [];
     this.lastReaders = undefined;
     this.roomId = null;
-    this.awaitingReset = false;
     this.scrollTop = 0;
     this.reachedStart = false;
     this.historyLimit = null;

@@ -1390,6 +1390,8 @@ pub enum EngineCommand {
     /// Starts the timeline stream of one chat.
     SubscribeTimeline {
         room_id: RoomId,
+        /// Oldest cached event to include in the initial window.
+        oldest_event_id: Option<EventId>,
     },
     /// Aborts the timeline subscription of one chat and drops its cached timeline. Best-effort: the
     /// next subscription replays a full `Reset`.

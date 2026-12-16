@@ -174,6 +174,7 @@ async fn subscribe_room_list(engine: &AppEngine) -> SubscriptionId {
 async fn subscribe_timeline(engine: &AppEngine, room_id: &RoomId) -> SubscriptionId {
     match engine
         .handle(EngineCommand::SubscribeTimeline {
+            oldest_event_id: None,
             room_id: room_id.clone(),
         })
         .await

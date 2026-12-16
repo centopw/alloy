@@ -503,6 +503,8 @@ export type EngineCommand =
 /**  Starts the timeline stream of one chat. */
 { action: "SubscribeTimeline"; params: {
 	room_id: RoomId,
+	/**  Oldest cached event to include in the initial window. */
+	oldest_event_id: EventId | null,
 } } | 
 /**
  *  Aborts the timeline subscription of one chat and drops its cached timeline. Best-effort: the
