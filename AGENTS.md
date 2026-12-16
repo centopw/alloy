@@ -17,3 +17,12 @@ Architecture facts every change must respect:
 6. Final report: files changed, exact commands and real output, the commit SHA(s), anything incomplete. Each commit carries `Refs #<N>`; a change set that spans your area and someone else's is committed by its author with the other's lines named in the commit body.
 7. No iOS work (decision D10). Targets: macOS/Windows/Linux + Android.
 8. UI work must follow `docs/decisions/0001-ui-visual-language.md` (no emoji/decorative icons, toggle theme switch, per-user name colors, Telegram-style bubbles).
+9. **Tests start from real use, not the happy path.** Before writing the passing case, write the tests for the conditions below that your change can meet, watch them fail or prove they hold, and only then call the work done. A change tested only with tidy input, a live connection and one of everything is not done. A reviewer rejects it.
+   - **Connection:** the network drops mid-send, mid-upload, mid-download and mid-sync; a request times out; the connection comes back halfway through; rate limits (`FLOOD_WAIT`, Messenger throttling); the same event arrives twice or out of order; the server answers with an error or a partial result.
+   - **Size:** chat, group, pack and file names of 255+ characters, with no spaces, emoji, combining marks, right-to-left text and zero-width characters; messages of 4,096+ characters, a single 10,000-character word, hundreds of lines; empty input; 0-byte and very large files.
+   - **Volume and long sessions:** thousands of chats, tens of thousands of messages in one chat, hundreds of sticker packs; rapid repeats (double-click, key held down, tap spam); several accounts; hours of use, scrolling back and forth. Memory and handles must stay bounded across thousands of mount/unmount or open/close cycles.
+   - **State:** the app quits or crashes mid-operation (in-flight outbox rows, `.part` files); rows and JSON written by older versions; two operations on the same thing at once; logout or account removal while work is in flight; a full disk or unwritable folder; a cache file evicted under you.
+   - **Bad input:** corrupt or truncated media; a file whose extension lies about its type; network payloads missing optional fields.
+   - **UI:** a 390 px phone width and a very wide window; long Vietnamese strings; large text; reduced motion; keyboard only; a screen reader name for every control.
+
+   Name the conditions you covered, and the ones that cannot apply, in your final report.
