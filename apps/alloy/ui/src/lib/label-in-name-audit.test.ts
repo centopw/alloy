@@ -26,7 +26,7 @@ const ALLOWLIST: Record<string, string> = {
     'aria-label matches visible {opt.label} identically',
   'components/common/Select.svelte:112':
     'aria-label includes both field label and visible {selectedLabel}',
-  'components/composer/Composer.svelte:1108':
+  'components/composer/Composer.svelte:1165':
     'attachment preview aria-label includes fallback visible {item.name}',
   'components/settings/controls/SettingQuickReactions.svelte:38':
     'emoji-only quick-reaction glyph button; aria-label names the slot',

@@ -211,15 +211,23 @@ describe('composer list editing', () => {
     unmount(component);
   });
 
-  it('leaves Tab untouched outside list lines so focus movement is never trapped', () => {
+  it('lets Tab leave an empty field or a draft once after Escape', async () => {
     const { target, component } = render();
     const textarea = target.querySelector<HTMLTextAreaElement>('textarea')!;
-
+    textarea.focus();
+    expect(pressKey(textarea, 'Tab').defaultPrevented).toBe(false);
     typeText(textarea, 'hello world', 5, 5);
-    const tab = pressKey(textarea, 'Tab');
-    expect(tab.defaultPrevented).toBe(false);
-    expect(textarea.value).toBe('hello world');
-
+    pressKey(textarea, 'Escape');
+    expect(pressKey(textarea, 'Tab').defaultPrevented).toBe(false);
+    expect(pressKey(textarea, 'Tab').defaultPrevented).toBe(true);
+    await settle();
+    expect(textarea.value).toBe('  hello world');
+    expect(textarea.selectionStart).toBe(7);
+    expect(document.activeElement).toBe(textarea);
+    pressKey(textarea, 'Escape');
+    pressKey(textarea, 'ArrowRight');
+    expect(pressKey(textarea, 'Tab').defaultPrevented).toBe(true);
+    await settle();
     unmount(component);
   });
 

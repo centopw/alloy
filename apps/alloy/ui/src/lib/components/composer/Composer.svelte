@@ -64,7 +64,7 @@
   import AttachmentPreview from './AttachmentPreview.svelte';
   import FormatToolbar from './FormatToolbar.svelte';
   import { wrapKindForKey, wrapSelection, type WrapKind, type WrapResult } from '$lib/content/markdownWrap';
-  import { continueList, indentListLines, toggleListLines, type ListKind } from '$lib/content/listEdit';
+  import { continueList, indentLines, toggleListLines, type ListKind } from '$lib/content/listEdit';
   import { Button, Modal, TextField } from '../common';
 
   import { t } from '$lib/i18n';
@@ -196,39 +196,92 @@
     void applyEdit(r);
   }
 
-  function onIndentList(direction: 'indent' | 'outdent') {
+  function onIndent(direction: 'indent' | 'outdent') {
     if (!field) return;
-    const r = indentListLines(text, field.selectionStart, field.selectionEnd, direction);
+    const r = indentLines(text, field.selectionStart, field.selectionEnd, direction);
     if (r) void applyEdit(r);
     else field.focus();
   }
 
+  let dock: DOMRect | undefined;
+  let animations: Animation[] = [];
+  let closing = false;
+  let collapseSelection = { start: 0, end: 0 };
+
+  function cancelMotion() {
+    for (const animation of animations) animation.cancel();
+    animations = [];
+    closing = false;
+  }
+
+  function animateEditor(opening: boolean) {
+    if (!surface?.animate || !dock || !field) return;
+    const tokens = getComputedStyle(document.documentElement);
+    const duration = parseFloat(tokens.getPropertyValue(
+      opening ? '--alloy-motion-duration-slow' : '--alloy-motion-duration-normal'
+    ));
+    if (!duration) return;
+    const easing = tokens.getPropertyValue(
+      opening ? '--alloy-motion-easing-enter' : '--alloy-motion-easing-ease-in-out'
+    ).trim() || 'linear';
+    const box = surface.getBoundingClientRect();
+    const radius = getComputedStyle(surface).borderBottomLeftRadius || '0px';
+    const edges = [dock.top - box.top, box.right - dock.right, box.bottom - dock.bottom, dock.left - box.left];
+    const inset = `inset(${edges.join('px ')}px round ${radius})`;
+    const full = `inset(0 round ${radius})`;
+    const options = { duration, easing };
+    const clip = surface.animate({ clipPath: opening ? [inset, full] : [full, inset] }, options);
+    animations = [clip];
+    for (const child of surface.querySelectorAll('.expanded-toolbar, textarea')) {
+      animations.push(child.animate({ opacity: opening ? [0.6, 1] : [1, 0.6] }, options));
+    }
+    // Interrupted clips and fades reject their finished promises.
+    for (const animation of animations) void animation.finished.catch(() => {});
+    return clip;
+  }
+
   function openExpanded() {
-    if (recording || expanded) return;
+    if (recording || (expanded && !closing)) return;
+    cancelMotion();
+    if (!expanded) dock = field?.parentElement?.getBoundingClientRect();
     const start = field?.selectionStart ?? text.length;
     const end = field?.selectionEnd ?? text.length;
     formatOpen = false;
     expanded = true;
     void tick().then(() => {
-      if (!field) return;
+      if (!field || !expanded || closing) return;
       field.style.height = '';
       field.focus();
       field.setSelectionRange(start, end);
+      animateEditor(true);
     });
   }
 
   function collapseEditor() {
-    if (!expanded) return;
-    const start = field?.selectionStart ?? text.length;
-    const end = field?.selectionEnd ?? text.length;
+    if (!expanded || closing) return;
+    cancelMotion();
+    collapseSelection = { start: field?.selectionStart ?? text.length, end: field?.selectionEnd ?? text.length };
+    const clip = animateEditor(false);
+    if (!clip) return finishCollapse();
+    closing = true;
+    void clip.finished.then(() => {
+      if (animations[0] === clip) finishCollapse();
+    }, () => {}); // A new toggle cancelled this collapse.
+  }
+
+  function finishCollapse() {
     expanded = false;
     void tick().then(() => {
       if (!field) return;
       resize();
       field.focus();
-      field.setSelectionRange(start, end);
+      field.setSelectionRange(collapseSelection.start, collapseSelection.end);
     });
   }
+
+  $effect(() => {
+    if (expanded) return cancelMotion;
+  });
 
   // On phones the expanded editor is a full-screen sheet, so system Back collapses it.
   $effect(() => {
@@ -722,7 +775,10 @@
     void tick().then(() => field?.focus());
   }
 
+  let leaveOnTab = false;
   function onKeydown(e: KeyboardEvent) {
+    const leave = leaveOnTab;
+    leaveOnTab = false;
     // Staged attachments take Enter (phones keep Enter for newlines and use the Send button).
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && staged.length > 0 && !pickerOpen && !viewport.isPhone) {
       e.preventDefault();
@@ -732,7 +788,7 @@
     // Ctrl/Cmd+Shift+E toggles the expanded editor.
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && !e.isComposing && e.key.toLowerCase() === 'e') {
       e.preventDefault();
-      if (expanded) collapseEditor();
+      if (expanded && !closing) collapseEditor();
       else openExpanded();
       return;
     }
@@ -785,9 +841,8 @@
         return;
       }
     }
-    // Tab / Shift+Tab indents or outdents list lines; outside lists (and Shift+Tab at level 0) Tab moves focus normally.
-    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && field) {
-      const edit = indentListLines(text, field.selectionStart, field.selectionEnd, e.shiftKey ? 'outdent' : 'indent');
+    if (e.key === 'Tab' && text && !leave && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && field) {
+      const edit = indentLines(text, field.selectionStart, field.selectionEnd, e.shiftKey ? 'outdent' : 'indent');
       if (edit) {
         e.preventDefault();
         void applyEdit(edit);
@@ -814,6 +869,7 @@
       if (emojiPicker.isOpen) emojiPicker.close();
       else if (expanded) collapseEditor();
       else if (replying || editing) cancelActiveCompose();
+      else if (!e.isComposing && !contextMenu.isOpen && !linkOpen && !previewOpen) leaveOnTab = true;
     }
   }
 
@@ -831,7 +887,8 @@
     }
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') {
       e.preventDefault();
-      collapseEditor();
+      if (closing) openExpanded();
+      else collapseEditor();
     }
   }
 
@@ -1017,7 +1074,7 @@
             data-tooltip={t('composer-list-indent')}
             data-shortcut="Tab"
             onpointerdown={(e) => e.preventDefault()}
-            onclick={() => onIndentList('indent')}
+            onclick={() => onIndent('indent')}
           >
             <Icon icon={ListIndentIncrease} size={16} />
           </button>
@@ -1028,7 +1085,7 @@
             data-tooltip={t('composer-list-outdent')}
             data-shortcut="Shift+Tab"
             onpointerdown={(e) => e.preventDefault()}
-            onclick={() => onIndentList('outdent')}
+            onclick={() => onIndent('outdent')}
           >
             <Icon icon={ListIndentDecrease} size={16} />
           </button>
@@ -1161,7 +1218,9 @@
         </button>
       {/if}
 
+      <span hidden id="{pickerId}-tab">{expanded ? t('composer-expanded-tab-hint') : t('composer-tab-hint')}</span>
       <textarea
+        aria-describedby="{pickerId}-tab"
         bind:this={field}
         bind:value={text}
         rows="1"
@@ -1178,6 +1237,7 @@
         onselect={syncSelection}
         onpointerup={syncSelection}
         onblur={() => {
+          leaveOnTab = false;
           mention = null;
           selected = false;
         }}
@@ -1298,7 +1358,7 @@
        exactly as wide as the chat card above. Phones restore the rail below. */
     padding: 0;
     background: transparent;
-    transition: background var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
+    transition: background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
   }
   .composer.expanded {
     position: static;
@@ -1561,11 +1621,17 @@
     height: 1px;
     background: var(--alloy-focus-ring-quiet);
     opacity: 0;
+    transform: scaleX(0);
     pointer-events: none;
-    transition: opacity var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
+    transition-property: transform, opacity;
+    transition-duration: var(--alloy-motion-duration-fast);
+    transition-timing-function: var(--alloy-motion-easing-ease-in-out);
   }
   .composer:not(.expanded) .field:focus-within::after {
     opacity: 1;
+    transform: scaleX(1);
+    transition-duration: var(--alloy-motion-duration-normal);
+    transition-timing-function: var(--alloy-motion-easing-enter);
   }
   /* Multi-line text pins controls to the bottom line without shifting the row's padding. */
   .field.multiline {
@@ -1662,15 +1728,17 @@
     flex: none;
     background: var(--alloy-color-accent-fill);
     color: var(--alloy-color-text-on-accent);
-    transition:
-      filter var(--alloy-motion-duration-fast) ease,
-      scale var(--alloy-motion-duration-fast) ease;
+  }
+  .round, .tool-btn, .toolbar-circle, .send {
+    transition-property: color, background-color, transform;
+    transition-duration: var(--alloy-motion-duration-fast);
+    transition-timing-function: var(--alloy-motion-easing-ease-in-out);
   }
   .send:hover:not(:disabled) {
     filter: brightness(1.08);
   }
   .send:active:not(:disabled) {
-    scale: 0.94;
+    transform: scale(0.94);
   }
   .send:disabled {
     background: transparent;
@@ -1693,7 +1761,7 @@
       border-top: 1px solid var(--alloy-color-border-hairline);
       transition:
         border-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
-        background var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
+        background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
     }
     .composer:not(.expanded):has(.field:focus-within) {
       border-top-color: var(--alloy-focus-ring-quiet);
@@ -1710,9 +1778,7 @@
     .composer:not(.expanded) .field {
       padding: var(--alloy-spacing-scale-1) 0;
     }
-    .composer:not(.expanded) .field::after {
-      display: none;
-    }
+
     .composer:not(.expanded) .banner-icon {
       width: 44px;
     }
