@@ -10,6 +10,19 @@ globalThis.ResizeObserver ??= class {
   disconnect() {}
 } as unknown as typeof ResizeObserver;
 
+window.matchMedia ??= (() => ({
+  matches: false,
+  media: '',
+  onchange: null,
+  addListener() {},
+  removeListener() {},
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent: () => false,
+})) as unknown as typeof window.matchMedia;
+
+HTMLElement.prototype.scrollIntoView ??= () => {};
+
 vi.mock('$lib/ipc', () => ({
   client: { invoke: vi.fn(async () => ({ accounts: [] })) },
   applyDiff: vi.fn(),
@@ -95,6 +108,7 @@ vi.mock('$lib/stores/viewport.svelte', () => ({ viewport: { isPhone: false } }))
 import { layout, LAYOUT_LIMITS, SIDEBAR_RAIL_WIDTH } from '$lib/stores/layout.svelte';
 import { roomsStore } from '$lib/stores/rooms.svelte';
 import { timelineStore } from '$lib/stores/timeline.svelte';
+import { ui } from '$lib/stores/ui.svelte';
 import { uploadsStore } from '$lib/stores/uploads.svelte';
 import { viewport } from '$lib/stores/viewport.svelte';
 import AdaptiveShell from './AdaptiveShell.svelte';
@@ -140,6 +154,7 @@ beforeEach(() => {
   roomsStore.accountFilter = null;
   roomsStore.query = '';
   layout.reset();
+  ui.closeRoomInfo();
   (viewport as { isPhone: boolean }).isPhone = false;
 });
 
@@ -234,7 +249,7 @@ describe('AdaptiveShell collapsed sidebar rail', () => {
 });
 
 describe('AdaptiveShell conversation card and composer placement', () => {
-  it('places the composer and upload strip outside the desktop .chat card, while keeping header and timeline inside', () => {
+  it('places header, timeline, upload strip and composer inside the desktop .chat card with the composer as its last row', () => {
     roomsStore.activeRoomId = ROOM.id;
     vi.spyOn(uploadsStore, 'inRoom').mockReturnValue([
       { txnId: 'u-1', roomId: ROOM.id, name: 'diagram.png', sent: 50, total: 100 },
@@ -242,26 +257,27 @@ describe('AdaptiveShell conversation card and composer placement', () => {
     const { target } = renderShell(1280);
 
     const pane = target.querySelector<HTMLElement>('#conversation')!;
-    const card = target.querySelector<HTMLElement>('.chat')!;
-    const dock = pane.querySelector<HTMLElement>('.composer-dock');
-    const uploads = dock?.querySelector<HTMLElement>('.uploads') ?? null;
-    const composer = dock?.querySelector<HTMLElement>('.composer') ?? null;
-    const composerField = dock?.querySelector<HTMLElement>('[data-composer-field]') ?? null;
+    const card = pane.querySelector<HTMLElement>('.chat')!;
+    const conversation = card.querySelector<HTMLElement>('.conversation')!;
+    const header = card.querySelector<HTMLElement>('header.head');
+    const timeline = card.querySelector<HTMLElement>('section.timeline');
+    const uploads = card.querySelector<HTMLElement>('.uploads');
+    const composer = card.querySelector<HTMLElement>('.composer');
+    const composerField = card.querySelector<HTMLElement>('[data-composer-field]');
 
-    expect(card.querySelector('header.head')).not.toBeNull();
-    expect(card.querySelector('section.timeline')).not.toBeNull();
-    expect(card.querySelector('.uploads')).toBeNull();
-    expect(card.querySelector('[data-composer-field]')).toBeNull();
-    expect(dock).not.toBeNull();
+    expect(header).not.toBeNull();
+    expect(timeline).not.toBeNull();
     expect(uploads).not.toBeNull();
     expect(composer).not.toBeNull();
     expect(composerField).not.toBeNull();
-    // Card sits before the composer dock in document order, with uploads above the composer.
-    expect(card.compareDocumentPosition(dock!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(pane.querySelector('.composer-dock')).toBeNull();
+    // Composer is the card's last row, following timeline and uploads in document order.
+    expect(conversation.lastElementChild).toBe(composer);
+    expect(timeline!.compareDocumentPosition(uploads!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(uploads!.compareDocumentPosition(composer!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('keeps the composer inside the conversation pane on phones when a chat is opened', () => {
+  it('keeps the composer inside .chat as its last row on phones when a chat is opened', () => {
     (viewport as { isPhone: boolean }).isPhone = true;
     const { target } = renderShell(390);
 
@@ -270,15 +286,65 @@ describe('AdaptiveShell conversation card and composer placement', () => {
     flushSync();
 
     const shell = target.querySelector<HTMLElement>('.shell')!;
-    const pane = target.querySelector<HTMLElement>('#conversation')!;
-    const card = pane.querySelector<HTMLElement>('.chat')!;
-    const composerField = pane.querySelector<HTMLElement>('[data-composer-field]');
+    const card = target.querySelector<HTMLElement>('#conversation .chat')!;
+    const conversation = card.querySelector<HTMLElement>('.conversation')!;
+    const composer = card.querySelector<HTMLElement>('.composer');
     expect(shell.dataset.layout).toBe('narrow');
     expect(shell.dataset.pane).toBe('chat');
-    expect(pane.querySelector('header.head')).not.toBeNull();
-    expect(pane.querySelector('section.timeline')).not.toBeNull();
-    expect(composerField).not.toBeNull();
-    expect(card.compareDocumentPosition(composerField!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(card.querySelector('header.head')).not.toBeNull();
+    expect(card.querySelector('section.timeline')).not.toBeNull();
+    expect(card.querySelector('[data-composer-field]')).not.toBeNull();
+    expect(conversation.lastElementChild).toBe(composer);
+  });
+
+  it('mounts the details column and its resize handle beside the conversation on wide desktop, and switches to overlay on medium', () => {
+    roomsStore.activeRoomId = ROOM.id;
+    const { target } = renderShell(1280);
+    const shell = target.querySelector<HTMLElement>('.shell')!;
+    expect(shell.dataset.side).toBe('none');
+    expect(target.querySelector('.side')).toBeNull();
+    expect(target.querySelector('.split-details')).toBeNull();
+
+    ui.openRoomInfo('info');
+    flushSync();
+
+    expect(shell.dataset.side).toBe('column');
+    const pane = target.querySelector<HTMLElement>('#conversation')!;
+    const split = target.querySelector<HTMLElement>('.split-details');
+    const side = target.querySelector<HTMLElement>('.side');
+    expect(split).not.toBeNull();
+    expect(side).not.toBeNull();
+    expect(pane.compareDocumentPosition(split!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(split!.compareDocumentPosition(side!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // Narrowing into the medium breakpoint turns details into an overlay without a column splitter.
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1000 });
+    window.dispatchEvent(new Event('resize'));
+    flushSync();
+    expect(shell.dataset.layout).toBe('medium');
+    expect(shell.dataset.side).toBe('overlay');
+    expect(target.querySelector('.split-details')).toBeNull();
+    expect(target.querySelector('.side')).not.toBeNull();
+  });
+
+  it('keeps the topics rail beside the conversation inside .chat with the composer as the conversation last row', () => {
+    const forum = { ...ROOM, id: 'forum-1', name: 'Engineering Forum', is_forum: true } as unknown as RoomSummary;
+    const topic = { ...ROOM, id: 'topic-1', name: 'Build Pipeline', parent_id: 'forum-1', is_forum: false } as unknown as RoomSummary;
+    roomsStore.rooms = [forum, topic];
+    roomsStore.activeRoomId = topic.id;
+    const { target } = renderShell(1280);
+
+    const pane = target.querySelector<HTMLElement>('#conversation')!;
+    const card = pane.querySelector<HTMLElement>('.chat')!;
+    const rail = card.querySelector<HTMLElement>('nav.rail');
+    const conversation = card.querySelector<HTMLElement>('.conversation')!;
+    const composer = conversation.querySelector<HTMLElement>('.composer');
+
+    expect(pane.classList.contains('with-topics-rail')).toBe(true);
+    expect(rail).not.toBeNull();
+    expect(composer).not.toBeNull();
+    expect(conversation.lastElementChild).toBe(composer);
+    expect(rail!.compareDocumentPosition(conversation) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('omits the composer for a forum container with no topic', () => {

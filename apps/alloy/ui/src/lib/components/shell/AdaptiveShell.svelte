@@ -477,6 +477,8 @@
             {/if}
           {:else}
             <Timeline roomId={activeId} title={roomTitle(active)} isDirect={active.is_direct} />
+            <UploadStrip roomId={activeId} />
+            <Composer roomId={activeId} />
           {/if}
         </div>
       {:else}
@@ -486,12 +488,6 @@
         <InboxStart onjump={() => (paletteOpen = true)} onpick={pick} />
       {/if}
     </div>
-    {#if composerOpen && activeId}
-      <div class="composer-dock">
-        <UploadStrip roomId={activeId} />
-        <Composer roomId={activeId} />
-      </div>
-    {/if}
   </main>
 
   {#if infoMode === 'column'}
@@ -687,14 +683,13 @@
     overflow: hidden;
   }
 
-  /* Conversation pane: frames the inset chat card above and the composer below on the window
-     chrome. Owns the shared rail variables and the positioning anchor for an expanded composer
-     growing over the card's message area and dock. */
+  /* Conversation pane: frames the single inset chat card (header, messages and unboxed composer
+     row) on the window chrome. Owns the shared rail variables and the positioning anchor for an
+     expanded composer growing over the card's message area. */
   .chat-pane {
     position: relative;
     display: flex;
     flex-direction: column;
-    gap: var(--alloy-spacing-scale-2);
     min-width: 0;
     min-height: 0;
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) 0;
@@ -702,10 +697,10 @@
     /* One vertical rail per conversation: the chat header, the pinned bar, the composer and the
        message bubbles all start at the same inset (the gutter plus the row's own padding). */
     --conversation-rail: calc(var(--alloy-layout-gutter) + var(--alloy-layout-row-pad-x));
-    /* Top padding of the forum rail; only a chat at the window edge under an overlay title bar
-       has to clear the traffic lights, and that scope raises it below. */
+    /* Top padding of the vertical forum rail on desktop; narrow windows stack the rail horizontally
+       and reserve overlay title-bar clearance on `.chat-pane` itself. */
     --chat-rail-lead: var(--alloy-spacing-scale-2);
-    /* Bounds for an expanded composer anchored to `.chat-pane` covering the card's message area. */
+    /* Bounds for an expanded composer anchored to `.chat-pane` covering the card below the header. */
     --alloy-composer-expand-top: calc(var(--alloy-spacing-scale-2) + var(--alloy-layout-header-height) + 1px);
     --alloy-composer-expand-right: var(--alloy-spacing-scale-2);
     --alloy-composer-expand-bottom: var(--alloy-spacing-scale-2);
@@ -740,12 +735,6 @@
     min-width: 0;
     min-height: 0;
     overflow: hidden;
-  }
-  /* Sits below the chat card on the window background, aligned to the card's left and right edges.
-     Stays static so an expanded composer inside it positions against `.chat-pane`. */
-  .composer-dock {
-    flex: none;
-    min-width: 0;
   }
   /* macOS overlay title bar: the empty pane has no header, so this strip keeps the window draggable
      and the lights over empty space. Other platforms keep their native title bar. */
@@ -822,15 +811,19 @@
     border-radius: 0;
     box-shadow: none;
   }
-  /* Phones get the roomier phone gutter back and stay full-bleed (no desktop card inset). */
+  /* Phones get the roomier phone gutter back and stay full-bleed with square corners (no desktop
+     card inset). On narrow non-fullscreen macOS windows (680-899px) the sidebar is hidden, so
+     reserve top clearance for the overlay traffic lights (0px on phones, fullscreen, and other
+     platforms). */
   .shell[data-layout='narrow'] .chat-pane {
-    padding: 0;
-    gap: 0;
+    padding: calc(var(--alloy-titlebar-lights-inset) / 2) 0 0;
     background: var(--alloy-chat-surface);
     --alloy-layout-gutter: var(--alloy-spacing-scale-4);
     /* The phone rail is the gutter itself: rows are full-bleed, so their own padding lands here. */
     --conversation-rail: var(--alloy-layout-gutter);
-    --alloy-composer-expand-top: var(--alloy-layout-header-height);
+    --alloy-composer-expand-top: calc(
+      var(--alloy-layout-header-height) + var(--alloy-titlebar-lights-inset) / 2
+    );
     --alloy-composer-expand-right: 0px;
     --alloy-composer-expand-bottom: 0px;
     --alloy-composer-expand-left: 0px;
@@ -871,7 +864,8 @@
     border-radius: 0;
     background: var(--alloy-glass-fill-strong);
     box-shadow: none;
-    padding: var(--alloy-safe-area-top) var(--alloy-safe-area-right) 0 var(--alloy-safe-area-left);
+    padding: max(var(--alloy-safe-area-top), calc(var(--alloy-titlebar-lights-inset) / 2))
+      var(--alloy-safe-area-right) 0 var(--alloy-safe-area-left);
     animation: alloy-panel-in var(--alloy-motion-duration-normal) ease-out;
   }
   @keyframes alloy-panel-in {

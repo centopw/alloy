@@ -948,7 +948,7 @@
   class:dropped={dropActive}
 >
   {#if expanded}
-    <!-- Holds the dock height in flow so the chat card above does not jump while expanded. -->
+    <!-- Holds the composer row height in flow so the timeline above does not jump while expanded. -->
     <div class="dock-spacer" aria-hidden="true"></div>
     <div class="expanded-scrim" role="presentation" onclick={collapseEditor}></div>
   {/if}
@@ -1294,7 +1294,7 @@
   .composer {
     position: relative;
     flex: none;
-    padding: 0 var(--conversation-rail, var(--alloy-layout-gutter));
+    padding: var(--alloy-spacing-scale-2) var(--conversation-rail, var(--alloy-layout-gutter));
     background: transparent;
     transition: background var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
   }
@@ -1428,7 +1428,6 @@
   }
   /* Dropping a file lights the composer row so the destination is obvious before the drop lands. */
   .composer.dropped {
-    border-radius: var(--alloy-radii-lg);
     background: var(--alloy-color-surface-hover);
   }
   .staged-hint {
@@ -1506,7 +1505,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* Flat strip above the field on the window background: shared `.alloy-quote` look, no own box. */
+  /* Flat strip above the field on the conversation surface: shared `.alloy-quote` look, no own box. */
   .banner {
     display: flex;
     align-items: center;
@@ -1537,7 +1536,7 @@
     flex: 1 1 auto;
     width: auto;
   }
-  /* Unboxed field directly on the window background, aligned to `--conversation-rail`, with a 44px
+  /* Unboxed field directly on the conversation surface, aligned to `--conversation-rail`, with a 44px
      minimum height and 32px desktop / 44px phone targets. No fill, border, pill or shadow. */
   .field {
     position: relative;
@@ -1548,8 +1547,8 @@
     padding: var(--alloy-spacing-scale-1) 0;
   }
   /* Quiet focus cue without a box (WCAG 1.4.11): a 1px underline under the field shown only while
-     focused, in `--alloy-focus-ring-quiet` (>= 3:1 against surface-subtle across all themes:
-     3.10:1 light, 3.90:1 dark, 3.75:1 AMOLED). */
+     focused, in `--alloy-focus-ring-quiet` (>= 3:1 against surface-canvas across all themes:
+     3.30:1 light, 4.21:1 dark, 4.11:1 AMOLED). */
   .composer:not(.expanded) .field::after {
     content: '';
     position: absolute;
@@ -1697,7 +1696,6 @@
       border-top-color: var(--alloy-focus-ring-quiet);
     }
     .composer.dropped {
-      border-radius: 0;
       border-top-color: var(--alloy-color-accent-primary);
     }
     .composer:not(.expanded) .banner {
@@ -1731,7 +1729,7 @@
       border: 0;
       border-radius: 0;
       box-shadow: none;
-      padding-top: var(--alloy-safe-area-top);
+      padding-top: max(var(--alloy-safe-area-top), calc(var(--alloy-titlebar-lights-inset) / 2));
       padding-bottom: var(--alloy-safe-area-bottom);
     }
     .expanded-toolbar {
