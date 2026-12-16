@@ -249,7 +249,7 @@ describe('AdaptiveShell collapsed sidebar rail', () => {
 });
 
 describe('AdaptiveShell conversation card and composer placement', () => {
-  it('places header, timeline, upload strip and composer inside the desktop .chat card with the composer as its last row', () => {
+  it('keeps header and timeline in the desktop .chat card and docks uploads and composer below it, outside the card', () => {
     roomsStore.activeRoomId = ROOM.id;
     vi.spyOn(uploadsStore, 'inRoom').mockReturnValue([
       { txnId: 'u-1', roomId: ROOM.id, name: 'diagram.png', sent: 50, total: 100 },
@@ -258,26 +258,25 @@ describe('AdaptiveShell conversation card and composer placement', () => {
 
     const pane = target.querySelector<HTMLElement>('#conversation')!;
     const card = pane.querySelector<HTMLElement>('.chat')!;
-    const conversation = card.querySelector<HTMLElement>('.conversation')!;
-    const header = card.querySelector<HTMLElement>('header.head');
-    const timeline = card.querySelector<HTMLElement>('section.timeline');
-    const uploads = card.querySelector<HTMLElement>('.uploads');
-    const composer = card.querySelector<HTMLElement>('.composer');
-    const composerField = card.querySelector<HTMLElement>('[data-composer-field]');
+    const dock = pane.querySelector<HTMLElement>(':scope > .composer-dock');
 
-    expect(header).not.toBeNull();
-    expect(timeline).not.toBeNull();
+    expect(card.querySelector('header.head')).not.toBeNull();
+    expect(card.querySelector('section.timeline')).not.toBeNull();
+    // The card frames only the conversation; the composer sits outside it on the window chrome.
+    expect(card.querySelector('.composer')).toBeNull();
+    expect(card.querySelector('.uploads')).toBeNull();
+    expect(dock).not.toBeNull();
+    expect(pane.lastElementChild).toBe(dock);
+    expect(card.compareDocumentPosition(dock!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const uploads = dock!.querySelector<HTMLElement>('.uploads');
+    const composer = dock!.querySelector<HTMLElement>('.composer');
     expect(uploads).not.toBeNull();
     expect(composer).not.toBeNull();
-    expect(composerField).not.toBeNull();
-    expect(pane.querySelector('.composer-dock')).toBeNull();
-    // Composer is the card's last row, following timeline and uploads in document order.
-    expect(conversation.lastElementChild).toBe(composer);
-    expect(timeline!.compareDocumentPosition(uploads!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(composer!.querySelector('[data-composer-field]')).not.toBeNull();
     expect(uploads!.compareDocumentPosition(composer!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('keeps the composer inside .chat as its last row on phones when a chat is opened', () => {
+  it('docks the composer below .chat on phones when a chat is opened', () => {
     (viewport as { isPhone: boolean }).isPhone = true;
     const { target } = renderShell(390);
 
@@ -286,15 +285,16 @@ describe('AdaptiveShell conversation card and composer placement', () => {
     flushSync();
 
     const shell = target.querySelector<HTMLElement>('.shell')!;
-    const card = target.querySelector<HTMLElement>('#conversation .chat')!;
-    const conversation = card.querySelector<HTMLElement>('.conversation')!;
-    const composer = card.querySelector<HTMLElement>('.composer');
+    const pane = target.querySelector<HTMLElement>('#conversation')!;
+    const card = pane.querySelector<HTMLElement>('.chat')!;
+    const dock = pane.querySelector<HTMLElement>(':scope > .composer-dock');
     expect(shell.dataset.layout).toBe('narrow');
     expect(shell.dataset.pane).toBe('chat');
     expect(card.querySelector('header.head')).not.toBeNull();
     expect(card.querySelector('section.timeline')).not.toBeNull();
-    expect(card.querySelector('[data-composer-field]')).not.toBeNull();
-    expect(conversation.lastElementChild).toBe(composer);
+    expect(card.querySelector('.composer')).toBeNull();
+    expect(dock?.querySelector('[data-composer-field]')).not.toBeNull();
+    expect(pane.lastElementChild).toBe(dock);
   });
 
   it('mounts the details column and its resize handle beside the conversation on wide desktop, and switches to overlay on medium', () => {
@@ -327,7 +327,7 @@ describe('AdaptiveShell conversation card and composer placement', () => {
     expect(target.querySelector('.side')).not.toBeNull();
   });
 
-  it('keeps the topics rail beside the conversation inside .chat with the composer as the conversation last row', () => {
+  it('keeps the topics rail beside the conversation inside .chat and docks the composer below the whole card', () => {
     const forum = { ...ROOM, id: 'forum-1', name: 'Engineering Forum', is_forum: true } as unknown as RoomSummary;
     const topic = { ...ROOM, id: 'topic-1', name: 'Build Pipeline', parent_id: 'forum-1', is_forum: false } as unknown as RoomSummary;
     roomsStore.rooms = [forum, topic];
@@ -338,13 +338,15 @@ describe('AdaptiveShell conversation card and composer placement', () => {
     const card = pane.querySelector<HTMLElement>('.chat')!;
     const rail = card.querySelector<HTMLElement>('nav.rail');
     const conversation = card.querySelector<HTMLElement>('.conversation')!;
-    const composer = conversation.querySelector<HTMLElement>('.composer');
+    const dock = pane.querySelector<HTMLElement>(':scope > .composer-dock');
 
     expect(pane.classList.contains('with-topics-rail')).toBe(true);
     expect(rail).not.toBeNull();
-    expect(composer).not.toBeNull();
-    expect(conversation.lastElementChild).toBe(composer);
     expect(rail!.compareDocumentPosition(conversation) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Topics keep the composer outside the card too, spanning under the rail and the messages.
+    expect(card.querySelector('.composer')).toBeNull();
+    expect(dock?.querySelector('.composer')).not.toBeNull();
+    expect(pane.lastElementChild).toBe(dock);
   });
 
   it('omits the composer for a forum container with no topic', () => {

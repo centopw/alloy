@@ -1294,7 +1294,9 @@
   .composer {
     position: relative;
     flex: none;
-    padding: var(--alloy-spacing-scale-2) var(--conversation-rail, var(--alloy-layout-gutter));
+    /* Desktop: no side padding, so the field and its focus underline span the dock, which is
+       exactly as wide as the chat card above. Phones restore the rail below. */
+    padding: 0;
     background: transparent;
     transition: background var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
   }
@@ -1536,8 +1538,9 @@
     flex: 1 1 auto;
     width: auto;
   }
-  /* Unboxed field directly on the conversation surface, aligned to `--conversation-rail`, with a 44px
-     minimum height and 32px desktop / 44px phone targets. No fill, border, pill or shadow. */
+  /* Unboxed field directly on the window chrome, full dock width on desktop (the phone rail on
+     phones), with a 44px minimum height and 32px desktop / 44px phone targets. No fill, border,
+     pill or shadow. */
   .field {
     position: relative;
     display: flex;
