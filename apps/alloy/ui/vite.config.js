@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import { sveltekit } from "@sveltejs/kit/vite";
+import adapter from "@sveltejs/adapter-static";
 import tailwindcss from "@tailwindcss/vite";
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
@@ -7,7 +8,16 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(() => ({
   // Tailwind v4 runs as a Vite plugin; it compiles src/app.css (the shadcn-svelte token bridge).
-  plugins: [tailwindcss(), sveltekit()],
+  // SvelteKit 3 keeps its configuration in the Vite plugin (svelte.config.js is gone).
+  plugins: [
+    tailwindcss(),
+    sveltekit({
+      // SvelteKit 3 dropped the automatic $lib alias (#lib + package.json imports is the default);
+      // the app's src/lib and src/routes still import $lib, so keep the alias explicit.
+      alias: { $lib: "./src/lib" },
+      adapter: adapter({ fallback: "index.html" }),
+    }),
+  ],
 
   test: {
     environment: "jsdom",
