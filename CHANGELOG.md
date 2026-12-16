@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.9 (pre-release)
+
+### Fixed
+- **Alloy no longer grows to gigabytes of memory.** The webview kept every video sticker, video and voice note it had played, even after you scrolled past it, at about 7 MB each. A day in sticker-heavy chats reached 5.7 GB. Each player is now released as soon as it leaves the screen, so memory stays near what is on screen. Measured in the same WebKit engine: scrolling past 900 video stickers with a video and a voice note used 4 GB before and 35 MB after.
+- **Photos use far less memory.** Messenger photos from encrypted chats had no preview, so a small tile loaded the full photo. Alloy now makes a preview of at most 800 px when the network gives none or a too-large one. Telegram profile pictures load at the small size.
+- **Sent messages no longer stay on "Sending".** After you reopened a chat, a message you sent could stay on "Sending" while another message in the list was overwritten with its copy. Reactions, edits and deletes could hit the wrong message too.
+- **Line breaks in formatted messages are kept.** A message with a mention, link or bold text was shown on one line.
+- **Older encrypted Messenger chats lose their "username" title.** Chats stored before 0.6.8 are named from your contacts when Alloy starts.
+
 ## 0.6.8 (pre-release)
 
 ### Added
