@@ -55,7 +55,7 @@ Built-in themes `alloy-light`, `alloy-dark`, and `alloy-amoled` are retuned in `
 
 ### 4. Source identification and message states
 
-- **Source identification**: Connected networks stay identifiable without replacing Alloy branding. Telegram (`#269BD0` dot, `#17678F` light / `#5CBCE8` dark text) and Messenger (`#E87776` dot, `#A83B3A` light / `#F29A99` dark text) are rendered as a coloured dot paired with the platform name in the chat header, sidebar scope pills, and settings — never colour alone.
+- **Source identification**: Connected networks stay identifiable without replacing Alloy branding. Telegram (`#269BD0` dot, `#17678F` light / `#5CBCE8` dark text) and Messenger (`#0866FF` Facebook Blue dot, `#0464FF` light / `#3C87FF` dark text, per Meta's February 2025 Messenger icon guidance) are rendered as a coloured dot paired with the platform name in the chat header, sidebar scope pills, and settings — never colour alone.
 - **Message states**: Draft, Sending, Failed (with Retry/Discard), and Sent use plain words paired with mode-adapted semantic tints (`color.status.{draft_bg,sending_bg,failed_bg,sent_bg}`), never colour alone.
 
 ### 5. Additive schema and ADR 0015 contrast extensions

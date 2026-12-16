@@ -661,7 +661,7 @@ impl ThemeResolver {
             out.insert("color.border.hairline".into(), subtle);
         }
 
-        // Source dot hues are fixed by the Alloy brand kit; text tones adapt by theme mode so
+        // Source dots use network brand hues; text tones adapt by theme mode so
         // they always clear 4.5:1 on both canvas and panel.
         out.entry("color.source.telegram".into())
             .or_insert_with(|| "#269bd0".into());
@@ -674,13 +674,13 @@ impl ThemeResolver {
                 }
             });
         out.entry("color.source.messenger".into())
-            .or_insert_with(|| "#e87776".into());
+            .or_insert_with(|| "#0866FF".into());
         out.entry("color.source.messenger_text".into())
             .or_insert_with(|| {
                 if is_light {
-                    "#a83b3a".into()
+                    "#0464ff".into()
                 } else {
-                    "#f29a99".into()
+                    "#3c87ff".into()
                 }
             });
 

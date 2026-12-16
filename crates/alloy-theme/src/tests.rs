@@ -129,7 +129,7 @@ fn test_builtin_themes_resolve_and_pass_contrast() {
     assert_eq!(light.get("color.accent.fill"), Some("#e8a66a"));
     assert_eq!(light.get("color.text.on_accent"), Some("#17191c"));
     assert_eq!(light.get("color.source.telegram"), Some("#269bd0"));
-    assert_eq!(light.get("color.source.messenger"), Some("#e87776"));
+    assert_eq!(light.get("color.source.messenger"), Some("#0866FF"));
     assert_eq!(light.get("icon.stroke_width"), Some("1.75"));
     assert_eq!(light.get("layout.message_style"), Some("bubble"));
 

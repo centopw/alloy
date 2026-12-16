@@ -9,6 +9,9 @@
   "extends": "alloy-dark",
   "tokens": {
     "color": {
+      "source": {
+        "messenger_text": "#3381ff"
+      },
       "surface": {
         "canvas": "#141923",
         "subtle": "#1e2636",

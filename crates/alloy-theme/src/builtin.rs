@@ -99,8 +99,8 @@ pub fn alloy_light() -> Theme {
                     // Source dots use the exact brand hues; text variants are darkened to clear 4.5:1.
                     telegram: Some("#269bd0".into()),
                     telegram_text: Some("#17678f".into()),
-                    messenger: Some("#e87776".into()),
-                    messenger_text: Some("#a83b3a".into()),
+                    messenger: Some("#0866FF".into()),
+                    messenger_text: Some("#0464ff".into()),
                 }),
                 scrim: Some("#17191c99".into()),
             }),
@@ -302,8 +302,8 @@ pub fn alloy_dark() -> Theme {
                 source: Some(SourceColors {
                     telegram: Some("#269bd0".into()),
                     telegram_text: Some("#5cbce8".into()),
-                    messenger: Some("#e87776".into()),
-                    messenger_text: Some("#f29a99".into()),
+                    messenger: Some("#0866FF".into()),
+                    messenger_text: Some("#3c87ff".into()),
                 }),
                 scrim: Some("#000000b3".into()),
             }),
@@ -426,6 +426,9 @@ pub fn alloy_amoled() -> Theme {
     // The dark brand mapping on true black (ADR 0023).
     if let Some(color) = &mut theme.tokens.color {
         color.background = Some("#000000".into());
+        if let Some(source) = &mut color.source {
+            source.messenger_text = Some("#1770ff".into());
+        }
         if let Some(surface) = &mut color.surface {
             surface.canvas = Some("#000000".into());
             surface.subtle = Some("#0e0f11".into());
