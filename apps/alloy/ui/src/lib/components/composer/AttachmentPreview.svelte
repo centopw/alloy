@@ -6,6 +6,7 @@
   import { contextMenu, type MenuItem } from '$lib/stores/contextmenu.svelte';
   import { emojiPicker } from '$lib/stores/emojiPicker.svelte';
   import { formatBytes } from '$lib/content/format';
+  import { releaseMedia } from '$lib/platform/releaseMedia';
   import { t } from '$lib/i18n';
   import { clampIndex, indexAfterRemoval, moveIndex } from './attachmentPreview';
   import type { StagedPicture } from './stageHelper';
@@ -139,6 +140,7 @@
       {#if current.preview && current.kind === 'video'}
         <!-- svelte-ignore a11y_media_has_caption -->
         <video
+          use:releaseMedia
           src={`${current.preview}#t=0.1`}
           muted
           playsinline

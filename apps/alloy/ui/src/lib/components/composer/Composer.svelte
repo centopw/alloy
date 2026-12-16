@@ -24,6 +24,7 @@
     X
   } from '$lib/icons';
   import { pushBack } from '$lib/platform/backstack';
+  import { releaseMedia } from '$lib/platform/releaseMedia';
   import { handleModalTabKey } from '$lib/platform/focusTrap';
   import { shortcutLabel } from '$lib/platform/shortcuts';
   import {
@@ -1171,6 +1172,7 @@
               {#if item.preview && item.kind === 'video'}
                 <!-- svelte-ignore a11y_media_has_caption -->
                 <video
+                  use:releaseMedia
                   src={`${item.preview}#t=0.1`}
                   muted
                   playsinline

@@ -150,6 +150,11 @@ perf-ui:
     pnpm -C apps/alloy/ui build
     node apps/alloy/ui/scripts/measure-scroll-perf.mjs
 
+# Check that WebKit releases video decoder memory when video elements leave the page (macOS, needs ffmpeg)
+webkit-media-memory:
+    @if [ "$(uname -s)" != "Darwin" ]; then echo "webkit-media-memory requires macOS"; exit 1; fi
+    swift scripts/webkit-media-memory/check.swift scripts/webkit-media-memory
+
 # Measure cold start and idle RSS of the release desktop app on macOS (method: docs/plan/08-delivery-p1.md section 2.1)
 perf-desktop binary="target/release/alloy-app" runs="5":
     node scripts/perf-desktop.mjs {{binary}} --runs {{runs}}

@@ -27,6 +27,7 @@
   import { prefs, type VoiceSpeed } from '$lib/stores/prefs.svelte';
   import { barIndexAt, downsample, fallbackBars } from '$lib/content/waveform';
   import { fetchMediaFile } from '$lib/content/mediaFetch';
+  import { releaseMedia } from '$lib/platform/releaseMedia';
   import type { MediaSource } from '$lib/generated';
 
   interface Props {
@@ -273,6 +274,7 @@
 
 <div class="audio-player">
   <audio
+    use:releaseMedia
     bind:this={audioEl}
     {src}
     preload="metadata"

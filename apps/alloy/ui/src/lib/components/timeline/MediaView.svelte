@@ -3,6 +3,7 @@
   import type { MediaSource } from '$lib/generated';
   import { formatBytes } from '$lib/content/format';
   import { localFileUrl } from '$lib/platform/files';
+  import { releaseMedia } from '$lib/platform/releaseMedia';
   import { themeStore } from '$lib/theme/theme.svelte';
   import LottieSticker from './LottieSticker.svelte';
   import MediaLightbox from './MediaLightbox.svelte';
@@ -180,7 +181,7 @@
 {#snippet frameContent()}
   {#if video && fileSrc}
     <!-- svelte-ignore a11y_media_has_caption -->
-    <video src={fileSrc} controls autoplay={prefs.autoplayMedia} playsinline aria-label={body || t('media-view-video')}></video>
+    <video use:releaseMedia src={fileSrc} controls autoplay={prefs.autoplayMedia} playsinline aria-label={body || t('media-view-video')}></video>
   {:else if thumbSrc}
     <img src={thumbSrc} alt={body} loading="lazy" onload={onThumbLoad} onerror={() => { if (sticker) previewFailed = true; else failed = true; }} />
   {:else}
@@ -201,6 +202,7 @@
       {#if mimeType === 'video/webm'}
         {#key reducedMotion}
           <video
+            use:releaseMedia
             src={stickerSrc}
             autoplay={!reducedMotion}
             muted
