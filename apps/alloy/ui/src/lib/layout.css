@@ -32,10 +32,10 @@
   --alloy-z-tooltip: 120;
   /* Shared reply-quote sender accent (overridden per quote via inline style). */
   --alloy-quote-color: var(--alloy-color-border-prominent);
-  /* Quiet 1px focus indicator for large regions (message feed, pane skip-link targets, flat
-   * composer top seam). Mixes border-prominent 85% toward text-muted so it stays neutral and
-   * clears WCAG 1.4.11 (3:1) on both surface-canvas (3.30:1 light, 4.21:1 dark, 4.11:1 AMOLED)
-   * and surface-subtle (3.10:1 light, 3.90:1 dark, 3.75:1 AMOLED) across all built-in themes. */
+  /* Quiet 1px focus indicator for large regions (message feed, pane skip-link targets, composer
+   * focus line). Mixes border-prominent 85% toward text-muted so it stays neutral and clears
+   * WCAG 1.4.11 (3:1) on both surface-canvas (3.30:1 light, 4.21:1 dark, 4.11:1 AMOLED) and
+   * surface-subtle (3.10:1 light, 3.90:1 dark, 3.75:1 AMOLED) across all built-in themes. */
   --alloy-focus-ring-quiet: color-mix(
     in srgb,
     var(--alloy-color-border-prominent) 85%,
