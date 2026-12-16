@@ -7,6 +7,7 @@
     pickAvatarOnColor
   } from '$lib/identity/userColor';
   import { themeStore } from '$lib/theme/theme.svelte';
+  import { avatarMediaIdForUrl, checkThumbnailBounds } from './thumbnailGuard';
 
   import { t } from '$lib/i18n';
   interface Props {
@@ -14,6 +15,8 @@
     displayName?: string | null;
     /** A URL the webview can load directly (already resolved through the media cache). */
     src?: string | null;
+    /** Optional stored media id for dev-only oversized-thumbnail diagnostics. */
+    mediaId?: string | null;
     /** Named preset, or a diameter in CSS pixels. */
     size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | number;
     /** `circle` for users and spaces; `rounded` for rooms. */
@@ -29,6 +32,7 @@
     userId,
     displayName,
     src = null,
+    mediaId = null,
     size = 'md',
     shape = 'circle',
     presence = null,
@@ -107,6 +111,16 @@
   });
 
   const imageSrc = $derived(src || null);
+
+  const onImageLoad = import.meta.env.DEV
+    ? (e: Event) => {
+        const id =
+          mediaId ??
+          (imageSrc ? avatarMediaIdForUrl(imageSrc) : null) ??
+          (userId ? `avatar:${userId}` : 'avatar');
+        checkThumbnailBounds(e.currentTarget as HTMLImageElement, id);
+      }
+    : undefined;
 </script>
 
 <div
@@ -127,6 +141,7 @@
       class="alloy-avatar-image"
       src={imageSrc}
       alt=""
+      onload={onImageLoad}
       onerror={() => (failedSrc = imageSrc)}
     />
   {:else}

@@ -20,6 +20,7 @@
   import type { MenuItem } from '$lib/stores/contextmenu.svelte';
   import { contextmenu } from '$lib/platform/contextmenu';
   import { Avatar, Button, IconButton, SegmentedControl, TextArea, TextField } from '../common';
+  import { checkThumbnailBounds } from '../common/thumbnailGuard';
   import RoomSearchPanel from './RoomSearchPanel.svelte';
 
   import { t } from '$lib/i18n';
@@ -171,6 +172,11 @@
     if (res.type !== 'Media') throw new Error(`unexpected response: ${res.type}`);
     return await localFileUrl(res.payload.path);
   }
+
+  const onTileThumbLoad = import.meta.env.DEV
+    ? (mediaId: string) => (e: Event) =>
+        checkThumbnailBounds(e.currentTarget as HTMLImageElement, mediaId)
+    : undefined;
 
   function ensureThumb(item: RoomMediaItem) {
     if (!item.source || item.kind === 'link' || item.kind === 'audio' || thumbRequested.has(item.event_id)) return;
@@ -574,7 +580,7 @@
 {#snippet mediaTile(item: RoomMediaItem)}
   <button type="button" class="tile" data-result disabled={busyItem === item.event_id} onclick={() => void openMedia(item)}>
     {#if thumbSrc[item.event_id]}
-      <img src={thumbSrc[item.event_id]} alt="" loading="lazy" />
+      <img src={thumbSrc[item.event_id]} alt="" loading="lazy" onload={onTileThumbLoad?.(item.source?.media_id ?? item.event_id)} />
     {:else}
       <span class="tile-icon" aria-hidden="true"><Icon icon={item.kind === 'link' ? ExternalLink : item.kind === 'audio' ? Download : File} size={20} /></span>
     {/if}

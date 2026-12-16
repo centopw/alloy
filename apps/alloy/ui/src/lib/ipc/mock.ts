@@ -31,6 +31,7 @@ import type {
   LoginId,
   LoginInputDto,
   LoginStepDto,
+  MediaSource,
   Network,
   NetworkInfoDto,
   NetworkSettingDto,
@@ -54,12 +55,13 @@ import {
   capabilitiesFor,
   dayDivider,
   previewOf,
+  registerDemoImage,
   seedDemo,
   sortRoomList,
   stableId,
-  svgImageDataUrl,
   textFileDataUrl,
   wavDataUrl,
+  type DemoMediaEntry,
 } from '../mock/seed.js';
 
 /** The only login code the demo accepts, matching the fake connector's `FAKE_CODE`. */
@@ -220,11 +222,12 @@ export class MockTransport implements Transport {
   private rooms: RoomSummary[];
   private members: Map<RoomId, RoomMemberDto[]>;
   private timelines: Map<RoomId, TimelineItemDto[]>;
-  private media: Map<string, string>;
+  private media: Map<string, DemoMediaEntry>;
   private notes: Map<RoomId, string>;
   private drafts: Map<RoomId, { text: string; reply_to: EventId | null }>;
   private tags: RoomTagDef[];
   private people: Record<UserId, string>;
+  private peopleAvatars: Record<UserId, MediaSource>;
 
   private roomSubscriptions = new Map<string, RoomSubscription>();
   private timelineSubscriptions = new Map<string, RoomId>();
@@ -289,6 +292,44 @@ export class MockTransport implements Transport {
     this.drafts = seed.drafts;
     this.tags = seed.tags;
     this.people = seed.people;
+    this.peopleAvatars = seed.peopleAvatars;
+  }
+
+  /**
+   * Appends a remote message to `roomId` (whether or not its timeline is currently subscribed) and
+   * updates the room list preview. Used to exercise reopening a cached chat after background
+   * arrivals and verifying index-based send-state diffs stay aligned.
+   */
+  deliverIncomingMessage(roomId: RoomId, body: string, sender?: UserId): TimelineItemDto {
+    this.roomById(roomId);
+    const me = this.myUserId(roomId);
+    const peer =
+      sender ??
+      (this.members.get(roomId) ?? []).find((member) => member.user_id !== me)?.user_id ??
+      me;
+    const eventId = stableId('event', `${roomId}:incoming:${++this.counter}`);
+    const item: TimelineItemDto = {
+      internal_id: eventId,
+      event_id: eventId,
+      sender: peer,
+      sender_display_name: this.people[peer] ?? null,
+      sender_avatar: this.peopleAvatars[peer] ?? null,
+      timestamp_millis: Date.now(),
+      content: {
+        kind: 'TextMessage',
+        data: { body, formatted_body: null, html_sanitized: true },
+      },
+      send_state: { status: 'Sent', data: { event_id: eventId } },
+      is_own: peer === me,
+      reply_to: null,
+      read_by: [],
+      edited: false,
+      reactions: [],
+      pinned: false,
+      transaction_id: null,
+    };
+    this.pushMessage(roomId, item);
+    return item;
   }
 
   // === Transport surface ===
@@ -966,11 +1007,15 @@ export class MockTransport implements Transport {
         const account = this.accountById(command.params.account_id);
         const userId = command.params.user_id;
         let displayName = this.people[userId] ?? null;
+        let avatar: MediaSource | null = this.peopleAvatars[userId] ?? null;
         let dmRoomId: RoomId | null = null;
         for (const room of this.rooms) {
           if (room.account_id !== account.id) continue;
           const member = (this.members.get(room.id) ?? []).find((entry) => entry.user_id === userId);
-          if (member) displayName = member.display_name ?? displayName;
+          if (member) {
+            displayName = member.display_name ?? displayName;
+            avatar = member.avatar ?? avatar;
+          }
           if (room.is_direct && member) dmRoomId = room.id;
         }
         return {
@@ -980,7 +1025,7 @@ export class MockTransport implements Transport {
               user_id: userId,
               account_id: account.id,
               display_name: displayName,
-              avatar: null,
+              avatar,
               is_me: account.remote_user_id === userId,
               dm_room_id: dmRoomId,
             },
@@ -1462,9 +1507,11 @@ export class MockTransport implements Transport {
             : mimeType.startsWith('audio/')
               ? 'audio'
               : 'file';
-        const dataUrl =
-          kind === 'image' ? svgImageDataUrl(body, 1_200, 800) : textFileDataUrl(`Uploaded from ${fileName}`);
-        this.media.set(mediaId, dataUrl);
+        if (kind === 'image') {
+          registerDemoImage(this.media, mediaId, body, 1_200, 800);
+        } else {
+          this.media.set(mediaId, { file: textFileDataUrl(`Uploaded from ${fileName}`) });
+        }
         const item: TimelineItemDto = {
           internal_id: `local_${txnId}`,
           event_id: null,
@@ -1505,7 +1552,7 @@ export class MockTransport implements Transport {
         const txnId = command.params.txn_id ?? this.nextTxnId();
         const mediaId = `local_${txnId}`;
         const dataUrl = wavDataUrl(command.params.duration_ms);
-        this.media.set(mediaId, dataUrl);
+        this.media.set(mediaId, { file: dataUrl });
         const item: TimelineItemDto = {
           internal_id: `local_${txnId}`,
           event_id: null,
@@ -1572,8 +1619,10 @@ export class MockTransport implements Transport {
       }
 
       case 'GetMedia': {
-        const dataUrl = this.media.get(command.params.source.media_id);
-        if (dataUrl === undefined) throw notFound(`no media ${command.params.source.media_id}`);
+        const entry = this.media.get(command.params.source.media_id);
+        if (entry === undefined) throw notFound(`no media ${command.params.source.media_id}`);
+        const dataUrl =
+          command.params.kind === 'thumbnail' ? (entry.thumbnail ?? entry.file) : entry.file;
         return { type: 'Media', payload: { path: dataUrl } };
       }
 

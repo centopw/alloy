@@ -7,6 +7,39 @@
  *
  * This module is developer sample content: it is imported only by `src/lib/ipc/mock.ts`, which
  * `index.ts` reaches through a statically-false `import.meta.env.DEV` branch.
+ *
+ * ## Preview scenarios
+ *
+ * Open `pnpm dev` and inspect these chats to verify every guarded regression before release:
+ *
+ * 1. **Formatted Telegram line breaks, mentions & rich blocks** — *Dev Circle* (`DEMO_ROOM.telegramDev`):
+ *    - Own multi-line checklist (`dev-8`) with literal `\n`, indented `  - ` sub-items, blank lines,
+ *      a display-name mention `@Kai Moreno` (`tg://user?id=519440208`, no username), a `@jonasw`
+ *      username mention, and `#42`. Correct: line breaks and indentation stay intact inside
+ *      `.body.html`, both mentions render as clickable pills opening their profile cards, and the
+ *      sidebar preview stays single-line.
+ *    - Received rich-formatted message (`dev-9`) with bold, italic, link, inline code, multi-line
+ *      `<pre>` block, and multi-line `<blockquote>` keeping literal newlines.
+ *    - Received `@username` mention (`dev-10`) highlighting `@maravogel` and `@priyanair` as
+ *      clickable pills, plus compact reply quotes (`dev-5` plain, `dev-11` quoting the multi-line
+ *      formatted checklist) clamped inside the bubble with non-interactive mention pills.
+ * 2. **Large encrypted Messenger photos with bounded thumbnails** — *Minh Tran* (`DEMO_ROOM.messengerMinh`):
+ *    - Direct encrypted Messenger chat titled with the person's real name carrying four high-res
+ *      camera photos (`3024×4032`, `4032×3024`, `2048×1536`, `2400×3200`) whose thumbnails are
+ *      downscaled to at most 640 px on the long edge (`<= THUMBNAIL_MAX_EDGE`). Correct: tiles and
+ *      Room info grid load small thumbnails with no dev-guard outline, while clicking a photo opens
+ *      the full-resolution file in the lightbox.
+ * 3. **Kind-aware media & bounded avatars** — *Lena Fischer* (`DEMO_ROOM.messengerLena`), sidebar
+ *    and chat headers:
+ *    - `GetMedia` returns the bounded thumbnail for `kind: 'thumbnail'` and the full image for
+ *      `kind: 'file'` on every seeded photo and avatar. Correct: zero oversized-thumbnail warnings.
+ * 4. **Animated stickers (`.webm` and `.tgs`)** — *Jonas Weber* (`DEMO_ROOM.telegramJonas`):
+ *    - One `video/webm` sticker and one gzipped Lottie `application/x-tgsticker` sticker. Correct:
+ *      both play muted in-place without a bubble chrome and pause under reduced motion.
+ * 5. **Reopen cached chat after background arrivals** — `MockTransport.deliverIncomingMessage`:
+ *    - Opening a chat, closing it, delivering background messages, reopening it, and sending a
+ *      message transitions `Queued` → `Sending` → `Sent` via aligned index diffs (never stuck on
+ *      `Sending`).
  */
 
 import type {
@@ -25,6 +58,26 @@ import type {
   TimelineItemPreview,
   UserId,
 } from '../generated/index.js';
+import {
+  TGS_STICKER_BYTES,
+  TGS_STICKER_DATA_URL,
+  WEBM_STICKER_BYTES,
+  WEBM_STICKER_DATA_URL,
+} from './stickers.js';
+
+/**
+ * Maximum long-edge dimension for seeded demo thumbnails.
+ * Always within the engine's `THUMB_EDGE = 800` bound (`crates/alloy-engine/src/handlers/media.rs`).
+ */
+export const DEMO_THUMBNAIL_MAX_EDGE = 640;
+
+/** Full-resolution file plus optional bounded thumbnail for `MockTransport`'s `GetMedia` handler. */
+export interface DemoMediaEntry {
+  /** Full-size asset returned for `kind: 'file'`. */
+  file: string;
+  /** Downscaled preview returned for `kind: 'thumbnail'`, never above `DEMO_THUMBNAIL_MAX_EDGE`. */
+  thumbnail?: string;
+}
 
 /** What one mock transport starts with; every collection is fresh per instance. */
 export interface DemoState {
@@ -35,10 +88,12 @@ export interface DemoState {
   tags: RoomTagDef[];
   drafts: Map<RoomId, { text: string; reply_to: EventId | null }>;
   notes: Map<RoomId, string>;
-  /** `media_id` → data URL, so `GetMedia` can hand the webview something it can render. */
-  media: Map<string, string>;
+  /** `media_id` → full file and bounded thumbnail data URLs for `GetMedia`. */
+  media: Map<string, DemoMediaEntry>;
   /** Remote user id → display name, for profiles the chat list does not already carry. */
   people: Record<UserId, string>;
+  /** Remote user id → avatar media source, for user profile lookups. */
+  peopleAvatars: Record<UserId, MediaSource>;
 }
 
 /**
@@ -74,6 +129,7 @@ export const DEMO_ROOM = {
   telegramWeekly: stableId('chat', 'telegram-rust-weekly'),
   telegramSam: stableId('chat', 'telegram-sam'),
   messengerLena: stableId('chat', 'messenger-lena'),
+  messengerMinh: stableId('chat', 'messenger-minh'),
   messengerFlat: stableId('chat', 'messenger-flat-4b'),
   messengerTomas: stableId('chat', 'messenger-tomas'),
   messengerCycling: stableId('chat', 'messenger-cycling'),
@@ -98,10 +154,14 @@ const TG_MARA: UserId = 'tg:478200113';
 const TG_JONAS: UserId = 'tg:201884557';
 const TG_PRIYA: UserId = 'tg:338112904';
 const TG_SAM: UserId = 'tg:415902771';
+/** Matches `alloy_telegram::mapping::encode_peer` (`u<id>`) for `tg://user?id=519440208` mentions. */
+const TG_KAI_NUMERIC_ID = 519440208;
+const TG_KAI: UserId = `u${TG_KAI_NUMERIC_ID}`;
 const TG_RUST_WEEKLY: UserId = 'tg:rust-weekly';
 
 const FB_MARA: UserId = 'fb:100048821337';
 const FB_LENA: UserId = 'fb:100073211994';
+const FB_MINH: UserId = 'fb:100091248802';
 const FB_TOMAS: UserId = 'fb:100084520118';
 const FB_IVY: UserId = 'fb:100090077331';
 
@@ -270,26 +330,120 @@ export function withDayDividers(items: TimelineItemDto[]): TimelineItemDto[] {
   return out;
 }
 
+export interface SvgPalette {
+  skyTop: string;
+  skyMid: string;
+  skyLow: string;
+  ground: string;
+  sun: string;
+}
+
+const DEFAULT_PALETTE: SvgPalette = {
+  skyTop: '#2b3a55',
+  skyMid: '#d98c5f',
+  skyLow: '#f2c078',
+  ground: '#1d2b3a',
+  sun: '#f8e0b0',
+};
+
+/** Computes downscaled thumbnail dimensions within `maxEdge`, always smaller than the full image. */
+export function thumbnailDimensions(
+  width: number,
+  height: number,
+  maxEdge = DEMO_THUMBNAIL_MAX_EDGE,
+): { width: number; height: number } {
+  const longEdge = Math.max(width, height);
+  const scale = longEdge > maxEdge ? maxEdge / longEdge : 0.5;
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+  };
+}
+
 /** An inline SVG picture: demo media the webview can render without an asset protocol. */
-export function svgImageDataUrl(title: string, width: number, height: number): string {
+export function svgImageDataUrl(
+  title: string,
+  width: number,
+  height: number,
+  palette: SvgPalette = DEFAULT_PALETTE,
+): string {
   const safeTitle = title
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
   const horizon = Math.round(height * 0.62);
+  const minEdge = Math.min(width, height);
+  const padX = Math.max(16, Math.round(minEdge * 0.06));
+  const padY = Math.max(20, Math.round(minEdge * 0.07));
+  const fontSize = Math.max(16, Math.round(minEdge * 0.055));
   const svg = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
     '<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">',
-    '<stop offset="0" stop-color="#2b3a55"/><stop offset="0.55" stop-color="#d98c5f"/>',
-    '<stop offset="1" stop-color="#f2c078"/></linearGradient></defs>',
+    `<stop offset="0" stop-color="${palette.skyTop}"/><stop offset="0.55" stop-color="${palette.skyMid}"/>`,
+    `<stop offset="1" stop-color="${palette.skyLow}"/></linearGradient></defs>`,
     `<rect width="${width}" height="${height}" fill="url(#sky)"/>`,
-    `<rect y="${horizon}" width="${width}" height="${height - horizon}" fill="#1d2b3a"/>`,
-    `<circle cx="${Math.round(width * 0.72)}" cy="${Math.round(horizon * 0.52)}" r="${Math.round(height * 0.07)}" fill="#f8e0b0"/>`,
-    `<text x="48" y="${height - 56}" font-family="system-ui, sans-serif" font-size="40" fill="#f5efe6">${safeTitle}</text>`,
+    `<rect y="${horizon}" width="${width}" height="${height - horizon}" fill="${palette.ground}"/>`,
+    `<circle cx="${Math.round(width * 0.72)}" cy="${Math.round(horizon * 0.52)}" r="${Math.round(minEdge * 0.08)}" fill="${palette.sun}"/>`,
+    `<text x="${padX}" y="${height - padY}" font-family="system-ui, sans-serif" font-size="${fontSize}" fill="#f5efe6">${safeTitle}</text>`,
     '</svg>',
   ].join('');
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+/** Calm monogram avatar SVG used for demo user/room avatars (no emoji, ADR 0001). */
+export function svgAvatarDataUrl(
+  initials: string,
+  size: number,
+  background: string,
+  foreground = '#f5f5f2',
+): string {
+  const safe = initials
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  const fontSize = Math.round(size * 0.38);
+  const svg = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">`,
+    `<rect width="${size}" height="${size}" fill="${background}"/>`,
+    `<circle cx="${Math.round(size * 0.5)}" cy="${Math.round(size * 0.5)}" r="${Math.round(size * 0.42)}" fill="none" stroke="${foreground}" stroke-opacity="0.22" stroke-width="${Math.max(2, Math.round(size * 0.03))}"/>`,
+    `<text x="50%" y="53%" dominant-baseline="middle" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="600" font-size="${fontSize}" fill="${foreground}">${safe}</text>`,
+    '</svg>',
+  ].join('');
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+/** Registers both full-size and bounded-thumbnail variants of a seeded image (guards kind-aware GetMedia). */
+export function registerDemoImage(
+  media: Map<string, DemoMediaEntry>,
+  mediaId: string,
+  title: string,
+  width: number,
+  height: number,
+  palette?: SvgPalette,
+): { file: string; thumbnail: string; thumbWidth: number; thumbHeight: number } {
+  const file = svgImageDataUrl(title, width, height, palette);
+  const thumb = thumbnailDimensions(width, height);
+  const thumbnail = svgImageDataUrl(title, thumb.width, thumb.height, palette);
+  media.set(mediaId, { file, thumbnail });
+  return { file, thumbnail, thumbWidth: thumb.width, thumbHeight: thumb.height };
+}
+
+/** Registers a full-size (1024 px) and thumbnail (128 px) avatar pair so avatars honour GetMedia kind. */
+function registerDemoAvatar(
+  media: Map<string, DemoMediaEntry>,
+  label: string,
+  initials: string,
+  background: string,
+  foreground = '#f5f5f2',
+): MediaSource {
+  const mediaId = stableId('avatar', label);
+  media.set(mediaId, {
+    file: svgAvatarDataUrl(initials, 1_024, background, foreground),
+    thumbnail: svgAvatarDataUrl(initials, 128, background, foreground),
+  });
+  return { media_id: mediaId };
 }
 
 /** A plain-text file as a data URL; the file row's download works in a browser dev build. */
@@ -333,6 +487,7 @@ export function wavDataUrl(millis: number): string {
 }
 
 interface TextInit {
+  formatted_body?: string | null;
   reply_to?: TimelineItemDto | null;
   read_by?: UserId[];
   reactions?: TimelineItemDto['reactions'];
@@ -355,17 +510,36 @@ interface MediaInit {
 /** Builds one seeded demo state. Call once per `MockTransport`. */
 export function seedDemo(): DemoState {
   const now = Date.now();
-  const media = new Map<string, string>();
+  const media = new Map<string, DemoMediaEntry>();
   const people: Record<UserId, string> = {
     [TG_MARA]: 'Mara Vogel',
     [TG_JONAS]: 'Jonas Weber',
     [TG_PRIYA]: 'Priya Nair',
     [TG_SAM]: 'Sam Oduya',
+    [TG_KAI]: 'Kai Moreno',
     [TG_RUST_WEEKLY]: 'Rust Weekly',
     [FB_MARA]: 'Mara Vogel',
     [FB_LENA]: 'Lena Fischer',
+    [FB_MINH]: 'Minh Tran',
     [FB_TOMAS]: 'Tomás Rivera',
     [FB_IVY]: 'Ivy Chen',
+  };
+
+  // Seeded avatars registered with both full (1024px) and bounded thumbnail (128px) entries
+  // — guards GetMedia kind handling and the dev oversized-thumbnail check on Avatar surfaces.
+  const avatarDev = registerDemoAvatar(media, 'room-dev-circle', 'DC', '#2b4c7e');
+  const avatarJonas = registerDemoAvatar(media, 'user-jonas', 'JW', '#3a6b5c');
+  const avatarPriya = registerDemoAvatar(media, 'user-priya', 'PN', '#7a4b6e');
+  const avatarKai = registerDemoAvatar(media, 'user-kai', 'KM', '#475569');
+  const avatarLena = registerDemoAvatar(media, 'user-lena', 'LF', '#8c5a3c');
+  const avatarMinh = registerDemoAvatar(media, 'user-minh', 'MT', '#355c7d');
+
+  const peopleAvatars: Record<UserId, MediaSource> = {
+    [TG_JONAS]: avatarJonas,
+    [TG_PRIYA]: avatarPriya,
+    [TG_KAI]: avatarKai,
+    [FB_LENA]: avatarLena,
+    [FB_MINH]: avatarMinh,
   };
 
   const text = (
@@ -384,9 +558,12 @@ export function seedDemo(): DemoState {
       event_id: eventId,
       sender,
       sender_display_name: people[sender] ?? null,
-      sender_avatar: null,
+      sender_avatar: peopleAvatars[sender] ?? null,
       timestamp_millis: timestamp,
-      content: { kind: 'TextMessage', data: { body, formatted_body: null, html_sanitized: true } },
+      content: {
+        kind: 'TextMessage',
+        data: { body, formatted_body: init.formatted_body ?? null, html_sanitized: true },
+      },
       send_state: { status: 'Sent', data: { event_id: eventId } },
       is_own: sender === me,
       reply_to: init.reply_to ?? null,
@@ -413,7 +590,7 @@ export function seedDemo(): DemoState {
       event_id: eventId,
       sender,
       sender_display_name: people[sender] ?? null,
-      sender_avatar: null,
+      sender_avatar: peopleAvatars[sender] ?? null,
       timestamp_millis: now - minutesAgo * 60_000,
       content: {
         kind: 'Media',
@@ -448,7 +625,7 @@ export function seedDemo(): DemoState {
     'CREATE TABLE accounts (account_id TEXT PRIMARY KEY, network TEXT NOT NULL);\n' +
     'CREATE TABLE chats (chat_id TEXT PRIMARY KEY, account_id TEXT NOT NULL);\n' +
     'CREATE TABLE messages (message_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL);\n';
-  media.set(devSchemaId, textFileDataUrl(devSchemaSource));
+  media.set(devSchemaId, { file: textFileDataUrl(devSchemaSource) });
   const devReview = text(
     dev,
     TG_MARA,
@@ -461,11 +638,70 @@ export function seedDemo(): DemoState {
     reactions: [{ key: '👍', count: 1, senders: [TG_PRIYA], by_me: false }],
     pinned: true,
   });
+
+  // Guards formatted Telegram messages losing literal newlines in `.body.html` when grammers emits
+  // `generate_html_message` output for mention/hashtag entities (the #42 checklist regression).
+  const devFormattedChecklistBody =
+    'Release checklist:\n' +
+    '- Timeline rendering\n' +
+    '  - Keep line breaks in formatted messages\n' +
+    '  - Keep indented sub-items aligned\n' +
+    '\n' +
+    '- Maintenance ( @Kai Moreno and @jonasw )\n' +
+    '  - Verify reply quotes and previews stay single-line\n' +
+    '\n' +
+    'Branch: fix/formatted-newlines#42';
+  // Exact output of `grammers_client::parsers::generate_html_message` for MentionName (`@Kai Moreno`),
+  // Mention (`@jonasw` — no wrapper tag), and Hashtag (`#42` — no wrapper tag) with literal `\n`.
+  const devFormattedChecklistHtml =
+    'Release checklist:\n' +
+    '- Timeline rendering\n' +
+    '  - Keep line breaks in formatted messages\n' +
+    '  - Keep indented sub-items aligned\n' +
+    '\n' +
+    `- Maintenance ( <a href="tg://user?id=${TG_KAI_NUMERIC_ID}">@Kai Moreno</a> and @jonasw )\n` +
+    '  - Verify reply quotes and previews stay single-line\n' +
+    '\n' +
+    'Branch: fix/formatted-newlines#42';
+  const devFormattedChecklist = text(dev, TG_MARA, 'dev-8', TG_MARA, 345, devFormattedChecklistBody, {
+    formatted_body: devFormattedChecklistHtml,
+    read_by: [TG_JONAS, TG_KAI],
+  });
+
+  // Guards rich Telegram HTML entities (bold, italic, link, inline code, multi-line pre and
+  // multi-line blockquote) keeping literal newlines through `sanitizeHtml` and `.body.html`.
+  const devRichBody =
+    'Notes from the parser pass:\n' +
+    'Keep bold headings, italic caveats, the grammers HTML parser, and inline sanitizeHtml() calls readable.\n' +
+    '\n' +
+    'fn clamp_edge(w: u32, h: u32) -> u32 {\n' +
+    '    let edge = w.max(h);\n' +
+    '    edge.min(800)\n' +
+    '}\n' +
+    '\n' +
+    'Line one of the quoted note.\n' +
+    'Line two keeps its break.';
+  const devRichHtml =
+    'Notes from the parser pass:\n' +
+    'Keep <b>bold headings</b>, <i>italic caveats</i>, the <a href="https://docs.rs/grammers-client">grammers HTML parser</a>, and inline <code>sanitizeHtml()</code> calls readable.\n' +
+    '\n' +
+    '<pre><code class="language-rust">fn clamp_edge(w: u32, h: u32) -> u32 {\n' +
+    '    let edge = w.max(h);\n' +
+    '    edge.min(800)\n' +
+    '}</code></pre>\n' +
+    '\n' +
+    '<blockquote>Line one of the quoted note.\n' +
+    'Line two keeps its break.</blockquote>';
+
+  // Guards Telegram `@username` mention pills highlighting and opening the member's profile card.
+  const devMentionBody = 'Hey @maravogel and @priyanair, can you check the diff before we tag?';
+
   const devTimeline = withDayDividers([
     text(dev, TG_MARA, 'dev-1', TG_JONAS, 1_470, 'Store migration landed: accounts, chats and messages are all in SQLite now.'),
     text(dev, TG_MARA, 'dev-2', TG_PRIYA, 1_460, 'Did the full-text index survive the schema bump?'),
     text(dev, TG_MARA, 'dev-3', TG_JONAS, 1_450, 'It did. Search across all chats stays under 20 ms on the 10k fixture.'),
     devReview,
+    // Guards compact in-bubble reply quotes for plain messages.
     text(dev, TG_MARA, 'dev-5', TG_SAM, 375, 'Reviewed it. One note: the archived filter belongs in the projection, not the row.', {
       reply_to: devReview,
     }),
@@ -477,10 +713,32 @@ export function seedDemo(): DemoState {
       size_bytes: new TextEncoder().encode(devSchemaSource).length,
       read_by: [TG_JONAS],
     }),
+    devFormattedChecklist,
+    text(dev, TG_MARA, 'dev-9', TG_PRIYA, 340, devRichBody, {
+      formatted_body: devRichHtml,
+    }),
+    text(dev, TG_MARA, 'dev-10', TG_KAI, 336, devMentionBody, {
+      formatted_body: devMentionBody,
+    }),
+    // Guards compact in-bubble reply quote clamping a multi-line formatted message with mentions.
+    text(dev, TG_MARA, 'dev-11', TG_JONAS, 332, 'Looks clean — both mentions resolve and the quote stays compact.', {
+      reply_to: devFormattedChecklist,
+    }),
   ]);
 
   // === Telegram: Jonas Weber (direct) ===
   const jonas = DEMO_ROOM.telegramJonas;
+  // Guards animated `.webm` and `.tgs` sticker rendering and bounded sticker thumbnails.
+  const webmStickerId = stableId('media', 'telegram-sticker-webm');
+  media.set(webmStickerId, {
+    file: WEBM_STICKER_DATA_URL,
+    thumbnail: svgImageDataUrl('WebM sticker', 160, 160),
+  });
+  const tgsStickerId = stableId('media', 'telegram-sticker-tgs');
+  media.set(tgsStickerId, {
+    file: TGS_STICKER_DATA_URL,
+    thumbnail: svgImageDataUrl('TGS sticker', 256, 256),
+  });
   const jonasTimeline = withDayDividers([
     text(jonas, TG_MARA, 'jonas-1', TG_JONAS, 1_980, 'Do you have a minute for the release checklist tomorrow?'),
     text(jonas, TG_MARA, 'jonas-2', TG_MARA, 1_975, 'Yes, after 10. I will bring the Android package names.', {
@@ -488,6 +746,23 @@ export function seedDemo(): DemoState {
     }),
     text(jonas, TG_MARA, 'jonas-3', TG_JONAS, 500, 'Great. The nightly build needs the new signing key before it can publish.'),
     text(jonas, TG_MARA, 'jonas-4', TG_MARA, 480, 'Rotating it now; I will ping you when the artifacts are up.', {
+      read_by: [TG_JONAS],
+    }),
+    mediaItem(jonas, TG_MARA, 'jonas-sticker-webm', TG_JONAS, 476, { media_id: webmStickerId }, {
+      mime_type: 'video/webm',
+      body: 'pulse-sticker.webm',
+      media_kind: 'sticker',
+      size_bytes: WEBM_STICKER_BYTES,
+      width: 160,
+      height: 160,
+    }),
+    mediaItem(jonas, TG_MARA, 'jonas-sticker-tgs', TG_MARA, 474, { media_id: tgsStickerId }, {
+      mime_type: 'application/x-tgsticker',
+      body: 'star-sticker.tgs',
+      media_kind: 'sticker',
+      size_bytes: TGS_STICKER_BYTES,
+      width: 512,
+      height: 512,
       read_by: [TG_JONAS],
     }),
     text(jonas, TG_MARA, 'jonas-5', TG_JONAS, 470, 'Did you get the build logs? I can send the full trace.'),
@@ -524,8 +799,8 @@ export function seedDemo(): DemoState {
   // === Messenger: Lena Fischer (direct) ===
   const lena = DEMO_ROOM.messengerLena;
   const coastId = stableId('media', 'messenger-coast-photo');
-  const coast = svgImageDataUrl('Coast at dusk', 1_200, 800);
-  media.set(coastId, coast);
+  // Guards GetMedia returning a downscaled thumbnail instead of the full 1200×800 image.
+  const coast = registerDemoImage(media, coastId, 'Coast at dusk', 1_200, 800);
   const lenaTimeline = withDayDividers([
     text(lena, FB_MARA, 'lena-1', FB_LENA, 1_740, 'Are you still in town this weekend?'),
     text(lena, FB_MARA, 'lena-2', FB_MARA, 1_735, 'Yes, until Sunday evening.', { read_by: [FB_LENA] }),
@@ -533,11 +808,95 @@ export function seedDemo(): DemoState {
       mime_type: 'image/svg+xml',
       body: 'Coast at dusk',
       media_kind: 'image',
-      size_bytes: coast.length,
+      size_bytes: coast.file.length,
       width: 1_200,
       height: 800,
     }),
     text(lena, FB_MARA, 'lena-4', FB_LENA, 315, 'The photos from the coast are up, the light was unreal.'),
+  ]);
+
+  // === Messenger: Minh Tran (direct, encrypted — large photos with no server preview) ===
+  // Guards encrypted Messenger chats shipping full-resolution photos (3024×4032, 4032×3024,
+  // 2048×1536, 2400×3200) without previews: thumbnails must stay bounded (<= 640 px) while full
+  // files open at full resolution in the lightbox.
+  const minh = DEMO_ROOM.messengerMinh;
+  const minhPhoto1Id = stableId('media', 'messenger-minh-photo-1');
+  const minhPhoto2Id = stableId('media', 'messenger-minh-photo-2');
+  const minhPhoto3Id = stableId('media', 'messenger-minh-photo-3');
+  const minhPhoto4Id = stableId('media', 'messenger-minh-photo-4');
+  const minhPhoto1 = registerDemoImage(media, minhPhoto1Id, 'Ridge sunrise 3024x4032', 3_024, 4_032, {
+    skyTop: '#1f2d46',
+    skyMid: '#c47b5a',
+    skyLow: '#f0c48b',
+    ground: '#24303c',
+    sun: '#fde6b0',
+  });
+  const minhPhoto2 = registerDemoImage(media, minhPhoto2Id, 'Valley overlook 4032x3024', 4_032, 3_024, {
+    skyTop: '#243b55',
+    skyMid: '#5b8ea8',
+    skyLow: '#c5dbe3',
+    ground: '#253b2f',
+    sun: '#f4efe6',
+  });
+  const minhPhoto3 = registerDemoImage(media, minhPhoto3Id, 'Harbour fog 2048x1536', 2_048, 1_536, {
+    skyTop: '#2c3540',
+    skyMid: '#738290',
+    skyLow: '#cbd4dc',
+    ground: '#1d2630',
+    sun: '#eef2f5',
+  });
+  const minhPhoto4 = registerDemoImage(media, minhPhoto4Id, 'Cedar trail 2400x3200', 2_400, 3_200, {
+    skyTop: '#1c332d',
+    skyMid: '#4c7c69',
+    skyLow: '#a9ccb7',
+    ground: '#182620',
+    sun: '#e6f4ea',
+  });
+  const minhTimeline = withDayDividers([
+    text(
+      minh,
+      FB_MARA,
+      'minh-1',
+      FB_MINH,
+      365,
+      'Sending the raw camera photos from the encrypted Messenger chat — no small previews from the server.'
+    ),
+    mediaItem(minh, FB_MARA, 'minh-2', FB_MINH, 362, { media_id: minhPhoto1Id }, {
+      mime_type: 'image/svg+xml',
+      body: 'Ridge sunrise (3024×4032)',
+      media_kind: 'image',
+      size_bytes: minhPhoto1.file.length,
+      width: 3_024,
+      height: 4_032,
+    }),
+    // Consecutive captionless photos within 60 s group into an album grid and populate Room info.
+    mediaItem(minh, FB_MARA, 'minh-3', FB_MINH, 358, { media_id: minhPhoto2Id }, {
+      mime_type: 'image/svg+xml',
+      body: 'IMG_4032.jpg',
+      media_kind: 'image',
+      size_bytes: minhPhoto2.file.length,
+      width: 4_032,
+      height: 3_024,
+    }),
+    mediaItem(minh, FB_MARA, 'minh-4', FB_MINH, 357.8, { media_id: minhPhoto3Id }, {
+      mime_type: 'image/svg+xml',
+      body: 'IMG_2048.jpg',
+      media_kind: 'image',
+      size_bytes: minhPhoto3.file.length,
+      width: 2_048,
+      height: 1_536,
+    }),
+    mediaItem(minh, FB_MARA, 'minh-5', FB_MINH, 357.6, { media_id: minhPhoto4Id }, {
+      mime_type: 'image/svg+xml',
+      body: 'IMG_3200.jpg',
+      media_kind: 'image',
+      size_bytes: minhPhoto4.file.length,
+      width: 2_400,
+      height: 3_200,
+    }),
+    text(minh, FB_MARA, 'minh-6', FB_MARA, 356, 'Got all four — thumbnails stay crisp and full size opens in the lightbox.', {
+      read_by: [FB_MINH],
+    }),
   ]);
 
   // === Messenger: Flat 4B (group) ===
@@ -560,7 +919,7 @@ export function seedDemo(): DemoState {
   const tomas = DEMO_ROOM.messengerTomas;
   const voiceId = stableId('media', 'messenger-tomas-voice');
   const voice = wavDataUrl(3_400);
-  media.set(voiceId, voice);
+  media.set(voiceId, { file: voice });
   const tomasTimeline = withDayDividers([
     mediaItem(tomas, FB_MARA, 'tomas-1', FB_TOMAS, 2_160, { media_id: voiceId }, {
       mime_type: 'audio/wav',
@@ -613,6 +972,7 @@ export function seedDemo(): DemoState {
     [weekly, weeklyTimeline],
     [sam, samTimeline],
     [lena, lenaTimeline],
+    [minh, minhTimeline],
     [flat, flatTimeline],
     [tomas, tomasTimeline],
     [cycling, cyclingTimeline],
@@ -625,31 +985,37 @@ export function seedDemo(): DemoState {
     [
       dev,
       [
-        { user_id: TG_MARA, display_name: 'Mara Vogel', avatar: null, role: 'owner' },
-        { user_id: TG_JONAS, display_name: 'Jonas Weber', avatar: null, role: 'admin' },
-        { user_id: TG_PRIYA, display_name: 'Priya Nair', avatar: null, role: null },
-        { user_id: TG_SAM, display_name: 'Sam Oduya', avatar: null, role: null },
+        { user_id: TG_MARA, display_name: 'Mara Vogel', username: 'maravogel', avatar: null, role: 'owner' },
+        { user_id: TG_JONAS, display_name: 'Jonas Weber', username: 'jonasw', avatar: avatarJonas, role: 'admin' },
+        { user_id: TG_PRIYA, display_name: 'Priya Nair', username: 'priyanair', avatar: avatarPriya, role: null },
+        { user_id: TG_SAM, display_name: 'Sam Oduya', username: 'samoduya', avatar: null, role: null },
+        // Member with no username — exercises Telegram `tg://user?id=...` display-name mentions.
+        { user_id: TG_KAI, display_name: 'Kai Moreno', username: null, avatar: avatarKai, role: null },
       ],
     ],
     [jonas, [
-      { user_id: TG_MARA, display_name: 'Mara Vogel', avatar: null, role: null },
-      { user_id: TG_JONAS, display_name: 'Jonas Weber', avatar: null, role: null },
+      { user_id: TG_MARA, display_name: 'Mara Vogel', username: 'maravogel', avatar: null, role: null },
+      { user_id: TG_JONAS, display_name: 'Jonas Weber', username: 'jonasw', avatar: avatarJonas, role: null },
     ]],
     [priya, [
-      { user_id: TG_MARA, display_name: 'Mara Vogel', avatar: null, role: null },
-      { user_id: TG_PRIYA, display_name: 'Priya Nair', avatar: null, role: null },
+      { user_id: TG_MARA, display_name: 'Mara Vogel', username: 'maravogel', avatar: null, role: null },
+      { user_id: TG_PRIYA, display_name: 'Priya Nair', username: 'priyanair', avatar: avatarPriya, role: null },
     ]],
     [weekly, [
-      { user_id: TG_MARA, display_name: 'Mara Vogel', avatar: null, role: null },
+      { user_id: TG_MARA, display_name: 'Mara Vogel', username: 'maravogel', avatar: null, role: null },
       { user_id: TG_RUST_WEEKLY, display_name: 'Rust Weekly', avatar: null, role: 'owner' },
     ]],
     [sam, [
-      { user_id: TG_MARA, display_name: 'Mara Vogel', avatar: null, role: null },
-      { user_id: TG_SAM, display_name: 'Sam Oduya', avatar: null, role: null },
+      { user_id: TG_MARA, display_name: 'Mara Vogel', username: 'maravogel', avatar: null, role: null },
+      { user_id: TG_SAM, display_name: 'Sam Oduya', username: 'samoduya', avatar: null, role: null },
     ]],
     [lena, [
       { user_id: FB_MARA, display_name: 'Mara Vogel', avatar: null, role: null },
-      { user_id: FB_LENA, display_name: 'Lena Fischer', avatar: null, role: null },
+      { user_id: FB_LENA, display_name: 'Lena Fischer', avatar: avatarLena, role: null },
+    ]],
+    [minh, [
+      { user_id: FB_MARA, display_name: 'Mara Vogel', avatar: null, role: null },
+      { user_id: FB_MINH, display_name: 'Minh Tran', avatar: avatarMinh, role: null },
     ]],
     [flat, [
       { user_id: FB_MARA, display_name: 'Mara Vogel', avatar: null, role: null },
@@ -688,6 +1054,7 @@ export function seedDemo(): DemoState {
     account: AccountId;
     network: RoomSummary['network'];
     name: string;
+    avatar?: MediaSource | null;
     kind: ChatKind;
     unread: NotificationCount;
     pinned?: boolean;
@@ -707,7 +1074,7 @@ export function seedDemo(): DemoState {
     account_id: init.account,
     network: init.network,
     name: init.name,
-    avatar: null,
+    avatar: init.avatar ?? null,
     kind: init.kind,
     is_direct: init.kind === 'direct',
     unread_notifications: init.unread,
@@ -729,6 +1096,7 @@ export function seedDemo(): DemoState {
       account: DEMO_ACCOUNT.telegram,
       network: 'telegram',
       name: 'Dev Circle',
+      avatar: avatarDev,
       kind: 'group',
       unread: { highlight_count: 0, notification_count: 2 },
       pinned: true,
@@ -740,6 +1108,7 @@ export function seedDemo(): DemoState {
       account: DEMO_ACCOUNT.telegram,
       network: 'telegram',
       name: 'Jonas Weber',
+      avatar: avatarJonas,
       kind: 'direct',
       unread: { highlight_count: 1, notification_count: 3 },
     }),
@@ -748,6 +1117,7 @@ export function seedDemo(): DemoState {
       account: DEMO_ACCOUNT.telegram,
       network: 'telegram',
       name: 'Priya Nair',
+      avatar: avatarPriya,
       kind: 'direct',
       unread: { highlight_count: 0, notification_count: 0 },
     }),
@@ -775,8 +1145,18 @@ export function seedDemo(): DemoState {
       account: DEMO_ACCOUNT.messenger,
       network: 'messenger',
       name: 'Lena Fischer',
+      avatar: avatarLena,
       kind: 'direct',
       unread: { highlight_count: 1, notification_count: 2 },
+    }),
+    room({
+      id: minh,
+      account: DEMO_ACCOUNT.messenger,
+      network: 'messenger',
+      name: 'Minh Tran',
+      avatar: avatarMinh,
+      kind: 'direct',
+      unread: { highlight_count: 0, notification_count: 0 },
     }),
     room({
       id: flat,
@@ -874,5 +1254,6 @@ export function seedDemo(): DemoState {
     notes: new Map<RoomId, string>(),
     media,
     people,
+    peopleAvatars,
   };
 }

@@ -7,9 +7,8 @@
   import LottieSticker from './LottieSticker.svelte';
   import MediaLightbox from './MediaLightbox.svelte';
   import { prefs } from '$lib/stores/prefs.svelte';
-  import Icon from '$lib/icons/Icon.svelte';
-  import { Download, Play } from '$lib/icons';
-
+  import { Icon, Download, Play } from '$lib/icons';
+  import { checkThumbnailBounds } from '../common/thumbnailGuard';
   import { t } from '$lib/i18n';
   interface Props {
     /** The stored media object; its bytes are fetched through `GetMedia`. */
@@ -87,9 +86,10 @@
     };
   });
 
-  function retryLoad() {
-    attempt += 1;
-  }
+  function retryLoad() { attempt += 1; }
+
+  const onThumbLoad = import.meta.env.DEV
+    ? (e: Event) => checkThumbnailBounds(e.currentTarget as HTMLImageElement, source.media_id) : undefined;
 
   async function fetchPath(kind: 'thumbnail' | 'file', mime: string | null): Promise<string> {
     const res = await client.invoke({
@@ -182,7 +182,7 @@
     <!-- svelte-ignore a11y_media_has_caption -->
     <video src={fileSrc} controls autoplay={prefs.autoplayMedia} playsinline aria-label={body || t('media-view-video')}></video>
   {:else if thumbSrc}
-    <img src={thumbSrc} alt={body} loading="lazy" onerror={() => { if (sticker) previewFailed = true; else failed = true; }} />
+    <img src={thumbSrc} alt={body} loading="lazy" onload={onThumbLoad} onerror={() => { if (sticker) previewFailed = true; else failed = true; }} />
   {:else}
     <div class="placeholder" aria-busy="true"></div>
   {/if}
@@ -218,7 +218,7 @@
     {/if}
     {#if !stickerReady}
       {#if thumbSrc && !previewFailed}
-        <img src={thumbSrc} alt="" onerror={() => (previewFailed = true)} />
+        <img src={thumbSrc} alt="" onload={onThumbLoad} onerror={() => (previewFailed = true)} />
       {:else}
         <span>{stickerLabel}</span>
       {/if}
