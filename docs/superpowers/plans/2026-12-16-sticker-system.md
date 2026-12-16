@@ -42,6 +42,21 @@
 4. **A sticker removed from Telegram while it is in Recent or on screen.** Expected: the Recent entry disappears through the cascade and the panel re-renders without error. Tests in Tasks 1 and 7.
 5. **Import of a bad file** (over 20 MB, not an image, a renamed PDF). Expected: rejected with a clear error and nothing left in `<data dir>/stickers/`. Test in Task 5.
 
+## Real-world tests (owner's rule, `AGENTS.md` item 9)
+
+Every task tests the conditions real use brings, written before the passing case. The Review Focus list above is the minimum, not the whole. Each task's brief names its own cases. These apply to every task:
+
+| Task | Hostile cases it must test |
+|---|---|
+| 1 store | 200 packs × 120 stickers in one transaction (under 2 s); a re-sync that changes nothing; a sync racing a Recent touch on a deleted sticker; migration 0010 on a store with existing data; 300+ character titles and emoji with RTL, combining and zero-width characters; repeated and empty calls |
+| 2 contract | JSON from older versions without the new fields; a sidecar payload missing every optional field |
+| 3 Telegram | the connection drops partway through a sync; `FLOOD_WAIT` on a later set; a set removed between list and fetch; deleted or non-sticker documents in favourites and recents; 200 sets; a send while disconnected; a reference that expires twice |
+| 4 Messenger | the connection drops during upload or send, leaving no stale txn; the echo arrives twice or early; a missing, 0-byte, truncated or mislabelled file; every form empty; the largest int64 catalogue id |
+| 5 engine | an offline send that goes out on reconnect; a restart with a sticker in flight; a failed sync leaving the store unchanged; a burst of 100 change events causing at most 2 syncs; logout during a sync or send; failed downloads and bad imports leaving nothing behind; 20 rapid sends in order; a sticker removed while queued; `ListStickers` on 24 000 stickers in under 300 ms |
+| 6 conversion | 90 frames at 512 px within budget; a corrupt or missing frame; an unwritable folder; the app quitting mid-conversion, leaving no `.part` or frame files on next start; two conversions of different stickers at once |
+| 7 UI | the panel with 200 packs and 24 000 stickers stays responsive (render sections lazily, tiles still); 300+ character pack titles truncate without breaking layout; 390 px phone width; Vietnamese strings; keyboard only and screen reader names; 20 rapid taps; conversion failing or the window hiding mid-conversion; an offline send; memory stays bounded after scrolling the whole library back and forth (`just webkit-media-memory` style check, every tile media element uses `releaseMedia`) |
+| 8 preview | seed a 200-pack library, a 300-character pack title, and a send that fails, so the hostile cases are visible in `pnpm dev` |
+
 ## Execution rounds
 
 | Round | Tasks | Agents (harness) |
