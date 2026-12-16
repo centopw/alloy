@@ -477,8 +477,6 @@
             {/if}
           {:else}
             <Timeline roomId={activeId} title={roomTitle(active)} isDirect={active.is_direct} />
-            <UploadStrip roomId={activeId} />
-            <Composer roomId={activeId} />
           {/if}
         </div>
       {:else}
@@ -488,6 +486,12 @@
         <InboxStart onjump={() => (paletteOpen = true)} onpick={pick} />
       {/if}
     </div>
+    {#if composerOpen && activeId}
+      <div class="composer-dock">
+        <UploadStrip roomId={activeId} />
+        <Composer roomId={activeId} />
+      </div>
+    {/if}
   </main>
 
   {#if infoMode === 'column'}
@@ -683,13 +687,14 @@
     overflow: hidden;
   }
 
-  /* Conversation pane: frames the single inset chat card (header, messages and flat composer row)
-     on the window chrome. Owns the shared rail variables and the positioning anchor for an
-     expanded composer growing upward over the card's message area. */
+  /* Conversation pane: frames the inset chat card above and the composer below on the window
+     chrome. Owns the shared rail variables and the positioning anchor for an expanded composer
+     growing over the card's message area and dock. */
   .chat-pane {
     position: relative;
     display: flex;
     flex-direction: column;
+    gap: var(--alloy-spacing-scale-2);
     min-width: 0;
     min-height: 0;
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) 0;
@@ -735,6 +740,12 @@
     min-width: 0;
     min-height: 0;
     overflow: hidden;
+  }
+  /* Sits below the chat card on the window background, aligned to the card's left and right edges.
+     Stays static so an expanded composer inside it positions against `.chat-pane`. */
+  .composer-dock {
+    flex: none;
+    min-width: 0;
   }
   /* macOS overlay title bar: the empty pane has no header, so this strip keeps the window draggable
      and the lights over empty space. Other platforms keep their native title bar. */
@@ -814,6 +825,7 @@
   /* Phones get the roomier phone gutter back and stay full-bleed (no desktop card inset). */
   .shell[data-layout='narrow'] .chat-pane {
     padding: 0;
+    gap: 0;
     background: var(--alloy-chat-surface);
     --alloy-layout-gutter: var(--alloy-spacing-scale-4);
     /* The phone rail is the gutter itself: rows are full-bleed, so their own padding lands here. */

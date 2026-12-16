@@ -948,7 +948,7 @@
   class:dropped={dropActive}
 >
   {#if expanded}
-    <!-- Holds the composer row height in flow so the timeline above does not jump while expanded. -->
+    <!-- Holds the dock height in flow so the chat card above does not jump while expanded. -->
     <div class="dock-spacer" aria-hidden="true"></div>
     <div class="expanded-scrim" role="presentation" onclick={collapseEditor}></div>
   {/if}
@@ -1296,25 +1296,16 @@
     flex: none;
     padding: 0 var(--conversation-rail, var(--alloy-layout-gutter));
     background: transparent;
-    border-top: 1px solid var(--alloy-color-border-hairline);
-    transition:
-      border-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
-      background var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
-  }
-  /* Flat focus indicator (WCAG 1.4.11): the textarea's caret plus the row's top hairline stepping
-     up to a quiet neutral colour (>= 3:1 against the card background in light and dark themes). */
-  .composer:not(.expanded):has(.field:focus-within) {
-    border-top-color: var(--alloy-focus-ring-quiet);
+    transition: background var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
   }
   .composer.expanded {
     position: static;
-    border-top-color: transparent;
   }
   .composer-surface {
     display: contents;
   }
   .dock-spacer {
-    min-height: 48px;
+    min-height: 44px;
   }
   .expanded-scrim {
     position: absolute;
@@ -1437,7 +1428,7 @@
   }
   /* Dropping a file lights the composer row so the destination is obvious before the drop lands. */
   .composer.dropped {
-    border-top-color: var(--alloy-color-accent-primary);
+    border-radius: var(--alloy-radii-lg);
     background: var(--alloy-color-surface-hover);
   }
   .staged-hint {
@@ -1449,7 +1440,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--alloy-spacing-scale-2);
-    margin-top: var(--alloy-spacing-scale-2);
+    margin: 0 0 var(--alloy-spacing-scale-2);
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
     background: var(--alloy-glass-fill-strong);
     border: 1px solid var(--alloy-glass-rim);
@@ -1515,16 +1506,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* Flat strip inside the composer row above the field: shared `.alloy-quote` look on the card
-     background, with no own border or radius. */
+  /* Flat strip above the field on the window background: shared `.alloy-quote` look, no own box. */
   .banner {
     display: flex;
     align-items: center;
     gap: var(--alloy-spacing-scale-1);
-    padding: var(--alloy-spacing-scale-2) 0 0;
-    background: transparent;
-    border: 0;
-    border-radius: 0;
+    padding: 0 0 var(--alloy-spacing-scale-1);
   }
   .composer.expanded .banner {
     margin: 0;
@@ -1550,20 +1537,33 @@
     flex: 1 1 auto;
     width: auto;
   }
-  /* Flat bottom row on the card surface: attachment, text, expand, emoji and send sit directly on
-     the card background, aligned to `--conversation-rail`, at a 32px target on desktop and 44px on
-     a phone (the mobile guardrail). */
+  /* Unboxed field directly on the window background, aligned to `--conversation-rail`, with a 44px
+     minimum height and 32px desktop / 44px phone targets. No fill, border, pill or shadow. */
   .field {
     position: relative;
     display: flex;
     align-items: center;
     gap: var(--alloy-spacing-scale-1);
     min-height: 44px;
-    padding: var(--alloy-spacing-scale-2) 0;
-    background: transparent;
-    border: 0;
-    border-radius: 0;
-    box-shadow: none;
+    padding: var(--alloy-spacing-scale-1) 0;
+  }
+  /* Quiet focus cue without a box (WCAG 1.4.11): a 1px underline under the field shown only while
+     focused, in `--alloy-focus-ring-quiet` (>= 3:1 against surface-subtle across all themes:
+     3.10:1 light, 3.90:1 dark, 3.75:1 AMOLED). */
+  .composer:not(.expanded) .field::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 1px;
+    background: var(--alloy-focus-ring-quiet);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
+  }
+  .composer:not(.expanded) .field:focus-within::after {
+    opacity: 1;
   }
   /* Multi-line text pins controls to the bottom line without shifting the row's padding. */
   .field.multiline {
@@ -1620,8 +1620,8 @@
     min-height: 0;
     overflow-y: auto;
     padding-block: var(--alloy-spacing-scale-4);
-    /* Keeps long drafts at a comfortable reading measure while letting the whole canvas accept clicks. */
-    padding-inline: max(var(--alloy-spacing-scale-5), calc((100% - 72ch) / 2));
+    /* Align text with the toolbar's close button and use the full editor width. */
+    padding-inline: var(--alloy-spacing-scale-4);
     font-size: var(--alloy-typography-size-base);
     line-height: var(--alloy-typography-line-height-relaxed);
   }
@@ -1677,7 +1677,7 @@
   }
   @media (hover: hover) {
     .round:hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-hover);
       color: var(--alloy-color-text-primary);
     }
   }
@@ -1688,15 +1688,36 @@
   @media (max-width: 899px) {
     .composer {
       padding: 0 var(--conversation-rail, var(--alloy-layout-gutter)) var(--alloy-safe-area-bottom);
+      border-top: 1px solid var(--alloy-color-border-hairline);
+      transition:
+        border-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
+        background var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
+    }
+    .composer:not(.expanded):has(.field:focus-within) {
+      border-top-color: var(--alloy-focus-ring-quiet);
+    }
+    .composer.dropped {
+      border-radius: 0;
+      border-top-color: var(--alloy-color-accent-primary);
+    }
+    .composer:not(.expanded) .banner {
+      padding: var(--alloy-spacing-scale-2) 0 0;
+    }
+    .composer:not(.expanded) .staged {
+      margin: var(--alloy-spacing-scale-2) 0 0;
     }
     .composer:not(.expanded) .field {
       padding: var(--alloy-spacing-scale-1) 0;
+    }
+    .composer:not(.expanded) .field::after {
+      display: none;
     }
     .composer:not(.expanded) .banner-icon {
       width: 44px;
     }
     .composer.expanded {
       padding: 0;
+      border-top-color: transparent;
     }
     .composer.expanded .expanded-scrim {
       display: none;
