@@ -42,13 +42,97 @@
   import { t } from '$lib/i18n';
   interface Props {
     compact?: boolean;
+    resizing?: boolean;
     onselect?: (roomId: string) => void;
     onsettings?: (section?: 'tags' | 'account') => void;
     onexpand?: () => void;
     onsearch?: () => void;
   }
-  let { compact = false, onselect, onsettings, onexpand, onsearch }: Props = $props();
+  let { compact = false, resizing = false, onselect, onsettings, onexpand, onsearch }: Props = $props();
   const uid = $props.id();
+
+  let sidebarEl: HTMLElement | undefined = $state();
+  // Compact and expanded modes render different markup (rail avatars vs rows + search/tags).
+  // Fade the old content out over duration-fast, swap at opacity 0, then fade the new content in.
+  let renderedCompact = $state(untrack(() => compact));
+  let transitionPhase = $state<'idle' | 'out' | 'swap' | 'in'>('idle');
+  let swapTimer: ReturnType<typeof setTimeout> | null = null;
+  let settleTimer: ReturnType<typeof setTimeout> | null = null;
+  let transitionSeq = 0;
+
+  function clearTransitionTimers() {
+    transitionSeq += 1;
+    if (swapTimer !== null) {
+      clearTimeout(swapTimer);
+      swapTimer = null;
+    }
+    if (settleTimer !== null) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+    }
+  }
+
+  /** Reads `--alloy-motion-duration-fast` in ms; returns 0 under reduced motion or without tokens. */
+  function fastMotionMs(el: HTMLElement | undefined): number {
+    if (typeof window === 'undefined' || !el) return 0;
+    if (document.documentElement.dataset.reducedMotion === 'true') return 0;
+    if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return 0;
+    }
+    const raw = getComputedStyle(el).getPropertyValue('--alloy-motion-duration-fast').trim();
+    if (!raw) return 0;
+    const value = Number.parseFloat(raw);
+    if (!Number.isFinite(value) || value <= 0) return 0;
+    return raw.endsWith('ms') ? value : raw.endsWith('s') ? value * 1000 : value;
+  }
+
+  $effect(() => {
+    const target = compact;
+    const draggingSplit = resizing;
+    untrack(() => {
+      if (draggingSplit) {
+        clearTransitionTimers();
+        renderedCompact = target;
+        transitionPhase = 'idle';
+        return;
+      }
+      if (target === renderedCompact) {
+        if (transitionPhase === 'out' || transitionPhase === 'swap') {
+          clearTransitionTimers();
+          transitionPhase = 'idle';
+        }
+        return;
+      }
+      clearTransitionTimers();
+      const duration = fastMotionMs(sidebarEl);
+      if (duration <= 0) {
+        renderedCompact = target;
+        transitionPhase = 'idle';
+        return;
+      }
+      const seq = transitionSeq;
+      transitionPhase = 'out';
+      swapTimer = setTimeout(() => {
+        swapTimer = null;
+        if (seq !== transitionSeq) return;
+        renderedCompact = target;
+        // Commit the swapped markup at opacity 0, flush layout, then transition cleanly to opacity 1.
+        transitionPhase = 'swap';
+        void tick().then(() => {
+          if (seq !== transitionSeq) return;
+          void sidebarEl?.offsetWidth;
+          transitionPhase = 'in';
+          settleTimer = setTimeout(() => {
+            settleTimer = null;
+            if (seq !== transitionSeq) return;
+            transitionPhase = 'idle';
+          }, duration);
+        });
+      }, duration);
+    });
+  });
+
+  $effect(() => () => clearTransitionTimers());
 
   type RoomItem = (typeof roomsStore.rooms)[number];
 
@@ -717,7 +801,7 @@
     class:drop-before={dropBefore}
     class:drop-after={dropAfter}
   >
-    {#if compact}
+    {#if renderedCompact}
       <!-- Kept outside the button and wired with aria-labelledby so TooltipLayer still shows the
            chat name tooltip even for read, unpinned chats (where textContent would otherwise match
            data-tooltip) while keeping a single shared button element without label-in-name drift. -->
@@ -728,14 +812,14 @@
     <button
       type="button"
       class="row"
-      class:compact-row={compact}
+      class:compact-row={renderedCompact}
       class:active
       class:unread={(unread > 0 || markedUnread) && !muted}
       class:muted
       data-room-id={r.id}
       aria-current={active ? 'true' : undefined}
-      aria-labelledby={compact ? compactLabelId : undefined}
-      data-tooltip={compact ? roomTitle(r) : undefined}
+      aria-labelledby={renderedCompact ? compactLabelId : undefined}
+      data-tooltip={renderedCompact ? roomTitle(r) : undefined}
       aria-keyshortcuts={reorderable ? 'Shift+F10 Alt+ArrowUp Alt+ArrowDown' : 'Shift+F10'}
       tabindex={viewport.isPhone ? undefined : r.id === rovingStopId ? 0 : -1}
       draggable={reorderable ? 'true' : undefined}
@@ -749,7 +833,7 @@
       ondragleave={(e) => onRowDragLeave(e, r)}
       ondrop={(e) => onRowDrop(e, r)}
     >
-      {#if compact}
+      {#if renderedCompact}
         <span class="pinned avatar" aria-hidden="true">
           <RoomAvatar
             roomId={r.id}
@@ -820,7 +904,7 @@
         </span>
       {/if}
     </button>
-    {#if !compact && !viewport.isPhone}
+    {#if !renderedCompact && !viewport.isPhone}
       <button
         type="button"
         class="more"
@@ -879,7 +963,7 @@
     bind:this={vlist}
     data={virtualItems}
     getKey={(item: SidebarListItem) => item.key}
-    itemSize={compact ? 54 : 50}
+    itemSize={renderedCompact ? 54 : 50}
     bufferSize={250}
     ssrCount={15}
     keepMounted={rovingStopIndex}
@@ -888,7 +972,7 @@
   >
     {#snippet children(item: SidebarListItem)}
       {#if item.kind === 'tag-header'}
-        {#if !compact}
+        {#if !renderedCompact}
           <div class="vlist-header" role="presentation">
             <h4>
               <span>{item.name}</span>
@@ -909,10 +993,16 @@
   </VList>
 {/snippet}
 
-<section class="sidebar" class:compact aria-label={t('sidebar-rooms')}>
+<section
+  bind:this={sidebarEl}
+  class="sidebar"
+  class:compact={renderedCompact}
+  data-transition={transitionPhase === 'idle' ? undefined : transitionPhase}
+  aria-label={t('sidebar-rooms')}
+>
   <!-- Top bar beside (or below, in the compact rail) the traffic lights. -->
   <header class="head" data-tauri-drag-region use:contextmenu={paneItems}>
-    {#if compact}
+    {#if renderedCompact}
       <button
         type="button"
         class="icon rail-expand"
@@ -941,7 +1031,7 @@
     {/if}
   </header>
 
-  {#if !compact}
+  {#if !renderedCompact}
     {#if refreshStore.busy}
       <p class="refreshing" role="status">{t('sidebar-refreshing-hellip')}</p>
     {:else if refreshStore.error && !connectivity.offline}
@@ -1044,7 +1134,7 @@
       </section>
     {/if}
 
-    {#if searching && !compact}
+    {#if searching && !renderedCompact}
       <section class="group search-results" aria-label={t('sidebar-messages')}>
         <h3><span>{t('sidebar-messages')}</span><span class="section-count">{globalSearch.hits.length}</span></h3>
         {#if globalSearch.error}
@@ -1074,14 +1164,14 @@
       </section>
     {/if}
 
-    {#if nothing && !compact}
+    {#if nothing && !renderedCompact}
       <p class="empty">
         {#if !roomsStore.loaded}{t('sidebar-loading-conversations')}{:else if roomsStore.query}{t('sidebar-no-matches')}{:else}{t('sidebar-nothing-here-yet')}{/if}
       </p>
     {/if}
   </div>
 
-  {#if !compact}
+  {#if !renderedCompact}
     <UpdateNotice />
   {/if}
 </section>
@@ -1106,10 +1196,41 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
+    overflow: hidden;
     container-type: inline-size;
     height: 100%;
     background: transparent;
     color: var(--alloy-color-text-secondary);
+  }
+  /* Hold rendered width during the expand/collapse swap so text never squashes or wraps and
+     avatars stay anchored while the column clips overflow. */
+  .sidebar:not(.compact)[data-transition] {
+    min-width: var(--sidebar-width, 0);
+  }
+  .sidebar.compact[data-transition] {
+    width: var(--sidebar-rail-width, 72px);
+  }
+  .sidebar > :global(*) {
+    transition: opacity var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease-in-out);
+  }
+  .sidebar[data-transition='out'] > :global(*) {
+    opacity: 0;
+  }
+  .sidebar[data-transition='swap'] > :global(*) {
+    opacity: 0;
+    transition: none;
+  }
+  .sidebar[data-transition='in'] > :global(*) {
+    opacity: 1;
+    transition: opacity var(--alloy-motion-duration-fast) var(--alloy-motion-easing-enter);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .sidebar > :global(*) {
+      transition: none;
+    }
+  }
+  :global(:root[data-reduced-motion='true']) .sidebar > :global(*) {
+    transition: none;
   }
   .head {
     display: flex;

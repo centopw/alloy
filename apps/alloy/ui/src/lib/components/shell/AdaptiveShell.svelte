@@ -74,6 +74,36 @@
   let windowFocused = $state(typeof document === 'undefined' ? true : document.hasFocus());
   let hudVisible = $state(false);
   let innerWidth = $state(1280);
+  // Active ResizeHandle drag: disables the shell grid transition so the column follows the pointer 1:1.
+  let resizingHandle = $state<'sidebar' | 'details' | null>(null);
+  const resizing = $derived(resizingHandle !== null);
+
+  function endResize() {
+    resizingHandle = null;
+  }
+
+  /** Tracks pointer drag lifecycle bubbling from a child ResizeHandle without modifying it. */
+  function trackResize(node: HTMLElement, which: 'sidebar' | 'details') {
+    const onDown = (e: PointerEvent) => {
+      if (e.button === 0) resizingHandle = which;
+    };
+    const onEnd = () => {
+      if (resizingHandle === which) resizingHandle = null;
+    };
+    node.addEventListener('pointerdown', onDown);
+    node.addEventListener('pointerup', onEnd);
+    node.addEventListener('pointercancel', onEnd);
+    node.addEventListener('lostpointercapture', onEnd);
+    return {
+      destroy() {
+        node.removeEventListener('pointerdown', onDown);
+        node.removeEventListener('pointerup', onEnd);
+        node.removeEventListener('pointercancel', onEnd);
+        node.removeEventListener('lostpointercapture', onEnd);
+        onEnd();
+      },
+    };
+  }
 
   // ADR 0002 breakpoints: wide >= 1100px, medium 900-1099px, narrow < 900px.
   const breakpoint = $derived<'wide' | 'medium' | 'narrow'>(
@@ -245,6 +275,19 @@
     });
   });
 
+  // Clear active resize state if the pointer releases outside the handle or window loses focus.
+  $effect(() => {
+    if (!resizing) return;
+    window.addEventListener('pointerup', endResize);
+    window.addEventListener('pointercancel', endResize);
+    window.addEventListener('blur', endResize);
+    return () => {
+      window.removeEventListener('pointerup', endResize);
+      window.removeEventListener('pointercancel', endResize);
+      window.removeEventListener('blur', endResize);
+    };
+  });
+
   // On phones an open room info or room search overlay takes a Back entry, so Back closes it before the chat.
   $effect(() => {
     if (breakpoint !== 'narrow' || infoMode !== 'overlay') return;
@@ -391,6 +434,7 @@
   data-pane={pane}
   data-side={infoMode}
   data-sidebar={layout.sidebarCollapsed ? 'collapsed' : 'expanded'}
+  data-resizing={resizing ? 'true' : undefined}
   style:--sidebar-width="{layout.sidebarWidth}px"
   style:--sidebar-rail-width="{SIDEBAR_RAIL_WIDTH}px"
   style:--details-width="{layout.detailsWidth}px"
@@ -399,6 +443,7 @@
     <div class="list-body" id="room-list" tabindex="-1">
       <Sidebar
         compact={sidebarCompact}
+        {resizing}
         onselect={pick}
         onsettings={openSettings}
         onexpand={() => layout.setSidebarCollapsed(false)}
@@ -418,7 +463,7 @@
   {#if breakpoint !== 'narrow'}
     <!-- The handle stays mounted while the list is hidden: dragging the left edge opens the
          list again, so collapsing is never a one-way door. -->
-    <div class="split split-sidebar">
+    <div class="split split-sidebar" use:trackResize={'sidebar'}>
       <ResizeHandle
         value={layout.sidebarWidth}
         min={LAYOUT_LIMITS.sidebarWidth.min}
@@ -435,6 +480,7 @@
           if (layout.sidebarCollapsed) layout.setSidebarCollapsed(false);
           layout.set('sidebarWidth', v);
         }}
+        ondone={endResize}
         oncollapse={() => layout.setSidebarCollapsed(true)}
       />
     </div>
@@ -497,7 +543,7 @@
   </main>
 
   {#if infoMode === 'column'}
-    <div class="split split-details">
+    <div class="split split-details" use:trackResize={'details'}>
       <ResizeHandle
         value={layout.detailsWidth}
         min={LAYOUT_LIMITS.detailsWidth.min}
@@ -506,6 +552,7 @@
         label={t('adaptive-shell-resize-side-panel')}
         edge="start"
         onchange={(v) => layout.set('detailsWidth', v)}
+        ondone={endResize}
       />
     </div>
   {/if}
@@ -638,6 +685,7 @@
     padding: var(--alloy-safe-area-top) var(--alloy-safe-area-right) var(--alloy-safe-area-bottom)
       var(--alloy-safe-area-left);
     color: var(--alloy-color-text-primary);
+    transition: grid-template-columns var(--alloy-motion-duration-slow) var(--alloy-motion-easing-enter);
   }
   .shell[data-side='column'] {
     grid-template-columns: var(--sidebar-width, 240px) minmax(0, 1fr) var(--details-width, 320px);
@@ -646,10 +694,17 @@
   .shell[data-layout='wide'][data-sidebar='collapsed'],
   .shell[data-layout='medium'][data-sidebar='collapsed'] {
     grid-template-columns: var(--sidebar-rail-width, 72px) minmax(0, 1fr);
+    transition: grid-template-columns var(--alloy-motion-duration-normal) var(--alloy-motion-easing-ease-in-out);
   }
   .shell[data-layout='wide'][data-sidebar='collapsed'][data-side='column'],
   .shell[data-layout='medium'][data-sidebar='collapsed'][data-side='column'] {
     grid-template-columns: var(--sidebar-rail-width, 72px) minmax(0, 1fr) var(--details-width, 320px);
+  }
+  /* Follow the pointer 1:1 while a resize handle drag is active. */
+  .shell[data-resizing],
+  .shell[data-layout='wide'][data-sidebar='collapsed'][data-resizing],
+  .shell[data-layout='medium'][data-sidebar='collapsed'][data-resizing] {
+    transition: none;
   }
   /* Handles straddle the hairline; the wrapper gives them a hit area without a gutter between panes. */
   .split {
@@ -662,11 +717,18 @@
   }
   .split-sidebar {
     left: calc(var(--sidebar-width, 240px) - 5px);
+    transition: left var(--alloy-motion-duration-slow) var(--alloy-motion-easing-enter);
   }
   /* Collapsed rail: the handle stays on the rail's trailing edge so dragging right opens the list. */
   .shell[data-layout='wide'][data-sidebar='collapsed'] .split-sidebar,
   .shell[data-layout='medium'][data-sidebar='collapsed'] .split-sidebar {
     left: calc(var(--sidebar-rail-width, 72px) - 5px);
+    transition: left var(--alloy-motion-duration-normal) var(--alloy-motion-easing-ease-in-out);
+  }
+  .shell[data-resizing] .split-sidebar,
+  .shell[data-layout='wide'][data-sidebar='collapsed'][data-resizing] .split-sidebar,
+  .shell[data-layout='medium'][data-sidebar='collapsed'][data-resizing] .split-sidebar {
+    transition: none;
   }
   .split-details {
     right: calc(var(--details-width, 320px) - 5px);
@@ -678,7 +740,7 @@
     grid-template-columns: minmax(0, 1fr);
     min-width: 0;
     min-height: 0;
-    overflow: visible;
+    overflow: hidden;
     background: transparent;
   }
   .list-body {
@@ -806,6 +868,7 @@
   .shell[data-layout='narrow'] {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
+    transition: none;
     /* The tab bar pads the bottom safe area itself on the list screen. */
     padding: var(--alloy-safe-area-top) var(--alloy-safe-area-right) 0 var(--alloy-safe-area-left);
   }
@@ -889,5 +952,23 @@
     to {
       transform: none;
     }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .shell,
+    .shell[data-layout='wide'][data-sidebar='collapsed'],
+    .shell[data-layout='medium'][data-sidebar='collapsed'],
+    .split-sidebar,
+    .shell[data-layout='wide'][data-sidebar='collapsed'] .split-sidebar,
+    .shell[data-layout='medium'][data-sidebar='collapsed'] .split-sidebar {
+      transition: none;
+    }
+  }
+  :global(:root[data-reduced-motion='true']) .shell,
+  :global(:root[data-reduced-motion='true']) .shell[data-layout='wide'][data-sidebar='collapsed'],
+  :global(:root[data-reduced-motion='true']) .shell[data-layout='medium'][data-sidebar='collapsed'],
+  :global(:root[data-reduced-motion='true']) .split-sidebar,
+  :global(:root[data-reduced-motion='true']) .shell[data-layout='wide'][data-sidebar='collapsed'] .split-sidebar,
+  :global(:root[data-reduced-motion='true']) .shell[data-layout='medium'][data-sidebar='collapsed'] .split-sidebar {
+    transition: none;
   }
 </style>

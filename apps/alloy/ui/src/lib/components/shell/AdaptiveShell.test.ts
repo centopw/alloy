@@ -246,6 +246,105 @@ describe('AdaptiveShell collapsed sidebar rail', () => {
     expect(target.querySelector('.nav .sidebar.compact')).toBeNull();
     expect(target.querySelector('.nav .search-row .brand-mark')).not.toBeNull();
   });
+
+  it('reaches the collapsed rail and expanded list states with details closed and open', () => {
+    roomsStore.activeRoomId = ROOM.id;
+    const { target } = renderShell(1280);
+    const shell = target.querySelector<HTMLElement>('.shell')!;
+
+    expect(shell.dataset.sidebar).toBe('expanded');
+    expect(shell.dataset.side).toBe('none');
+    expect(target.querySelector('.nav .sidebar.compact')).toBeNull();
+    expect(target.querySelector('button.row:not(.compact-row)[data-room-id="r1"]')).not.toBeNull();
+
+    // Collapse with details closed.
+    layout.setSidebarCollapsed(true);
+    flushSync();
+    expect(shell.dataset.sidebar).toBe('collapsed');
+    expect(target.querySelector('.nav .sidebar.compact')).not.toBeNull();
+    expect(target.querySelector('button.row.compact-row[data-room-id="r1"]')).not.toBeNull();
+
+    // Expand via rail button.
+    target.querySelector<HTMLButtonElement>('.head .rail-expand')!.click();
+    flushSync();
+    expect(shell.dataset.sidebar).toBe('expanded');
+    expect(target.querySelector('.nav .sidebar.compact')).toBeNull();
+    expect(target.querySelector('.nav .search-row')).not.toBeNull();
+
+    // Repeat with the details column open.
+    ui.openRoomInfo('info');
+    flushSync();
+    expect(shell.dataset.side).toBe('column');
+
+    layout.setSidebarCollapsed(true);
+    flushSync();
+    expect(shell.dataset.sidebar).toBe('collapsed');
+    expect(shell.dataset.side).toBe('column');
+    expect(target.querySelector('.nav .sidebar.compact')).not.toBeNull();
+    expect(target.querySelector('button.row.compact-row[data-room-id="r1"]')).not.toBeNull();
+
+    target.querySelector<HTMLButtonElement>('.head .rail-expand')!.click();
+    flushSync();
+    expect(shell.dataset.sidebar).toBe('expanded');
+    expect(shell.dataset.side).toBe('column');
+    expect(target.querySelector('.nav .sidebar.compact')).toBeNull();
+    expect(target.querySelector('button.row:not(.compact-row)[data-room-id="r1"]')).not.toBeNull();
+  });
+
+  it('sets data-resizing on .shell during sidebar and details resize drags and clears it afterwards', () => {
+    roomsStore.activeRoomId = ROOM.id;
+    const { target } = renderShell(1280);
+    const shell = target.querySelector<HTMLElement>('.shell')!;
+    const sidebarHandle = target.querySelector<HTMLElement>('.split-sidebar [role="separator"]')!;
+    sidebarHandle.setPointerCapture = vi.fn();
+
+    expect(shell.hasAttribute('data-resizing')).toBe(false);
+
+    // Non-primary pointer button does not enter resizing state.
+    sidebarHandle.dispatchEvent(new PointerEvent('pointerdown', { button: 2, clientX: 240, pointerId: 1, bubbles: true }));
+    flushSync();
+    expect(shell.hasAttribute('data-resizing')).toBe(false);
+
+    // Sidebar handle drag: data-resizing is set on pointerdown, kept on move, cleared on pointerup.
+    sidebarHandle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 240, pointerId: 2, bubbles: true }));
+    flushSync();
+    expect(shell.hasAttribute('data-resizing')).toBe(true);
+
+    sidebarHandle.dispatchEvent(new PointerEvent('pointermove', { clientX: 280, pointerId: 2, bubbles: true }));
+    flushSync();
+    expect(shell.hasAttribute('data-resizing')).toBe(true);
+    expect(layout.sidebarWidth).toBe(280);
+
+    sidebarHandle.dispatchEvent(new PointerEvent('pointerup', { clientX: 280, pointerId: 2, bubbles: true }));
+    flushSync();
+    expect(shell.hasAttribute('data-resizing')).toBe(false);
+
+    // pointercancel also clears data-resizing.
+    sidebarHandle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 280, pointerId: 3, bubbles: true }));
+    flushSync();
+    expect(shell.hasAttribute('data-resizing')).toBe(true);
+    sidebarHandle.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 3, bubbles: true }));
+    flushSync();
+    expect(shell.hasAttribute('data-resizing')).toBe(false);
+
+    // Details column handle drag: data-resizing is set during drag and cleared on pointerup.
+    ui.openRoomInfo('info');
+    flushSync();
+    const detailsHandle = target.querySelector<HTMLElement>('.split-details [role="separator"]')!;
+    detailsHandle.setPointerCapture = vi.fn();
+
+    detailsHandle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 900, pointerId: 4, bubbles: true }));
+    flushSync();
+    expect(shell.hasAttribute('data-resizing')).toBe(true);
+
+    detailsHandle.dispatchEvent(new PointerEvent('pointermove', { clientX: 880, pointerId: 4, bubbles: true }));
+    flushSync();
+    expect(shell.hasAttribute('data-resizing')).toBe(true);
+
+    detailsHandle.dispatchEvent(new PointerEvent('pointerup', { clientX: 880, pointerId: 4, bubbles: true }));
+    flushSync();
+    expect(shell.hasAttribute('data-resizing')).toBe(false);
+  });
 });
 
 describe('AdaptiveShell conversation card and composer placement', () => {
