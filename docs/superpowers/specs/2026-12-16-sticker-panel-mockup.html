@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sticker panel mockup (2026-12-16)</title>
+<style>
+  body { margin:0; padding:32px; background:#1d1d1f; color:#f5f5f7; font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+  h2 { margin:0 0 6px; } .subtitle { color:#a1a1a6; margin:0 0 20px; }
+  .cards { display:grid; gap:20px; } .card { background:#2c2c2e; border:1px solid #3a3a3c; border-radius:12px; overflow:hidden; }
+  .card-body { padding:14px 18px; } .card-body h3 { margin:0 0 4px; } .card-body p { margin:0; color:#a1a1a6; }
+  .section { margin-top:18px; } .cap { color:#a1a1a6; }
+  .card[data-choice="side"] { outline:2px solid #e3a05a; }
+</style>
+</head>
+<body>
+<style>
+  .cards { grid-template-columns: 1fr !important; }
+  .cards .card-image { aspect-ratio:auto; display:block; padding:0; }
+  .ax { width:100%; box-sizing:border-box; }
+  .ax .me { float:none !important; display:block; }
+  .ax { --shell:#17181b; --card:#1f2024; --pop:#26272c; --line:#34353b; --muted:#8b8d94; --text:#e9e9ec; --accent:#e3a05a; --accentbg:#3a2d22;
+        background:var(--shell); color:var(--text); border-radius:12px; padding:10px; font:13px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; position:relative; height:430px; overflow:hidden; }
+  .ax .chat { background:var(--card); border-radius:12px; position:absolute; left:10px; right:10px; top:10px; bottom:58px; padding:12px; }
+  .ax .bubble { background:#2a2b30; border-radius:14px; padding:8px 11px; display:inline-block; margin-bottom:8px; max-width:70%; }
+  .ax .me { float:right; clear:both; font-size:54px; line-height:1; background:none; padding:0; }
+  .ax .composer { position:absolute; left:14px; right:14px; bottom:12px; height:36px; display:flex; align-items:center; gap:12px; color:var(--muted); }
+  .ax .composer .field { flex:1; }
+  .ax .ico { width:26px; height:26px; border-radius:8px; display:grid; place-items:center; font-size:16px; color:var(--muted); }
+  .ax .ico.on { background:var(--accentbg); color:var(--accent); }
+  .ax .pop { position:absolute; background:var(--pop); border:1px solid var(--line); border-radius:14px; box-shadow:0 12px 32px rgba(0,0,0,.45); overflow:hidden; }
+  .ax .tabs { display:flex; gap:4px; padding:8px; border-bottom:1px solid var(--line); }
+  .ax .tab { padding:4px 10px; border-radius:8px; color:var(--muted); font-weight:600; }
+  .ax .tab.on { background:var(--accentbg); color:var(--accent); }
+  .ax .search { margin:8px; border:1px solid var(--line); border-radius:9px; padding:6px 9px; color:var(--muted); }
+  .ax .sec { padding:2px 10px; color:var(--muted); font-size:10.5px; letter-spacing:.06em; text-transform:uppercase; font-weight:700; }
+  .ax .grid { display:grid; gap:4px; padding:4px 8px 8px; }
+  .ax .st { aspect-ratio:1; display:grid; place-items:center; border-radius:10px; position:relative; }
+  .ax .st:hover { background:#303137; }
+  .ax .anim::after { content:""; position:absolute; right:5px; bottom:5px; width:6px; height:6px; border-radius:50%; background:var(--accent); opacity:.85; }
+  .ax .packs { display:flex; gap:6px; padding:7px 8px; border-top:1px solid var(--line); }
+  .ax .pk { width:26px; height:26px; border-radius:8px; display:grid; place-items:center; font-size:15px; background:#2f3036; }
+  .ax .pk.on { outline:2px solid var(--accent); }
+  .ax .rail { display:flex; flex-direction:column; gap:6px; padding:8px; border-right:1px solid var(--line); }
+  .ax .note { margin:0 8px 6px; padding:5px 8px; border-radius:8px; background:#2d2a26; color:#d9b48a; font-size:11.5px; }
+  .ax .side { position:absolute; top:10px; right:10px; bottom:58px; width:200px; background:var(--card); border-radius:12px; border-left:1px solid var(--line); }
+  .cap { font-size:12px; color:var(--text-secondary); margin-top:6px; }
+</style>
+
+<h2>Where should the sticker picker live?</h2>
+<p class="subtitle">Same stickers in every chat: Saved first, then Recent, then your Telegram packs. The small orange dot marks animated stickers. Click the one that feels right, or mix them in your reply.</p>
+
+<div class="cards">
+
+  <div class="card" data-choice="tab">
+    <div class="card-image">
+      <div class="ax">
+        <div class="chat" style="right:10px">
+          <div class="bubble">Sticker picker branch is up for review</div>
+          <div class="bubble me">🦊</div>
+        </div>
+        <div class="pop" style="right:14px; bottom:54px; width:258px; height:330px;">
+          <div class="tabs"><span class="tab">Emoji</span><span class="tab on">Stickers</span></div>
+          <div class="search">Find by emoji, e.g. 😂</div>
+          <div class="sec">Saved</div>
+          <div class="grid" style="grid-template-columns:repeat(5,1fr); font-size:30px">
+            <div class="st">🦊</div><div class="st anim">🐱</div><div class="st">🍜</div><div class="st anim">🎉</div><div class="st">🙏</div>
+          </div>
+          <div class="sec">Cute Fox · Telegram</div>
+          <div class="grid" style="grid-template-columns:repeat(5,1fr); font-size:30px">
+            <div class="st anim">🦊</div><div class="st anim">😴</div><div class="st anim">🥺</div><div class="st anim">😡</div><div class="st anim">❤️</div>
+          </div>
+          <div class="packs" style="position:absolute; bottom:0; left:0; right:0; background:var(--pop)">
+            <span class="pk on">★</span><span class="pk">🕘</span><span class="pk">🦊</span><span class="pk">🐱</span><span class="pk">🐸</span><span class="pk">＋</span>
+          </div>
+        </div>
+        <div class="composer"><span class="ico">＋</span><span class="field">Message Dev Circle</span><span class="ico">⤢</span><span class="ico on">☺</span><span class="ico">➤</span></div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>A. A tab in the emoji panel</h3>
+      <p>The smiley button opens one panel with Emoji and Stickers tabs, like Telegram desktop. Pack icons along the bottom jump to a pack. Nothing new in the composer bar.</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="button">
+    <div class="card-image">
+      <div class="ax">
+        <div class="chat">
+          <div class="bubble">Sticker picker branch is up for review</div>
+          <div class="bubble me">🦊</div>
+        </div>
+        <div class="pop" style="right:14px; bottom:54px; width:300px; height:330px; display:flex;">
+          <div class="rail"><span class="pk on">★</span><span class="pk">🕘</span><span class="pk">🦊</span><span class="pk">🐱</span><span class="pk">🐸</span><span class="pk">＋</span></div>
+          <div style="flex:1; min-width:0">
+            <div class="search">Find by emoji, e.g. 😂</div>
+            <div class="sec">Saved</div>
+            <div class="grid" style="grid-template-columns:repeat(4,1fr); font-size:38px">
+              <div class="st">🦊</div><div class="st anim">🐱</div><div class="st">🍜</div><div class="st anim">🎉</div>
+              <div class="st">🙏</div><div class="st">🐶</div><div class="st anim">🌧️</div><div class="st">☕</div>
+            </div>
+            <div class="sec">Cute Fox · Telegram</div>
+            <div class="grid" style="grid-template-columns:repeat(4,1fr); font-size:38px">
+              <div class="st anim">🦊</div><div class="st anim">😴</div><div class="st anim">🥺</div><div class="st anim">😡</div>
+            </div>
+          </div>
+        </div>
+        <div class="composer"><span class="ico">＋</span><span class="field">Message Dev Circle</span><span class="ico">⤢</span><span class="ico on">▣</span><span class="ico">☺</span><span class="ico">➤</span></div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>B. Its own sticker button</h3>
+      <p>A sticker button next to the smiley opens a stickers-only panel: packs down the left side, bigger stickers in four columns. Emoji stay separate and quick.</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="side">
+    <div class="card-image">
+      <div class="ax">
+        <div class="chat" style="right:218px">
+          <div class="bubble">Sticker picker branch is up for review</div>
+          <div class="bubble me">🦊</div>
+        </div>
+        <div class="side">
+          <div class="tabs"><span class="tab">Emoji</span><span class="tab on">Stickers</span></div>
+          <div class="search">Find by emoji</div>
+          <div class="sec">Saved</div>
+          <div class="grid" style="grid-template-columns:repeat(3,1fr); font-size:36px">
+            <div class="st">🦊</div><div class="st anim">🐱</div><div class="st">🍜</div><div class="st anim">🎉</div><div class="st">🙏</div><div class="st">🐶</div>
+          </div>
+          <div class="sec">Cute Fox · Telegram</div>
+          <div class="grid" style="grid-template-columns:repeat(3,1fr); font-size:36px">
+            <div class="st anim">🦊</div><div class="st anim">😴</div><div class="st anim">🥺</div>
+          </div>
+        </div>
+        <div class="composer" style="right:226px"><span class="ico">＋</span><span class="field">Message Dev Circle</span><span class="ico on">☺</span><span class="ico">➤</span></div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>C. A side panel that stays open</h3>
+      <p>Stickers dock on the right of the chat, like the chat info panel, and stay open while you keep chatting. Best on a wide window; on a phone it becomes a sheet under the input.</p>
+    </div>
+  </div>
+
+</div>
+
+<div class="section" style="margin-top:18px">
+  <p class="cap"><strong>In every option</strong>: right-click (or long-press) a sticker someone sent you and choose <em>Save sticker</em> to add it to Saved. On a phone the picker opens where the keyboard was, like Telegram. In an older unencrypted Messenger chat, one quiet line at the top of the picker says stickers arrive there as photos.</p>
+</div>
+
+<p class="cap">Owner's pick (2026-12-16): <strong>C</strong>, outlined.</p>
+</body>
+</html>
