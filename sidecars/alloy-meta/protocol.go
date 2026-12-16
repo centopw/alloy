@@ -629,6 +629,27 @@ type RestoreParams struct {
 	Session string `json:"session"`
 }
 
+// StoredChat is the subset of a host-stored chat row supplied on `start` so the sidecar can
+// revisit encrypted direct chats whose stored title is still Meta's "username" placeholder
+// without clobbering their stored activity, unread, pin, archive, or mute state.
+type StoredChat struct {
+	RemoteChatID   string  `json:"remote_chat_id"`
+	Kind           string  `json:"kind"`
+	Title          string  `json:"title"`
+	LastActivityAt int64   `json:"last_activity_at,omitempty"`
+	UnreadCount    uint32  `json:"unread_count,omitempty"`
+	IsPinned       bool    `json:"is_pinned,omitempty"`
+	PinOrder       *uint32 `json:"pin_order,omitempty"`
+	IsArchived     bool    `json:"is_archived,omitempty"`
+	IsMuted        bool    `json:"is_muted,omitempty"`
+}
+
+// StartParams carries optional host-supplied hints when starting live updates. Every field is
+// optional so older hosts sending "{}" remain compatible.
+type StartParams struct {
+	StoredChats []StoredChat `json:"stored_chats,omitempty"`
+}
+
 type SubmitLoginParams struct {
 	Input LoginInput `json:"input"`
 }

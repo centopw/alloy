@@ -12,10 +12,10 @@ use std::time::Duration;
 
 use alloy_connector::fake::{FAKE_CHAT_DIRECT, FAKE_CHAT_GROUP, FAKE_CODE, FAKE_USER_ID};
 use alloy_connector::{
-    ConnectionState, Connector, ConnectorError, ConnectorEvent, LoginInput, LoginStep, Network,
-    OutgoingMessage, RemoteMessage,
+    ChatKind, ConnectionState, Connector, ConnectorError, ConnectorEvent, LoginInput, LoginStep,
+    Network, OutgoingMessage, RemoteMessage,
 };
-use alloy_sidecar::{SidecarConfig, SidecarConnector};
+use alloy_sidecar::{SidecarConfig, SidecarConnector, StoredChat};
 use tokio::sync::mpsc::{Receiver, channel};
 
 /// Long enough for a restart (1 s backoff plus a fresh handshake) on a loaded machine.
@@ -1471,4 +1471,96 @@ async fn wait_for_relaunch(pids: &Path, count: usize) {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+#[tokio::test]
+async fn start_forwards_stored_chats_and_drops_repaired_entries_on_restart() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let start_log = directory.path().join("start-params.log");
+    let start_log_str = start_log.to_str().expect("UTF-8 temp path").to_string();
+
+    let mut cfg = config(
+        directory.path(),
+        &[
+            (
+                "ALLOY_FAKE_SIDECAR_START_PARAMS_LOG",
+                start_log_str.as_str(),
+            ),
+            (
+                "ALLOY_FAKE_SIDECAR_REPAIR_CHAT",
+                "e2ee:1001@msgr=Bùi Huỳnh Như",
+            ),
+        ],
+    );
+    cfg.stored_chats = vec![
+        StoredChat {
+            remote_chat_id: "e2ee:1001@msgr".to_string(),
+            kind: ChatKind::Direct,
+            title: "username".to_string(),
+            last_activity_at: 1_765_742_880_000,
+            unread_count: 1,
+            is_pinned: false,
+            pin_order: None,
+            is_archived: false,
+            is_muted: false,
+        },
+        StoredChat {
+            remote_chat_id: "e2ee:1002@msgr".to_string(),
+            kind: ChatKind::Direct,
+            title: "username".to_string(),
+            last_activity_at: 1_765_742_800_000,
+            unread_count: 0,
+            is_pinned: false,
+            pin_order: None,
+            is_archived: true,
+            is_muted: false,
+        },
+    ];
+
+    let connector = SidecarConnector::spawn(cfg).await.expect("spawn");
+    login(&connector).await;
+
+    let (sender, mut events) = channel(64);
+    connector.start(sender).await.expect("first start");
+
+    // Wait for the repaired chat_upserted event to reach the host before restarting.
+    loop {
+        if let ConnectorEvent::ChatUpserted { chat } = next_event(&mut events).await
+            && chat.remote_chat_id == "e2ee:1001@msgr"
+        {
+            assert_eq!(chat.title, "Bùi Huỳnh Như");
+            break;
+        }
+    }
+
+    // Restart the sidecar: e2ee:1001@msgr was already repaired, so only e2ee:1002@msgr should be
+    // sent on the second start.
+    connector.stop().await.expect("stop");
+    let (sender2, mut events2) = channel(64);
+    connector.start(sender2).await.expect("second start");
+    wait_for_online(&mut events2).await;
+    connector.stop().await.expect("final stop");
+
+    let lines: Vec<serde_json::Value> = std::fs::read_to_string(&start_log)
+        .expect("read start params log")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("valid start params JSON"))
+        .collect();
+    assert_eq!(lines.len(), 2, "expected two start calls, got {lines:?}");
+
+    let first_ids: Vec<&str> = lines[0]["stored_chats"]
+        .as_array()
+        .expect("first start carries stored_chats")
+        .iter()
+        .filter_map(|item| item["remote_chat_id"].as_str())
+        .collect();
+    assert_eq!(first_ids, vec!["e2ee:1001@msgr", "e2ee:1002@msgr"]);
+
+    let second_ids: Vec<&str> = lines[1]["stored_chats"]
+        .as_array()
+        .expect("second start carries remaining stored_chats")
+        .iter()
+        .filter_map(|item| item["remote_chat_id"].as_str())
+        .collect();
+    assert_eq!(second_ids, vec!["e2ee:1002@msgr"]);
 }

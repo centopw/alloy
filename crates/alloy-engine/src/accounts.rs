@@ -15,6 +15,7 @@ use alloy_protocol::{
     Account as AccountDto, AccountId, ConnectionStatus as ConnectionStatusDto, EngineEvent,
     MediaSource, UserId,
 };
+use alloy_sidecar::StoredChat;
 use alloy_store::{
     AccountRecord, AccountState as StoreAccountState, Network as StoreNetwork, StoreError,
 };
@@ -760,6 +761,47 @@ fn duration_to_millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
+async fn stored_chat_rows(
+    ctx: &EngineContext,
+    account_id: &str,
+    archived: bool,
+) -> Vec<alloy_store::ChatRecord> {
+    ctx.store
+        .list_chats(Some(account_id.to_string()), archived, u32::MAX)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!(account = %account_id, error = %err, "chat projection unreadable");
+            Vec::new()
+        })
+}
+
+// Messenger's initial inbox may omit encrypted-only threads after a restart.
+async fn load_placeholder_e2ee_chats(ctx: &EngineContext, account_id: &str) -> Vec<StoredChat> {
+    let mut placeholders = Vec::new();
+    for archived in [false, true] {
+        for chat in stored_chat_rows(ctx, account_id, archived).await {
+            if chat.kind == alloy_store::ChatKind::Direct
+                && chat.remote_chat_id.starts_with("e2ee:")
+                && let Some(title) = chat.title
+                && title.trim().eq_ignore_ascii_case("username")
+            {
+                placeholders.push(StoredChat {
+                    remote_chat_id: chat.remote_chat_id,
+                    kind: alloy_connector::ChatKind::Direct,
+                    title,
+                    last_activity_at: chat.last_activity_at.unwrap_or(0),
+                    unread_count: u32::try_from(chat.unread_count.max(0)).unwrap_or(u32::MAX),
+                    is_pinned: chat.is_pinned,
+                    pin_order: chat.pin_order.and_then(|order| u32::try_from(order).ok()),
+                    is_archived: chat.is_archived,
+                    is_muted: chat.is_muted,
+                });
+            }
+        }
+    }
+    placeholders
+}
+
 async fn attempt_start_stored_account(
     ctx: &EngineContext,
     record: &AccountRecord,
@@ -785,14 +827,20 @@ async fn attempt_start_stored_account(
         )))
     })?;
 
-    let connector = ctx
-        .factory
-        .create(
-            convert::network_store_to_protocol(record.network),
-            account_dir,
-        )
-        .await
-        .map_err(classify_connector_error)?;
+    let network = convert::network_store_to_protocol(record.network);
+    let stored_chats = if record.network == StoreNetwork::Messenger {
+        load_placeholder_e2ee_chats(ctx, &record.account_id).await
+    } else {
+        Vec::new()
+    };
+    let connector = if stored_chats.is_empty() {
+        ctx.factory.create(network, account_dir)
+    } else {
+        ctx.factory
+            .create_with_stored_chats(network, account_dir, stored_chats)
+    }
+    .await
+    .map_err(classify_connector_error)?;
 
     let user = match connector.restore(SessionBlob::new(session)).await {
         Ok(user) => user,
@@ -1382,21 +1430,9 @@ impl StoredChats {
     async fn load(ctx: &EngineContext, account_id: &str) -> Self {
         let mut activity = HashMap::new();
         for archived in [false, true] {
-            match ctx
-                .store
-                .list_chats(Some(account_id.to_string()), archived, u32::MAX)
-                .await
-            {
-                Ok(chats) => {
-                    for chat in chats {
-                        activity.insert(chat.remote_chat_id, chat.last_activity_at);
-                    }
-                }
-                // An unreadable projection is not a reason to trust it: an empty map makes the
-                // crawl follow every page, which is the safe direction.
-                Err(err) => {
-                    tracing::warn!(account = %account_id, error = %err, "chat projection unreadable");
-                }
+            // Missing rows make the crawl follow more pages, which is the safe direction.
+            for chat in stored_chat_rows(ctx, account_id, archived).await {
+                activity.insert(chat.remote_chat_id, chat.last_activity_at);
             }
         }
         Self { activity }
@@ -1755,6 +1791,73 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[tokio::test]
+    async fn messenger_restore_only_seeds_direct_encrypted_placeholders() {
+        use alloy_connector::ChatKind::{Direct, Group};
+        use alloy_storage::InMemorySecretStore;
+        use alloy_store::{NewAccount, Store};
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let ctx = EngineContext::with_store(
+            Store::open_in_memory([7; 32]).unwrap(),
+            dir.path().to_path_buf(),
+            secrets.clone(),
+            Arc::new(crate::factory::DefaultConnectorFactory::new(
+                secrets,
+                None,
+                dir.path(),
+            )),
+        );
+        let account = ctx
+            .store
+            .insert_account(NewAccount {
+                account_id: None,
+                network: StoreNetwork::Messenger,
+                remote_user_id: Some("self".into()),
+                display_name: None,
+                state: StoreAccountState::Active,
+            })
+            .await
+            .unwrap();
+        for (id, kind, title, archived) in [
+            ("e2ee:1@msgr", Direct, "username", false),
+            ("e2ee:2@msgr", Direct, " UserName ", true),
+            ("e2ee:3@msgr", Group, "username", false),
+            ("e2ee:4@msgr", Direct, "Ada", true),
+            ("5", Direct, "username", false),
+        ] {
+            crate::actor::apply_chat(
+                &ctx,
+                &account.account_id,
+                RemoteChat {
+                    remote_chat_id: id.into(),
+                    kind,
+                    title: title.into(),
+                    avatar: None,
+                    last_activity_at: 123,
+                    unread_count: 7,
+                    is_pinned: !archived,
+                    pin_order: (!archived).then_some(2),
+                    is_archived: archived,
+                    is_muted: true,
+                    parent_remote_chat_id: None,
+                    is_forum: false,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let chats = load_placeholder_e2ee_chats(&ctx, &account.account_id).await;
+        assert_eq!(chats.len(), 2);
+        assert_eq!(chats[0].remote_chat_id, "e2ee:1@msgr");
+        assert!(chats[0].is_pinned);
+        assert_eq!(chats[0].pin_order, Some(2));
+        assert_eq!(chats[1].remote_chat_id, "e2ee:2@msgr");
+        assert!(chats[1].is_archived && chats[1].is_muted);
+        assert_eq!(chats[1].unread_count, 7);
+        assert_eq!(chats[1].last_activity_at, 123);
+    }
 
     #[test]
     fn retry_delay_grows_caps_and_jitters_within_bounds() {

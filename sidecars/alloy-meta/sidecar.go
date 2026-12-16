@@ -135,6 +135,9 @@ type Messenger struct {
 	contactRateLimited bool
 	contactSession     uint64
 	contactFetchSem    chan struct{}
+	// pendingRepairs holds host-reported encrypted direct chats whose stored title is still a
+	// placeholder ("username"), waiting for a contact row with the person's real name.
+	pendingRepairs map[string]*pendingChatRepair
 	// members holds who is in each group thread, by thread key then contact id; the value says
 	// whether that person is an admin.
 	members          map[int64]map[int64]bool
@@ -211,6 +214,7 @@ func newMessenger(log zerolog.Logger, out *writer, cfg settings) *Messenger {
 		contactFetchSeen: make(map[int64]bool),
 		contactSession:   1,
 		contactFetchSem:  make(chan struct{}, 1),
+		pendingRepairs:   make(map[string]*pendingChatRepair),
 		members:          make(map[int64]map[int64]bool),
 		e2eeThreads:      make(map[string]*threadInfo),
 		messages:         make(map[string]*msgMeta),
@@ -254,7 +258,7 @@ func (m *Messenger) handle(method string, params json.RawMessage) (any, *WireErr
 	case "restore":
 		return m.restore(ctx, params)
 	case "start":
-		return nil, m.start(ctx)
+		return nil, m.start(ctx, params)
 	case "stop":
 		return nil, m.stop()
 	case "list_chats":
@@ -394,7 +398,11 @@ func (m *Messenger) loadInboxLockedGuarded(ctx context.Context) *WireError {
 }
 
 // start connects the socket, streams table updates as events and brings up the E2EE client.
-func (m *Messenger) start(ctx context.Context) *WireError {
+func (m *Messenger) start(ctx context.Context, params json.RawMessage) *WireError {
+	p, werr := parseStartParams(params)
+	if werr != nil {
+		return werr
+	}
 	m.mu.Lock()
 	if m.loggedOut || m.cookies == nil {
 		m.mu.Unlock()
@@ -462,6 +470,7 @@ func (m *Messenger) start(ctx context.Context) *WireError {
 	m.e2eeMu.Unlock()
 	go m.e2eeSupervisor(runCtx)
 	go m.sessionRotationLoop(runCtx)
+	m.revisitStoredPlaceholderChats(p.StoredChats)
 	return nil
 }
 
@@ -1039,6 +1048,7 @@ func (m *Messenger) applyTable(ctx context.Context, tbl *table.LSTable) {
 		}
 	}
 	m.applyThreadTableLocked(tbl)
+	emittedChatIDs := make(map[string]bool)
 	for key := range touched {
 		t := m.threads[key]
 		if t == nil {
@@ -1047,6 +1057,7 @@ func (m *Messenger) applyTable(ctx context.Context, tbl *table.LSTable) {
 		chat := m.chatForThreadLocked(t)
 		if before[key] != chatSnapshot(chat) {
 			events = append(events, NewChatUpsertedEvent(chat))
+			emittedChatIDs[chat.RemoteChatID] = true
 		}
 		if id, ok := m.missingContactIDLocked(t); ok {
 			missing = append(missing, id)
@@ -1060,9 +1071,27 @@ func (m *Messenger) applyTable(ctx context.Context, tbl *table.LSTable) {
 		chat := m.chatForThreadLocked(t)
 		if prev != chatSnapshot(chat) {
 			events = append(events, NewChatUpsertedEvent(chat))
+			emittedChatIDs[chat.RemoteChatID] = true
 		}
 		if cid, ok := m.missingContactIDLocked(t); ok {
 			missing = append(missing, cid)
+		}
+	}
+	if emitting && len(m.pendingRepairs) > 0 {
+		var resolvedIDs []string
+		for id, repair := range m.pendingRepairs {
+			if touched[repair.thread.Key] && m.contacts[repair.thread.Key].Name != "" {
+				resolvedIDs = append(resolvedIDs, id)
+			}
+		}
+		slices.Sort(resolvedIDs)
+		for _, id := range resolvedIDs {
+			repair := m.pendingRepairs[id]
+			delete(m.pendingRepairs, id)
+			if !emittedChatIDs[id] {
+				events = append(events, NewChatUpsertedEvent(m.chatForPendingRepairLocked(repair)))
+				emittedChatIDs[id] = true
+			}
 		}
 	}
 	for _, row := range tbl.LSDeleteThread {

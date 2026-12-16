@@ -36,8 +36,9 @@ use std::sync::Arc;
 
 use alloy_connector::fake::FakeConnector;
 use alloy_connector::{
-    BackfillAnchor, ConnectionState, Connector, ConnectorError, ConnectorEvent, Frame, LoginInput,
-    MediaRef, OutgoingMessage, PROTOCOL_VERSION, SessionBlob, decode_frame, encode_frame,
+    BackfillAnchor, ChatKind, ConnectionState, Connector, ConnectorError, ConnectorEvent, Frame,
+    LoginInput, MediaRef, OutgoingMessage, PROTOCOL_VERSION, RemoteChat, SessionBlob, decode_frame,
+    encode_frame,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -62,6 +63,8 @@ const STDIN_MODE_ENV: &str = "ALLOY_FAKE_SIDECAR_STDIN_MODE";
 const HOLD_DIR_ENV: &str = "ALLOY_FAKE_SIDECAR_HOLD_DIR";
 const LINGER_EXIT_AFTER_ENV: &str = "ALLOY_FAKE_SIDECAR_LINGER_EXIT_AFTER";
 const LINGER_EXIT_MS_ENV: &str = "ALLOY_FAKE_SIDECAR_LINGER_EXIT_MS";
+const START_PARAMS_LOG_ENV: &str = "ALLOY_FAKE_SIDECAR_START_PARAMS_LOG";
+const REPAIR_CHAT_ENV: &str = "ALLOY_FAKE_SIDECAR_REPAIR_CHAT";
 
 /// How many `restore` calls to answer with an injected failure, with the kind to answer with and
 /// the file that counts them across restarts.
@@ -350,7 +353,48 @@ async fn dispatch(
             encode_result(connector.restore(params.session).await?)
         }
         "start" => {
+            if let Ok(path) = env::var(START_PARAMS_LOG_ENV)
+                && let Ok(mut log) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+            {
+                let _ = writeln!(log, "{params}");
+            }
             connector.start(events.clone()).await?;
+            if let Ok(spec) = env::var(REPAIR_CHAT_ENV)
+                && let Some((target_id, resolved_title)) = spec.split_once('=')
+                && params
+                    .get("stored_chats")
+                    .and_then(Value::as_array)
+                    .is_some_and(|chats| {
+                        chats.iter().any(|chat| {
+                            chat.get("remote_chat_id").and_then(Value::as_str) == Some(target_id)
+                        })
+                    })
+            {
+                events
+                    .send(ConnectorEvent::ChatUpserted {
+                        chat: RemoteChat {
+                            remote_chat_id: target_id.to_string(),
+                            kind: ChatKind::Direct,
+                            title: resolved_title.to_string(),
+                            avatar: None,
+                            last_activity_at: 0,
+                            unread_count: 0,
+                            is_pinned: false,
+                            pin_order: None,
+                            is_archived: false,
+                            is_muted: false,
+                            parent_remote_chat_id: None,
+                            is_forum: false,
+                        },
+                    })
+                    .await
+                    .map_err(|_| ConnectorError::Network {
+                        message: "the host stopped reading events".to_string(),
+                    })?;
+            }
             if offline_attempt.is_some() || offline_retry_millis.is_some() {
                 // Injected only when the test asks for it: it exercises the host's path for an
                 // offline report that names its retry attempt and the delay it will wait.

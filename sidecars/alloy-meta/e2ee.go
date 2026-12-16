@@ -743,6 +743,7 @@ func (m *Messenger) topUpE2EEPreKeys(ctx context.Context, client *whatsmeow.Clie
 func (m *Messenger) ensureE2EEChat(jid waTypes.JID, isGroup bool, titleHint string) string {
 	chatID := "e2ee:" + jid.String()
 	m.mu.Lock()
+	delete(m.pendingRepairs, chatID)
 	if t, ok := m.e2eeThreads[chatID]; ok {
 		fetchID, _ := m.missingContactIDLocked(t)
 		m.mu.Unlock()

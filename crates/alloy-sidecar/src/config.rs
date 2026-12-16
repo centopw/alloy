@@ -3,6 +3,43 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use alloy_connector::ChatKind;
+use serde::{Deserialize, Serialize};
+
+fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Subset of a host-stored chat passed to the sidecar on `start` so it can revisit chats that the
+/// network's initial inbox table omits (such as encrypted direct chats whose stored title is still
+/// a placeholder) without clobbering their activity, unread, pin, archive, or mute state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredChat {
+    pub remote_chat_id: String,
+    pub kind: ChatKind,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub last_activity_at: i64,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub unread_count: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_order: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_archived: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_muted: bool,
+}
+
 /// Launch parameters for a [`crate::SidecarConnector`].
 ///
 /// The sidecar is a plain executable: the host passes the command line, extra environment
@@ -19,6 +56,9 @@ pub struct SidecarConfig {
     /// Directory the sidecar may keep credentials and media in. Passed as
     /// `ALLOY_SIDECAR_DATA_DIR`; created if it does not exist.
     pub data_dir: PathBuf,
+    /// Host-stored chats sent in `start` params so the sidecar can revisit placeholder titles at
+    /// startup. Empty for normal launches, which keeps `start` params `{}`.
+    pub stored_chats: Vec<StoredChat>,
     /// How long one request may stay unanswered before it fails. A sidecar that needs longer than
     /// this for a legitimate call is a bug worth surfacing.
     pub request_timeout: Duration,
@@ -43,6 +83,7 @@ impl SidecarConfig {
             args: Vec::new(),
             env: Vec::new(),
             data_dir: data_dir.into(),
+            stored_chats: Vec::new(),
             request_timeout: Duration::from_secs(60),
             hello_timeout: Duration::from_secs(10),
             max_restarts: 5,
