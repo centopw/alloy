@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.0 (pre-release)
+
+### Added
+- **Send stickers on Telegram and Messenger.** The smiley in the message field opens a panel beside the chat, where chat info opens, with Emoji and Stickers tabs. Stickers shows your Telegram sticker packs, Telegram favourites, a Recent row shared by all your accounts, and a Saved pack that lives on this device. Search by emoji. On phones the panel opens as a sheet from the bottom. Opening chat info closes it, and the other way round.
+- **Your Telegram packs come with you.** Alloy syncs the packs installed on each Telegram account, with favourites and recents, and checks for changes cheaply when nothing has changed. A sticker from one Telegram account's pack can be sent from another account and keeps its animation.
+- **Save a sticker from a message, or import your own.** Right-click a sticker in a chat and choose Save sticker to add it to Saved. The + at the end of the pack strip imports a PNG, WebP or JPEG as a sticker. Saved and imported stickers are your data: they stay in Alloy's data folder even when the media cache is cleared.
+- **Animated stickers reach Messenger.** Messenger's encrypted chats accept animated WebP stickers, so Alloy converts a Telegram animated or video sticker once, keeps the result and reuses it. On macOS a video sticker goes as a still image, because the system's web engine loses its transparency; the panel says so the first time.
+- **Plain Messenger chats get photos.** Messenger accepts only its own catalogue stickers in unencrypted chats and groups, so other stickers arrive there as photos. The panel tells you before you send.
+
+### Changed
+- **The sticker panel stays light with large libraries.** Only the stickers on screen are drawn, and only the one you point at or focus animates. A library of 200 packs opens and searches without slowing the window.
+- **A new database migration (0010)** adds sticker packs, the Saved pack and the Recent list, and marks which Messenger chats turn stickers into photos. It runs once on first start and does not change existing data.
+
+### Security
+- **Vite 8.4.4** for the development server's remote-code advisory (GHSA-p4f5-76q4-ffq7). It affects only `pnpm dev`, not the app you install.
+
 ## 0.6.9 (pre-release)
 
 ### Fixed
