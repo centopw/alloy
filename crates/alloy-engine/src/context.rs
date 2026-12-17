@@ -67,6 +67,7 @@ pub struct EngineContext {
     pub settings_lock: Arc<Mutex<()>>,
     /// Coalesces overlapping `cache::enforce_cap` calls across downloads and restores.
     pub(crate) cache_eviction: cache::CacheEvictor,
+    pub(crate) sticker_write: Arc<tokio::sync::Mutex<()>>,
     attachments: Arc<Mutex<AttachmentAllowlist>>,
     unrestricted_attachments: bool,
 }
@@ -90,6 +91,10 @@ impl EngineContext {
         let key = store_key(secrets.as_ref()).await?;
         let store = Store::open(data_dir.join("alloy.db"), key).map_err(map_store)?;
         let context = Self::with_store(store, data_dir, secrets, factory);
+        let root = context.data_dir.clone();
+        if let Err(e) = tokio::task::spawn_blocking(move || sweep_sticker_frames(&root)).await {
+            tracing::warn!(error=%e,"sticker cleanup failed");
+        }
         // No connector is running yet: a directory with no stored account belongs to a login
         // attempt that died before finishing, and nothing will ever use it.
         context.remove_orphan_account_dirs().await;
@@ -151,6 +156,7 @@ impl EngineContext {
             counters: ProjectionCounters::new(),
             settings_lock: Arc::new(Mutex::new(())),
             cache_eviction: cache::CacheEvictor::new(),
+            sticker_write: Default::default(),
             attachments: Arc::new(Mutex::new(AttachmentAllowlist::default())),
             unrestricted_attachments: false,
         }
@@ -253,6 +259,51 @@ impl EngineContext {
         self.attachments
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn sweep_sticker_frames(data_dir: &Path) {
+    for (folder, extension) in [("temp_voice", "png"), ("stickers", "part")] {
+        let entries = match std::fs::read_dir(data_dir.join(folder)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                tracing::warn!(error=%e,"cannot list sticker temporary files");
+                continue;
+            }
+        };
+        for entry in entries {
+            if let Err(e) = entry.and_then(|entry| {
+                let path = entry.path();
+                if path.extension().is_some_and(|ext| ext == extension) {
+                    std::fs::remove_file(path)?;
+                }
+                Ok(())
+            }) {
+                tracing::warn!(error=%e,"cannot clean sticker temporary file");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::items_after_test_module)]
+mod sticker_frame_sweep_tests {
+    use super::sweep_sticker_frames;
+    use std::fs;
+
+    #[test]
+    fn removes_png_frames_and_keeps_voice_clips() {
+        let dir = tempfile::tempdir().unwrap();
+        let voice = dir.path().join("temp_voice");
+        fs::create_dir(&voice).unwrap();
+        let frame = voice.join("frame.png");
+        let clip = voice.join("clip.webm");
+        fs::write(&frame, b"png").unwrap();
+        fs::write(&clip, b"webm").unwrap();
+        sweep_sticker_frames(dir.path());
+        assert!(!frame.exists());
+        assert!(clip.exists());
     }
 }
 

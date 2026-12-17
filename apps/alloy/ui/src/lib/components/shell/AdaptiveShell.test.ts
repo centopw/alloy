@@ -107,6 +107,7 @@ vi.mock('$lib/stores/viewport.svelte', () => ({ viewport: { isPhone: false } }))
 
 import { layout, LAYOUT_LIMITS, SIDEBAR_RAIL_WIDTH } from '$lib/stores/layout.svelte';
 import { roomsStore } from '$lib/stores/rooms.svelte';
+import { stickerPanel } from '$lib/stores/stickerPanel.svelte';
 import { timelineStore } from '$lib/stores/timeline.svelte';
 import { ui } from '$lib/stores/ui.svelte';
 import { uploadsStore } from '$lib/stores/uploads.svelte';
@@ -156,6 +157,7 @@ beforeEach(() => {
   roomsStore.query = '';
   layout.reset();
   ui.closeRoomInfo();
+  stickerPanel.close();
   (viewport as { isPhone: boolean }).isPhone = false;
 });
 
@@ -458,5 +460,61 @@ describe('AdaptiveShell conversation card and composer placement', () => {
     const card = target.querySelector<HTMLElement>('.chat')!;
     expect(card.querySelector('.forum-empty')).not.toBeNull();
     expect(target.querySelector('#conversation [data-composer-field]')).toBeNull();
+  });
+});
+
+describe('AdaptiveShell sticker side panel', () => {
+  it('opening room info closes the sticker panel and back, and stays open across room switches', () => {
+    const room2 = { ...ROOM, id: 'r2', name: 'Design Chat' } as unknown as RoomSummary;
+    roomsStore.rooms = [ROOM, room2];
+    roomsStore.activeRoomId = ROOM.id;
+    const { target } = renderShell(2560);
+    const shell = target.querySelector<HTMLElement>('.shell')!;
+
+    expect(shell.dataset.side).toBe('none');
+
+    stickerPanel.open({ tab: 'stickers', onEmoji: vi.fn() });
+    flushSync();
+    expect(shell.dataset.side).toBe('column');
+    expect(ui.roomInfoOpen).toBe(false);
+    expect(stickerPanel.isOpen).toBe(true);
+    expect(target.querySelector('.side')).not.toBeNull();
+
+    // Switching rooms keeps the sticker panel open (unlike RoomInfoPanel).
+    roomsStore.select(room2.id);
+    flushSync();
+    expect(stickerPanel.isOpen).toBe(true);
+    expect(shell.dataset.side).toBe('column');
+
+    // Opening room info closes the sticker panel.
+    ui.openRoomInfo('info');
+    flushSync();
+    expect(ui.roomInfoOpen).toBe(true);
+    expect(stickerPanel.isOpen).toBe(false);
+    expect(shell.dataset.side).toBe('column');
+
+    // Opening sticker panel closes room info.
+    stickerPanel.open({ tab: 'emoji', onEmoji: vi.fn() });
+    flushSync();
+    expect(ui.roomInfoOpen).toBe(false);
+    expect(stickerPanel.isOpen).toBe(true);
+    expect(shell.dataset.side).toBe('column');
+  });
+
+  it('opens the sticker panel in a BottomSheet at 390px phone width instead of the desktop side column', () => {
+    (viewport as { isPhone: boolean }).isPhone = true;
+    roomsStore.rooms = [ROOM];
+    roomsStore.activeRoomId = ROOM.id;
+    const { target } = renderShell(390);
+    // Open chat pane on phone.
+    target.querySelector<HTMLButtonElement>('button[data-room-id="r1"]')!.click();
+    flushSync();
+
+    stickerPanel.open({ tab: 'stickers', onEmoji: vi.fn() });
+    flushSync();
+
+    const shell = target.querySelector<HTMLElement>('.shell')!;
+    expect(shell.dataset.side).toBe('none');
+    expect(document.body.querySelector('.sheet[role="dialog"]')).not.toBeNull();
   });
 });

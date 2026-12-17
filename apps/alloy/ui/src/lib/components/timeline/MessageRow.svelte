@@ -3,7 +3,7 @@
   import type { MediaSource, TimelineItemDto } from '$lib/generated';
   import { Avatar, QuickReactions, UserName } from '../common';
   import Icon from '$lib/icons/Icon.svelte';
-  import { Reply, Pencil, Trash2, Copy, Download, Check, CheckCheck, Users, Forward, Ellipsis, Pin, PinOff, CircleAlert } from '$lib/icons';
+  import { Reply, Pencil, Trash2, Copy, Download, Check, CheckCheck, Users, Forward, Ellipsis, Pin, PinOff, CircleAlert, StickyNote } from '$lib/icons';
   import {
     canDeleteForEveryone,
     canEditItem,
@@ -23,6 +23,7 @@
   import { themeStore } from '$lib/theme/theme.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
   import { emojiPicker } from '$lib/stores/emojiPicker.svelte';
+  import { stickers } from '$lib/stores/stickers.svelte';
   import { interceptLinks } from '$lib/platform/links';
   import { contextmenu } from '$lib/platform/contextmenu';
   import { doubleTap } from '$lib/platform/doubleTap';
@@ -149,6 +150,9 @@
   const isImageMedia = $derived(
     item.content.kind === 'Media' &&
       ['image', 'sticker'].includes(item.content.data.media_kind)
+  );
+  const isStickerMedia = $derived(
+    item.content.kind === 'Media' && item.content.data.media_kind === 'sticker'
   );
   /** Audio and voice notes render the waveform player instead of a generic file tile. */
   const audioMedia = $derived(
@@ -704,6 +708,19 @@
       actions.push({ id: 'copy-picture', label: t('message-row-copy-picture'), icon: Copy, onselect: () => void copyPictureItem() });
     }
     actions.push({ id: 'copy-sender', label: t('message-row-copy-sender-id'), icon: Copy, onselect: () => void navigator.clipboard.writeText(item.sender) });
+
+    if (isStickerMedia && canAct && item.event_id) {
+      const eventId = item.event_id;
+      actions.push({
+        id: 'save-sticker',
+        label: t('message-row-save-sticker'),
+        icon: StickyNote,
+        onselect: () => {
+          const roomId = timelineStore.roomId;
+          if (roomId) void stickers.save(roomId, eventId);
+        },
+      });
+    }
 
     if (item.content.kind === 'Media' && canDownloadMedia()) {
       actions.push({ id: 'download', label: t('media-view-download'), icon: Download, onselect: downloadMediaItem });

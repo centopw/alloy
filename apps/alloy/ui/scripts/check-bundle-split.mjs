@@ -63,6 +63,8 @@ const REQUIRED_LAZY_MODULES = [
   'src/lib/components/onboarding/Onboarding.svelte',
   'src/lib/components/settings/SettingsDialog.svelte',
   'src/lib/components/shell/RoomInfoPanel.svelte',
+  'src/lib/components/stickers/StickerPanel.svelte',
+  'lottie-web/build/player/lottie_light_canvas',
   'src/lib/components/shell/CommandPalette.svelte',
   'src/lib/components/timeline/ForwardDialog.svelte',
   'src/lib/components/timeline/DeleteConfirm.svelte',

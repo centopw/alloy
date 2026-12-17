@@ -60,7 +60,7 @@ try {
   await page.click('button[aria-label="Close room info"]');
   await sleep(300);
 
-  await page.click('button[aria-label="Insert emoji"]');
+  await page.click('button[aria-label="Emoji and stickers"]');
   await page.waitForSelector('.emoji-picker .cell', { visible: true, timeout: 20000 });
   await sleep(600);
   await shot(page, 'emoji');

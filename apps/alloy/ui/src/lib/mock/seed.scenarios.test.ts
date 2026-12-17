@@ -4,6 +4,9 @@ import { flushSync, mount, unmount } from 'svelte';
 import {
   DEMO_ACCOUNT,
   DEMO_ROOM,
+  DEMO_STICKER,
+  DEMO_STICKER_PACK,
+  DEMO_STICKER_PACK_TITLE,
   DEMO_THUMBNAIL_MAX_EDGE,
   seedDemo,
 } from './seed.js';
@@ -11,7 +14,7 @@ import { MockTransport } from '../ipc/mock.js';
 import { applyDiff } from '../ipc/client.js';
 import { sanitizeHtml } from '../content/html.js';
 import { THUMBNAIL_MAX_EDGE } from '../components/common/thumbnailGuard.js';
-import type { EngineResponse, TimelineItemDto } from '../generated/index.js';
+import type { EngineEvent, EngineResponse, RoomId, TimelineItemDto } from '../generated/index.js';
 
 const mocks = vi.hoisted(() => ({
   openProfile: vi.fn(),
@@ -137,6 +140,21 @@ function expectResponse<T extends EngineResponse['type']>(
 ): Extract<EngineResponse, { type: T }> {
   if (res.type !== type) throw new Error(`expected ${type}, got ${res.type}`);
   return res as Extract<EngineResponse, { type: T }>;
+}
+
+async function openTimeline(mock: MockTransport, roomId: RoomId) {
+  const subscriptionId = expectResponse(
+    await mock.invoke({ action: 'SubscribeTimeline', params: { room_id: roomId, oldest_event_id: null } }),
+    'TimelineSubscribed',
+  ).payload.subscription_id;
+  const items: TimelineItemDto[] = [];
+  const stop = mock.subscribe((event) => {
+    if (event.type === 'TimelineDiff' && event.payload.subscription_id === subscriptionId) {
+      applyDiff(items, event.payload.diff);
+    }
+  });
+  await vi.waitFor(() => expect(items.length).toBeGreaterThan(0));
+  return { items, stop };
 }
 
 afterEach(() => {
@@ -481,5 +499,244 @@ describe('dev preview seed scenarios', () => {
     expect(profile.display_name).toBe('Minh Tran');
     expect(profile.avatar).not.toBeNull();
     expect(profile.dm_room_id).toBe(DEMO_ROOM.messengerMinh);
+  });
+
+  it('sticker panel lists the seeded packs in order', async () => {
+    const mock = new MockTransport();
+    const listed = expectResponse(await mock.invoke({ action: 'ListStickers' }), 'StickersListed').payload;
+
+    expect(listed.packs.map((pack) => [pack.kind, pack.title])).toEqual([
+      ['saved', DEMO_STICKER_PACK_TITLE.saved],
+      ['telegram_set', DEMO_STICKER_PACK_TITLE.lottie],
+      ['telegram_set', DEMO_STICKER_PACK_TITLE.video],
+      ['telegram_set', DEMO_STICKER_PACK_TITLE.longTitle],
+    ]);
+    expect(listed.packs.map((pack) => pack.id)).toEqual([
+      DEMO_STICKER_PACK.saved,
+      DEMO_STICKER_PACK.lottie,
+      DEMO_STICKER_PACK.video,
+      DEMO_STICKER_PACK.longTitle,
+    ]);
+
+    const saved = listed.packs[0];
+    expect(saved.stickers).toHaveLength(3);
+    expect(saved.stickers.filter((sticker) => sticker.format === 'static')).toHaveLength(2);
+    expect(saved.stickers.filter((sticker) => sticker.format !== 'static')).toHaveLength(1);
+    expect(saved.stickers.every((sticker) => sticker.pack_id === DEMO_STICKER_PACK.saved)).toBe(true);
+    // Static Saved stickers come from the local sticker folder; pack stickers come from media.
+    expect(saved.stickers.filter((sticker) => sticker.format === 'static').every((s) => s.file_path !== null && s.media_id === null)).toBe(true);
+
+    const lottiePack = listed.packs[1];
+    expect(lottiePack.stickers.length).toBeGreaterThan(0);
+    expect(lottiePack.stickers.every((sticker) => sticker.format === 'lottie' && sticker.media_id !== null)).toBe(true);
+
+    const videoPack = listed.packs[2];
+    expect(videoPack.stickers.length).toBeGreaterThan(0);
+    expect(videoPack.stickers.every((sticker) => sticker.format === 'video' && sticker.media_id !== null)).toBe(true);
+    expect(videoPack.stickers.some((sticker) => sticker.id === DEMO_STICKER.stillOnly)).toBe(true);
+    expect(videoPack.stickers.some((sticker) => sticker.id === DEMO_STICKER.failingSend)).toBe(true);
+
+    const hostileTitle = Array.from(DEMO_STICKER_PACK_TITLE.longTitle);
+    expect(hostileTitle).toHaveLength(300);
+    expect(hostileTitle.join('')).toMatch(/[\u0590-\u08FF]/);
+    expect(hostileTitle.join('')).toMatch(/\p{Extended_Pictographic}/u);
+
+    expect(listed.recent).toHaveLength(3);
+    const knownStickerIds = new Set(listed.packs.flatMap((pack) => pack.stickers.map((sticker) => sticker.id)));
+    expect(listed.recent.every((sticker) => knownStickerIds.has(sticker.id))).toBe(true);
+  });
+
+  it('sending an animated sticker to a messenger demo chat converts then shows it sent', async () => {
+    const mock = new MockTransport();
+    const initial = expectResponse(await mock.invoke({ action: 'ListStickers' }), 'StickersListed').payload;
+    const lottiePack = initial.packs.find((pack) => pack.id === DEMO_STICKER_PACK.lottie)!;
+    const animated = lottiePack.stickers.find((sticker) => sticker.format !== 'static' && !sticker.converted)!;
+    expect(animated).toBeDefined();
+
+    // A Messenger chat rejects the animated sticker until the engine has encoded the frames.
+    const roomId = DEMO_ROOM.messengerLena;
+    await expect(
+      mock.invoke({
+        action: 'SendSticker',
+        params: { room_id: roomId, sticker_id: animated.id, reply_to: null, txn_id: null },
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_input', reason: 'sticker_needs_conversion' });
+
+    const converted = expectResponse(
+      await mock.invoke({
+        action: 'ConvertSticker',
+        params: { sticker_id: animated.id, frame_paths: ['/tmp/frame-0.png', '/tmp/frame-1.png'], frame_ms: 33 },
+      }),
+      'StickerConverted',
+    );
+    expect(converted.payload).toEqual({ sticker_id: animated.id, animated: true });
+
+    const timeline = await openTimeline(mock, roomId);
+    const queued = expectResponse(
+      await mock.invoke({
+        action: 'SendSticker',
+        params: { room_id: roomId, sticker_id: animated.id, reply_to: null, txn_id: null },
+      }),
+      'MessageQueued',
+    );
+    await vi.waitFor(() => {
+      const sent = timeline.items.find((item) => item.transaction_id === queued.payload.txn_id);
+      expect(sent?.send_state.status).toBe('Sent');
+      expect(sent?.is_own).toBe(true);
+      expect(sent?.content.kind).toBe('Media');
+      if (sent?.content.kind === 'Media') {
+        expect(sent.content.data.media_kind).toBe('sticker');
+      }
+    });
+    timeline.stop();
+
+    const after = expectResponse(await mock.invoke({ action: 'ListStickers' }), 'StickersListed').payload;
+    const refreshed = after.packs.find((pack) => pack.id === DEMO_STICKER_PACK.lottie)!.stickers.find((s) => s.id === animated.id)!;
+    expect(refreshed.converted).toBe(true);
+  });
+
+  it('the plain messenger demo chat carries the photo flag', async () => {
+    const seed = seedDemo();
+    const plain = seed.rooms.find((room) => room.id === DEMO_ROOM.messengerIvy);
+    expect(plain).toBeDefined();
+    expect(plain?.network).toBe('messenger');
+    expect(plain?.kind).toBe('direct');
+    expect(plain?.stickers_as_photos).toBe(true);
+    expect(seed.rooms.filter((room) => room.stickers_as_photos).map((room) => room.id)).toEqual([
+      DEMO_ROOM.messengerIvy,
+    ]);
+
+    const mock = new MockTransport();
+    const subscriptionId = expectResponse(
+      await mock.invoke({ action: 'SubscribeRoomList', params: { filter: null } }),
+      'RoomListSubscribed',
+    ).payload.subscription_id;
+    let rooms: typeof seed.rooms = [];
+    mock.subscribe((event) => {
+      if (event.type === 'RoomListDiff' && event.payload.subscription_id === subscriptionId) {
+        applyDiff(rooms, event.payload.diff);
+      }
+    });
+    await vi.waitFor(() => expect(rooms.length).toBeGreaterThan(0));
+    expect(rooms.find((room) => room.id === DEMO_ROOM.messengerIvy)?.stickers_as_photos).toBe(true);
+  });
+
+  it('the 200-pack scenario yields 24 000 stickers', async () => {
+    const mock = new MockTransport({ scenarios: ['sticker-library-200'] });
+    const listed = expectResponse(await mock.invoke({ action: 'ListStickers' }), 'StickersListed').payload;
+
+    expect(listed.packs).toHaveLength(200);
+    expect(listed.packs.every((pack) => pack.stickers.length === 120)).toBe(true);
+    expect(listed.packs.reduce((total, pack) => total + pack.stickers.length, 0)).toBe(24_000);
+    const stickerIds = new Set(listed.packs.flatMap((pack) => pack.stickers.map((sticker) => sticker.id)));
+    expect(stickerIds.size).toBe(24_000);
+    // The hostile title is visible in the big library too.
+    expect(listed.packs.some((pack) => pack.title === DEMO_STICKER_PACK_TITLE.longTitle)).toBe(true);
+    expect(listed.recent).toHaveLength(3);
+  });
+
+  it('the failing sticker send ends failed, not sending', async () => {
+    const mock = new MockTransport();
+    const roomId = DEMO_ROOM.telegramDev;
+    const timeline = await openTimeline(mock, roomId);
+    const txnId = 'txn_demo_failing_sticker';
+    const statuses: string[] = [];
+    const stopWatch = mock.subscribe((event) => {
+      if (event.type !== 'TimelineDiff' || event.payload.room_id !== roomId) return;
+      if (event.payload.diff.type !== 'Set') return;
+      const value = event.payload.diff.content.value;
+      if (value.transaction_id === txnId) statuses.push(value.send_state.status);
+    });
+
+    const queued = expectResponse(
+      await mock.invoke({
+        action: 'SendSticker',
+        params: { room_id: roomId, sticker_id: DEMO_STICKER.failingSend, reply_to: null, txn_id: txnId },
+      }),
+      'MessageQueued',
+    );
+    expect(queued.payload.txn_id).toBe(txnId);
+
+    await vi.waitFor(() => {
+      const item = timeline.items.find((entry) => entry.transaction_id === txnId);
+      expect(item?.send_state.status).toBe('Failed');
+      if (item?.send_state.status === 'Failed') {
+        expect(item.send_state.data.error).not.toBe('');
+      }
+      expect(item?.content.kind).toBe('Media');
+    });
+    expect(statuses).toEqual(['Sending', 'Failed']);
+    stopWatch();
+    timeline.stop();
+  });
+
+  it('answers save, import, remove and convert with real shapes and emits StickersChanged', async () => {
+    const mock = new MockTransport();
+    const events: EngineEvent[] = [];
+    mock.subscribe((event) => events.push(event));
+
+    // Save the received .webm sticker in Jonas's chat into the Saved pack.
+    const jonas = await openTimeline(mock, DEMO_ROOM.telegramJonas);
+    const received = jonas.items.find(
+      (item) =>
+        !item.is_own &&
+        item.event_id !== null &&
+        item.content.kind === 'Media' &&
+        item.content.data.media_kind === 'sticker',
+    );
+    expect(received).toBeDefined();
+    const saved = expectResponse(
+      await mock.invoke({
+        action: 'SaveSticker',
+        params: { room_id: DEMO_ROOM.telegramJonas, event_id: received!.event_id! },
+      }),
+      'StickerSaved',
+    ).payload.sticker;
+    expect(saved.pack_id).toBe(DEMO_STICKER_PACK.saved);
+    expect(saved.media_id).toBe(received!.content.kind === 'Media' ? received!.content.data.source.media_id : null);
+    expect(saved.file_path).toBeTruthy();
+    expect(saved.format).toBe('video');
+    jonas.stop();
+
+    // A plain text message cannot be saved as a sticker.
+    const dev = await openTimeline(mock, DEMO_ROOM.telegramDev);
+    const textMessage = dev.items.find((item) => item.event_id !== null && item.content.kind === 'TextMessage');
+    await expect(
+      mock.invoke({ action: 'SaveSticker', params: { room_id: DEMO_ROOM.telegramDev, event_id: textMessage!.event_id! } }),
+    ).rejects.toMatchObject({ code: 'invalid_argument' });
+    dev.stop();
+
+    const imported = expectResponse(
+      await mock.invoke({ action: 'ImportSticker', params: { file_path: '/tmp/copper-import.png' } }),
+      'StickerSaved',
+    ).payload.sticker;
+    expect(imported.pack_id).toBe(DEMO_STICKER_PACK.saved);
+    expect(imported.format).toBe('static');
+    expect(imported.file_path).toBeTruthy();
+    await expect(mock.invoke({ action: 'ImportSticker', params: { file_path: '  ' } })).rejects.toMatchObject({
+      code: 'invalid_argument',
+    });
+
+    const stillOnly = expectResponse(
+      await mock.invoke({
+        action: 'ConvertSticker',
+        params: { sticker_id: DEMO_STICKER.stillOnly, frame_paths: ['/tmp/frame-0.png'], frame_ms: 33 },
+      }),
+      'StickerConverted',
+    );
+    expect(stillOnly.payload).toEqual({ sticker_id: DEMO_STICKER.stillOnly, animated: false });
+
+    expect((await mock.invoke({ action: 'RemoveSticker', params: { sticker_id: imported.id } })).type).toBe('Done');
+    await expect(mock.invoke({ action: 'RemoveSticker', params: { sticker_id: imported.id } })).rejects.toMatchObject({
+      code: 'not_found',
+    });
+
+    // Save, import, convert and remove each emit StickersChanged.
+    expect(events.filter((event) => event.type === 'StickersChanged')).toHaveLength(4);
+    const listed = expectResponse(await mock.invoke({ action: 'ListStickers' }), 'StickersListed').payload;
+    const savedPack = listed.packs.find((pack) => pack.id === DEMO_STICKER_PACK.saved)!;
+    expect(savedPack.stickers.some((sticker) => sticker.id === saved.id)).toBe(true);
+    expect(savedPack.stickers.some((sticker) => sticker.id === imported.id)).toBe(false);
+    expect(listed.packs.find((pack) => pack.id === DEMO_STICKER_PACK.video)!.stickers.find((s) => s.id === DEMO_STICKER.stillOnly)?.converted).toBe(true);
   });
 });

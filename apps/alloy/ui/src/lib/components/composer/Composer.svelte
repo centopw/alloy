@@ -49,6 +49,7 @@
   import { viewport } from '$lib/stores/viewport.svelte';
   import { contextMenu, type MenuItem } from '$lib/stores/contextmenu.svelte';
   import { emojiPicker } from '$lib/stores/emojiPicker.svelte';
+  import { stickerPanel } from '$lib/stores/stickerPanel.svelte';
   import { tick, untrack } from 'svelte';
   import type { RoomMemberDto } from '$lib/generated/index.js';
   import { membersStore, memberLabel } from '$lib/stores/members.svelte';
@@ -868,6 +869,7 @@
       }
     } else if (e.key === 'Escape') {
       if (emojiPicker.isOpen) emojiPicker.close();
+      else if (stickerPanel.isOpen) stickerPanel.close();
       else if (expanded) collapseEditor();
       else if (replying || editing) cancelActiveCompose();
       else if (!e.isComposing && !contextMenu.isOpen && !linkOpen && !previewOpen) leaveOnTab = true;
@@ -881,7 +883,7 @@
       return;
     }
     if (e.key === 'Escape') {
-      if (emojiPicker.isOpen || contextMenu.isOpen || linkOpen || previewOpen || pickerOpen) return;
+      if (emojiPicker.isOpen || stickerPanel.isOpen || contextMenu.isOpen || linkOpen || previewOpen || pickerOpen) return;
       e.preventDefault();
       collapseEditor();
       return;
@@ -933,25 +935,23 @@
     });
   }
 
-  let emojiButton: HTMLButtonElement | undefined = $state();
-  let expandedEmojiButton: HTMLButtonElement | undefined = $state();
+  // Keep the docked Emoji/Stickers panel wired to the active composer across room switches.
+  $effect(() => {
+    stickerPanel.setOnEmoji(addEmoji);
+    return () => {
+      stickerPanel.setOnEmoji(null);
+    };
+  });
 
-  function toggleEmoji(e?: MouseEvent) {
-    if (emojiPicker.isOpen) {
-      emojiPicker.close();
-      return;
-    }
-    const target = (e?.currentTarget as HTMLElement | null) ?? (expanded ? expandedEmojiButton : emojiButton);
-    const anchor = target?.getBoundingClientRect();
-    if (!anchor) return;
-    emojiPicker.open({ anchor, onpick: addEmoji });
+  function toggleEmoji() {
+    stickerPanel.toggle({ tab: 'emoji', onEmoji: addEmoji });
   }
 
   function emojiMenu(): MenuItem[] {
     return [
       {
         id: 'emoji',
-        label: emojiPicker.isOpen ? t('composer-hide-emoji-picker') : t('composer-show-emoji-picker'),
+        label: stickerPanel.isOpen ? t('composer-hide-emoji-picker') : t('composer-show-emoji-picker'),
         icon: Smile,
         onselect: toggleEmoji,
       },
@@ -1098,12 +1098,11 @@
           <span class="tool-sep" aria-hidden="true"></span>
 
           <button
-            bind:this={expandedEmojiButton}
             type="button"
             class="tool-btn"
-            aria-label={t('composer-insert-emoji')}
-            aria-expanded={emojiPicker.isOpen}
-            data-tooltip={t('composer-insert-emoji')}
+            aria-label={t('composer-emoji-and-stickers')}
+            aria-expanded={stickerPanel.isOpen}
+            data-tooltip={t('composer-emoji-and-stickers')}
             onpointerdown={(e) => e.preventDefault()}
             use:contextmenu={emojiMenu}
             onclick={toggleEmoji}
@@ -1273,12 +1272,11 @@
           <Icon icon={Maximize2} size={16} />
         </button>
         <button
-          bind:this={emojiButton}
           type="button"
           class="round"
-          aria-label={t('composer-insert-emoji')}
-          aria-expanded={emojiPicker.isOpen}
-          title={t('composer-insert-emoji')}
+          aria-label={t('composer-emoji-and-stickers')}
+          aria-expanded={stickerPanel.isOpen}
+          title={t('composer-emoji-and-stickers')}
           use:contextmenu={emojiMenu}
           onclick={toggleEmoji}
         >

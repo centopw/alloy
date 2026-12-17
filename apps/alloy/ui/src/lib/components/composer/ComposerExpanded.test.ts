@@ -387,7 +387,7 @@ describe('expanded composer editor', () => {
       'Spoiler',
       'Quote',
       'Link',
-      'Insert emoji',
+      'Emoji and stickers',
       'Send message',
     ]);
     // Every button is keyboard reachable in DOM order (no negative tabindex or disabled state).

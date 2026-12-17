@@ -1,4 +1,6 @@
 //! Per-account library refresh and late binding of sticker uploads.
+
+mod convert;
 use crate::{
     EngineContext, EngineError,
     accounts::AccountRuntime,
@@ -12,6 +14,7 @@ use alloy_protocol::EngineEvent;
 use alloy_store::{
     Network, NewPackSticker, NewStickerPack, StickerFormat, StickerPackKind, StickerRecord,
 };
+pub use convert::{ConvertError, Encoded, encode_sticker};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -429,6 +432,199 @@ pub(crate) async fn send(
         .await
         .map_err(map_store)?;
     Ok(alloy_protocol::EngineResponse::MessageQueued { txn_id: txn })
+}
+
+pub(crate) async fn convert(
+    ctx: &EngineContext,
+    sticker_id: String,
+    frame_paths: Vec<String>,
+    frame_ms: u32,
+) -> Result<alloy_protocol::EngineResponse, EngineError> {
+    let allowed_root = ctx
+        .data_dir
+        .join("temp_voice")
+        .canonicalize()
+        .map_err(|_| EngineError::forbidden("sticker frames are not in temp_voice"))?;
+    let paths: Vec<PathBuf> = frame_paths.into_iter().map(PathBuf::from).collect();
+    for path in &paths {
+        let canonical = match path.canonicalize() {
+            Ok(path) => path,
+            Err(_) => {
+                cleanup_frames(&paths, &allowed_root).await;
+                return Err(EngineError::invalid_argument("sticker frame is missing"));
+            }
+        };
+        if !canonical.starts_with(&allowed_root)
+            || canonical.extension().is_none_or(|ext| ext != "png")
+        {
+            cleanup_frames(&paths, &allowed_root).await;
+            return Err(EngineError::forbidden("sticker frame path is not allowed"));
+        }
+    }
+    let result = async {
+        if uuid::Uuid::parse_str(&sticker_id).is_err() {
+            return Err(EngineError::forbidden("invalid sticker id"));
+        }
+        get(ctx, &sticker_id).await?;
+        let input = paths.clone();
+        let encoded =
+            tokio::task::spawn_blocking(move || convert::encode_sticker(&input, frame_ms, 500_000))
+                .await
+                .map_err(|e| EngineError::internal_error(e.to_string()))?
+                .map_err(|e| EngineError::invalid_argument(e.to_string()))?;
+        // Encodes can run concurrently, but publish each pair and its row together.
+        let _guard = ctx.sticker_write.lock().await;
+        let dir = stickers_dir(ctx);
+        tokio::fs::create_dir_all(&dir).await.map_err(|e| {
+            EngineError::internal_error(format!("cannot create stickers folder: {e}"))
+        })?;
+        publish_conversion(&ctx.store, &dir, &sticker_id, &encoded).await?;
+        Ok(alloy_protocol::EngineResponse::StickerConverted {
+            sticker_id,
+            animated: encoded.animated.is_some(),
+        })
+    }
+    .await;
+    cleanup_frames(&paths, &allowed_root).await;
+    result
+}
+
+async fn publish_conversion(
+    store: &alloy_store::Store,
+    dir: &Path,
+    id: &str,
+    encoded: &Encoded,
+) -> Result<(), EngineError> {
+    use tokio::fs;
+    let still = dir.join(format!("{id}.still.webp"));
+    let anim = dir.join(format!("{id}.anim.webp"));
+    let outputs = [
+        (&still, Some(&encoded.still)),
+        (&anim, encoded.animated.as_ref()),
+    ];
+    let mut staged = Vec::new();
+    let mut backups = Vec::new();
+    let mut replaced = Vec::new();
+    let io_error = |e| EngineError::internal_error(format!("cannot write sticker: {e}"));
+    let result = async {
+        for (path, bytes) in outputs {
+            if let Some(bytes) = bytes {
+                use tokio::io::AsyncWriteExt;
+                let part = path.with_extension("webp.part");
+                let mut file = fs::File::create_new(&part).await.map_err(io_error)?;
+                staged.push(part);
+                file.write_all(bytes).await.map_err(io_error)?;
+                file.flush().await.map_err(io_error)?;
+            }
+        }
+        // Keep the previous files readable until replacement and available for rollback.
+        for (path, _) in outputs {
+            let backup = path.with_extension("old.part");
+            match fs::hard_link(path, &backup).await {
+                Ok(()) => backups.push((path, backup)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io_error(e)),
+            }
+        }
+        for (path, bytes) in outputs {
+            if bytes.is_some() {
+                fs::rename(path.with_extension("webp.part"), path)
+                    .await
+                    .map_err(io_error)?;
+            } else if backups.iter().any(|(p, _)| *p == path) {
+                fs::remove_file(path).await.map_err(io_error)?;
+            } else {
+                continue;
+            }
+            replaced.push(path);
+        }
+        let animated = encoded.animated.as_ref().map(|_| anim.to_string_lossy());
+        store
+            .set_sticker_conversion(id, animated.as_deref(), &still.to_string_lossy())
+            .await
+            .map_err(map_store)
+    }
+    .await;
+    if result.is_err() {
+        for path in replaced {
+            let rollback = if let Some(index) = backups.iter().position(|(p, _)| *p == path) {
+                fs::rename(backups.swap_remove(index).1, path).await
+            } else {
+                fs::remove_file(path).await
+            };
+            if let Err(e) = rollback {
+                tracing::error!(error=%e,"cannot restore sticker file");
+            }
+        }
+    }
+    for temp in staged
+        .into_iter()
+        .chain(backups.into_iter().map(|(_, p)| p))
+    {
+        if let Err(e) = fs::remove_file(temp).await
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(error=%e,"cannot clean sticker temporary file");
+        }
+    }
+    result
+}
+
+async fn cleanup_frames(paths: &[PathBuf], allowed_root: &Path) {
+    for path in paths {
+        if let Ok(canonical) = path.canonicalize()
+            && canonical.starts_with(allowed_root)
+            && canonical.extension().is_some_and(|ext| ext == "png")
+        {
+            let _ = tokio::fs::remove_file(canonical).await;
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::items_after_test_module)]
+mod cleanup_tests {
+    use super::cleanup_frames;
+    use std::fs;
+
+    #[tokio::test]
+    async fn rejected_store_update_restores_both_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = alloy_store::Store::open_in_memory([7; 32]).unwrap();
+        let still = dir.path().join("removed.still.webp");
+        let anim = dir.path().join("removed.anim.webp");
+        fs::write(&still, b"old still").unwrap();
+        fs::write(&anim, b"old animation").unwrap();
+        let encoded = super::Encoded {
+            still: b"new still".to_vec(),
+            animated: Some(b"new animation".to_vec()),
+        };
+        let error = super::publish_conversion(&store, dir.path(), "removed", &encoded)
+            .await
+            .unwrap_err();
+        assert!(error.message.starts_with("store:"), "{error:?}");
+        assert_eq!(fs::read(still).unwrap(), b"old still");
+        assert_eq!(fs::read(anim).unwrap(), b"old animation");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn removes_allowed_frames_and_preserves_outside_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowed = dir.path().join("temp_voice");
+        fs::create_dir(&allowed).unwrap();
+        let inside = allowed.join("frame.png");
+        let outside = dir.path().join("outside.png");
+        fs::write(&inside, b"x").unwrap();
+        fs::write(&outside, b"x").unwrap();
+        cleanup_frames(
+            &[inside.clone(), outside.clone()],
+            &allowed.canonicalize().unwrap(),
+        )
+        .await;
+        assert!(!inside.exists());
+        assert!(outside.exists());
+    }
 }
 
 pub(crate) async fn remove(

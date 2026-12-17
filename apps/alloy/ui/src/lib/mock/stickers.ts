@@ -1,8 +1,9 @@
 /**
- * Embedded animated stickers for the dev preview (`pnpm dev`).
+ * Embedded stickers for the dev preview (`pnpm dev`).
  *
- * Both payloads are self-contained and small enough to live inline without network fetches or
- * fixture binaries. Imported only by `seed.ts` (dev-only).
+ * The animated payloads are self-contained and small enough to live inline without network
+ * fetches or fixture binaries; the static stickers are self-made SVGs. Imported only by
+ * `seed.ts` (dev-only).
  */
 
 /**
@@ -24,3 +25,39 @@ export const WEBM_STICKER_BYTES = 3_065;
 
 export const TGS_STICKER_DATA_URL = `data:application/x-tgsticker;base64,${TGS_STICKER_B64}`;
 export const TGS_STICKER_BYTES = 375;
+
+/** Copper star on a transparent background; static sticker and animated-sticker still. */
+function copperStarSvg(size: number): string {
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 512 512">` +
+    '<polygon points="256,40 312,196 476,196 344,292 392,452 256,360 120,452 168,292 36,196 200,196" ' +
+    'fill="#c97b4a" stroke="#7a3f22" stroke-width="20" stroke-linejoin="round"/>' +
+    '<circle cx="256" cy="256" r="44" fill="#f5efe6"/>' +
+    '</svg>'
+  );
+}
+
+/** Copper badge on a transparent background; static sticker. */
+function copperBadgeSvg(size: number): string {
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 512 512">` +
+    '<circle cx="256" cy="256" r="208" fill="#b8693d" stroke="#7a3f22" stroke-width="24"/>' +
+    '<circle cx="256" cy="256" r="152" fill="none" stroke="#f5efe6" stroke-width="18"/>' +
+    '<text x="256" y="288" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="700" ' +
+    'font-size="112" fill="#f5efe6">Cu</text>' +
+    '</svg>'
+  );
+}
+
+const svgDataUrl = (svg: string): string => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+
+const COPPER_STAR_STICKER_SVG = copperStarSvg(512);
+const COPPER_BADGE_STICKER_SVG = copperBadgeSvg(512);
+
+export const COPPER_STAR_STICKER_DATA_URL = svgDataUrl(COPPER_STAR_STICKER_SVG);
+export const COPPER_STAR_STICKER_THUMB_DATA_URL = svgDataUrl(copperStarSvg(256));
+export const COPPER_STAR_STICKER_BYTES = new TextEncoder().encode(COPPER_STAR_STICKER_SVG).length;
+
+export const COPPER_BADGE_STICKER_DATA_URL = svgDataUrl(COPPER_BADGE_STICKER_SVG);
+export const COPPER_BADGE_STICKER_THUMB_DATA_URL = svgDataUrl(copperBadgeSvg(256));
+export const COPPER_BADGE_STICKER_BYTES = new TextEncoder().encode(COPPER_BADGE_STICKER_SVG).length;

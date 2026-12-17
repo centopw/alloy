@@ -40,6 +40,27 @@
  *    - Opening a chat, closing it, delivering background messages, reopening it, and sending a
  *      message transitions `Queued` → `Sending` → `Sent` via aligned index diffs (never stuck on
  *      `Sending`).
+ * 6. **Sticker library, send, save and hostile cases** — the composer's Stickers panel and chats:
+ *    - Packs in order: *Saved* (`saved`, 2 static + 1 animated), *Copper Lottie* (`DEMO_STICKER_PACK.lottie`,
+ *      4 `.tgs` stickers), *Copper Motion* (`DEMO_STICKER_PACK.video`, 4 `.webm` stickers, including
+ *      `DEMO_STICKER.stillOnly` and `DEMO_STICKER.failingSend`), and a Telegram set whose title is
+ *      exactly 300 characters with RTL and emoji (`DEMO_STICKER_PACK.longTitle`); Recent lists 3.
+ *      Correct: the panel lists them in that order, static/emoji tiles render, and the 300-character
+ *      title truncates without breaking layout.
+ *    - Plain Messenger chat *Ivy Chen* (`DEMO_ROOM.messengerIvy`) is unencrypted and carries
+ *      `stickers_as_photos: true`; every other room is `false`. Correct: the Stickers tab shows the
+ *      "stickers arrive as photos" note only there.
+ *    - Sending an unconverted animated sticker to any Messenger chat fails with
+ *      `{ code: 'invalid_input', reason: 'sticker_needs_conversion' }`, then `ConvertSticker` marks it
+ *      converted and the retried send arrives as an own sticker message (Queued → Sending → Sent).
+ *      `DEMO_STICKER.stillOnly` converts with `animated: false` so the panel announces the still image;
+ *      sending `DEMO_STICKER.failingSend` goes Queued → Sending → **Failed** (never stuck on Sending).
+ *    - Save, import and remove answer with real shapes, update the library and emit
+ *      `StickersChanged`; saving a non-sticker message is rejected with `invalid_argument`.
+ *    - Scenario flag `?scenario=sticker-library-200` in `pnpm dev` (or
+ *      `new MockTransport({ scenarios: ['sticker-library-200'] })` / `seedDemo({ scenarios })`): a
+ *      generated library of 200 packs × 120 stickers = 24 000 stickers, the long 300-character title
+ *      on the first pack, for panel responsiveness checks.
  */
 
 import type {
@@ -54,11 +75,17 @@ import type {
   RoomMemberDto,
   RoomSummary,
   RoomTagDef,
+  StickerDto,
+  StickerPackDto,
   TimelineItemDto,
   TimelineItemPreview,
   UserId,
 } from '../generated/index.js';
 import {
+  COPPER_BADGE_STICKER_DATA_URL,
+  COPPER_BADGE_STICKER_THUMB_DATA_URL,
+  COPPER_STAR_STICKER_DATA_URL,
+  COPPER_STAR_STICKER_THUMB_DATA_URL,
   TGS_STICKER_BYTES,
   TGS_STICKER_DATA_URL,
   WEBM_STICKER_BYTES,
@@ -94,6 +121,19 @@ export interface DemoState {
   people: Record<UserId, string>;
   /** Remote user id → avatar media source, for user profile lookups. */
   peopleAvatars: Record<UserId, MediaSource>;
+  /** Sticker library packs in the engine's order: Saved, favourites, then Telegram sets. */
+  stickerPacks: StickerPackDto[];
+  /** Most recently sent stickers, newest first. */
+  recentStickers: StickerDto[];
+}
+
+/** Preview scenarios switched on with `?scenario=` or `MockTransport({ scenarios })`. */
+export type PreviewScenario = 'sticker-library-200';
+
+/** Options for `seedDemo`. */
+export interface SeedOptions {
+  /** Extra preview scenarios (generated hostile data) on top of the normal demo cast. */
+  scenarios?: Iterable<PreviewScenario>;
 }
 
 /**
@@ -133,6 +173,8 @@ export const DEMO_ROOM = {
   messengerFlat: stableId('chat', 'messenger-flat-4b'),
   messengerTomas: stableId('chat', 'messenger-tomas'),
   messengerCycling: stableId('chat', 'messenger-cycling'),
+  /** Plain (unencrypted) Messenger chat: stickers arrive as photos. */
+  messengerIvy: stableId('chat', 'messenger-ivy'),
   telegramForum: stableId('chat', 'telegram-rust-forum'),
   telegramForumGeneral: stableId('chat', 'telegram-rust-forum-general'),
   telegramForumReleases: stableId('chat', 'telegram-rust-forum-release-notes'),
@@ -148,6 +190,56 @@ export const DEMO_TAG = {
   work: 'work',
   friends: 'friends',
   home: 'home',
+} as const;
+
+/** Sticker packs seeded into the library. `saved` is the store's fixed pack id. */
+export const DEMO_STICKER_PACK = {
+  saved: 'saved',
+  lottie: stableId('sticker-pack', 'copper-lottie'),
+  video: stableId('sticker-pack', 'copper-video'),
+  longTitle: stableId('sticker-pack', 'copper-long-title'),
+} as const;
+
+/**
+ * A 300-character pack title with right-to-left text and emoji, for layout and truncation checks.
+ * Built by code so the exact length stays under test.
+ */
+function longStickerPackTitle(): string {
+  const head = Array.from('بسته استیکر مسی ✨🪙 Copper demo pack — ');
+  const rtlFiller = Array.from('متن راست‌چین برای آزمون چیدمان ');
+  const latinFiller = Array.from('sticker title stress test ');
+  const out = [...head];
+  let round = 0;
+  while (out.length < 300) {
+    const pool = round % 2 === 0 ? rtlFiller : latinFiller;
+    for (const ch of pool) {
+      if (out.length >= 300) break;
+      out.push(ch);
+    }
+    round += 1;
+  }
+  return out.slice(0, 300).join('');
+}
+
+/** Sticker pack titles, exported so tests and the panel preview agree. */
+export const DEMO_STICKER_PACK_TITLE = {
+  saved: 'Saved',
+  lottie: 'Copper Lottie',
+  video: 'Copper Motion',
+  longTitle: longStickerPackTitle(),
+} as const;
+
+/** Special seeded sticker ids for the dev preview's hostile cases. */
+export const DEMO_STICKER = {
+  /** The single animated sticker in the Saved pack. */
+  savedAnimated: stableId('sticker', 'saved-copper-pulse'),
+  /**
+   * Video sticker whose `ConvertSticker` answers `animated: false`, as when a platform can only
+   * produce a still frame. The panel announces the still-image send once.
+   */
+  stillOnly: stableId('sticker', 'video-copper-still-only'),
+  /** Video sticker whose send walks Queued → Sending → Failed, never stuck on Sending. */
+  failingSend: stableId('sticker', 'video-copper-failing-send'),
 } as const;
 
 const TG_MARA: UserId = 'tg:478200113';
@@ -507,9 +599,218 @@ interface MediaInit {
   read_by?: UserId[];
 }
 
+interface StickerLibrarySeed {
+  packs: StickerPackDto[];
+  recent: StickerDto[];
+}
+
+function registerStickerMedia(
+  media: Map<string, DemoMediaEntry>,
+  id: string,
+  file: string,
+  thumbnail?: string,
+): string {
+  media.set(id, thumbnail === undefined ? { file } : { file, thumbnail });
+  return id;
+}
+
+function buildStickerLibrary(
+  media: Map<string, DemoMediaEntry>,
+  scenarios: ReadonlySet<PreviewScenario>,
+): StickerLibrarySeed {
+  const staticMedia = (label: string, asset: string, thumbnail: string): string =>
+    registerStickerMedia(media, stableId('media', `sticker-${label}`), asset, thumbnail);
+  const lottieMedia = (label: string): string =>
+    registerStickerMedia(
+      media,
+      stableId('media', `sticker-${label}`),
+      TGS_STICKER_DATA_URL,
+      COPPER_STAR_STICKER_THUMB_DATA_URL
+    );
+  const videoMedia = (label: string): string =>
+    registerStickerMedia(
+      media,
+      stableId('media', `sticker-${label}`),
+      WEBM_STICKER_DATA_URL,
+      COPPER_BADGE_STICKER_THUMB_DATA_URL
+    );
+
+  // Hostile volume scenario: 200 generated packs x 120 stickers = 24 000 stickers. They share
+  // three media entries so the preview's memory stays bounded while every sticker id is unique.
+  if (scenarios.has('sticker-library-200')) {
+    const staticAsset = staticMedia(
+      'library-static',
+      COPPER_STAR_STICKER_DATA_URL,
+      COPPER_STAR_STICKER_THUMB_DATA_URL
+    );
+    const lottieAsset = lottieMedia('library-lottie');
+    const videoAsset = videoMedia('library-video');
+    const emojis = ['⭐', '✨', '🌟', '💫', '🪙', '☕'];
+    const packs: StickerPackDto[] = [];
+    for (let packIndex = 0; packIndex < 200; packIndex += 1) {
+      const packId = stableId('sticker-pack', `copper-library-${packIndex}`);
+      const stickers: StickerDto[] = [];
+      for (let stickerIndex = 0; stickerIndex < 120; stickerIndex += 1) {
+        const format = stickerIndex % 3 === 0 ? 'static' : stickerIndex % 3 === 1 ? 'lottie' : 'video';
+        const size = format === 'video' ? 160 : 512;
+        stickers.push({
+          id: stableId('sticker', `copper-library-${packIndex}-${stickerIndex}`),
+          pack_id: packId,
+          emoji: emojis[(packIndex + stickerIndex) % emojis.length],
+          format,
+          width: size,
+          height: size,
+          media_id: format === 'static' ? staticAsset : format === 'lottie' ? lottieAsset : videoAsset,
+          file_path: null,
+          converted: false,
+        });
+      }
+      packs.push({
+        id: packId,
+        kind: 'telegram_set',
+        title:
+          packIndex === 0
+            ? DEMO_STICKER_PACK_TITLE.longTitle
+            : `Copper Pack ${String(packIndex + 1).padStart(3, '0')}`,
+        stickers,
+      });
+    }
+    return { packs, recent: packs[0].stickers.slice(0, 3).map((sticker) => ({ ...sticker })) };
+  }
+
+  // Saved pack: 2 static and 1 animated. Saved files live in the local sticker folder (file_path);
+  // the animated one is already converted, so its file_path is the still and its media holds motion.
+  const savedPack: StickerPackDto = {
+    id: DEMO_STICKER_PACK.saved,
+    kind: 'saved',
+    title: DEMO_STICKER_PACK_TITLE.saved,
+    stickers: [
+      {
+        id: stableId('sticker', 'saved-copper-badge'),
+        pack_id: DEMO_STICKER_PACK.saved,
+        emoji: '☕',
+        format: 'static',
+        width: 512,
+        height: 512,
+        media_id: null,
+        file_path: COPPER_BADGE_STICKER_DATA_URL,
+        converted: false,
+      },
+      {
+        id: stableId('sticker', 'saved-copper-star'),
+        pack_id: DEMO_STICKER_PACK.saved,
+        emoji: '⭐',
+        format: 'static',
+        width: 512,
+        height: 512,
+        media_id: null,
+        file_path: COPPER_STAR_STICKER_DATA_URL,
+        converted: false,
+      },
+      {
+        id: DEMO_STICKER.savedAnimated,
+        pack_id: DEMO_STICKER_PACK.saved,
+        emoji: '✨',
+        format: 'lottie',
+        width: 512,
+        height: 512,
+        media_id: lottieMedia('saved-copper-pulse'),
+        file_path: COPPER_STAR_STICKER_DATA_URL,
+        converted: true,
+      },
+    ],
+  };
+
+  const lottiePack: StickerPackDto = {
+    id: DEMO_STICKER_PACK.lottie,
+    kind: 'telegram_set',
+    title: DEMO_STICKER_PACK_TITLE.lottie,
+    stickers: ['⭐', '✨', '🌟', '💫'].map((emoji, index) => ({
+      id: stableId('sticker', `lottie-copper-${index}`),
+      pack_id: DEMO_STICKER_PACK.lottie,
+      emoji,
+      format: 'lottie',
+      width: 512,
+      height: 512,
+      media_id: lottieMedia(`lottie-copper-${index}`),
+      file_path: null,
+      converted: false,
+    })),
+  };
+
+  const videoSpecs: Array<{ key: string; emoji: string; id?: string }> = [
+    { key: 'video-copper-pulse', emoji: '🔁' },
+    { key: 'video-copper-failing', emoji: '🪙', id: DEMO_STICKER.failingSend },
+    { key: 'video-copper-shine', emoji: '🌟' },
+    { key: 'video-copper-still-only', emoji: '🎞️', id: DEMO_STICKER.stillOnly },
+  ];
+  const videoPack: StickerPackDto = {
+    id: DEMO_STICKER_PACK.video,
+    kind: 'telegram_set',
+    title: DEMO_STICKER_PACK_TITLE.video,
+    stickers: videoSpecs.map((spec) => ({
+      id: spec.id ?? stableId('sticker', spec.key),
+      pack_id: DEMO_STICKER_PACK.video,
+      emoji: spec.emoji,
+      format: 'video',
+      width: 160,
+      height: 160,
+      media_id: videoMedia(spec.key),
+      file_path: null,
+      converted: false,
+    })),
+  };
+
+  // Hostile title: 300 characters with RTL text and emoji, so truncation and layout are visible.
+  const longTitlePack: StickerPackDto = {
+    id: DEMO_STICKER_PACK.longTitle,
+    kind: 'telegram_set',
+    title: DEMO_STICKER_PACK_TITLE.longTitle,
+    stickers: [
+      {
+        id: stableId('sticker', 'long-title-badge'),
+        pack_id: DEMO_STICKER_PACK.longTitle,
+        emoji: '🌙',
+        format: 'static',
+        width: 512,
+        height: 512,
+        media_id: staticMedia(
+          'long-title-badge',
+          COPPER_BADGE_STICKER_DATA_URL,
+          COPPER_BADGE_STICKER_THUMB_DATA_URL
+        ),
+        file_path: null,
+        converted: false,
+      },
+      {
+        id: stableId('sticker', 'long-title-star'),
+        pack_id: DEMO_STICKER_PACK.longTitle,
+        emoji: '✨',
+        format: 'static',
+        width: 512,
+        height: 512,
+        media_id: staticMedia(
+          'long-title-star',
+          COPPER_STAR_STICKER_DATA_URL,
+          COPPER_STAR_STICKER_THUMB_DATA_URL
+        ),
+        file_path: null,
+        converted: false,
+      },
+    ],
+  };
+
+  const packs = [savedPack, lottiePack, videoPack, longTitlePack];
+  const recent = [videoPack.stickers[0], lottiePack.stickers[0], savedPack.stickers[0]].map((sticker) => ({
+    ...sticker,
+  }));
+  return { packs, recent };
+}
+
 /** Builds one seeded demo state. Call once per `MockTransport`. */
-export function seedDemo(): DemoState {
+export function seedDemo(options: SeedOptions = {}): DemoState {
   const now = Date.now();
+  const scenarios = new Set(options.scenarios ?? []);
   const media = new Map<string, DemoMediaEntry>();
   const people: Record<UserId, string> = {
     [TG_MARA]: 'Mara Vogel',
@@ -533,6 +834,7 @@ export function seedDemo(): DemoState {
   const avatarKai = registerDemoAvatar(media, 'user-kai', 'KM', '#475569');
   const avatarLena = registerDemoAvatar(media, 'user-lena', 'LF', '#8c5a3c');
   const avatarMinh = registerDemoAvatar(media, 'user-minh', 'MT', '#355c7d');
+  const avatarIvy = registerDemoAvatar(media, 'user-ivy', 'IC', '#5c6b3a');
 
   const peopleAvatars: Record<UserId, MediaSource> = {
     [TG_JONAS]: avatarJonas,
@@ -540,6 +842,7 @@ export function seedDemo(): DemoState {
     [TG_KAI]: avatarKai,
     [FB_LENA]: avatarLena,
     [FB_MINH]: avatarMinh,
+    [FB_IVY]: avatarIvy,
   };
 
   const text = (
@@ -946,6 +1249,21 @@ export function seedDemo(): DemoState {
     text(cycling, FB_MARA, 'cycling-2', FB_TOMAS, 1_610, 'That climb after the bridge is brutal, but fine.'),
   ]);
 
+  // === Messenger: Ivy Chen (direct, plain/unencrypted: stickers arrive as photos) ===
+  // Guards the sticker panel's "stickers arrive here as photos" note for unencrypted chats.
+  const ivy = DEMO_ROOM.messengerIvy;
+  const ivyTimeline = withDayDividers([
+    text(
+      ivy,
+      FB_MARA,
+      'ivy-1',
+      FB_IVY,
+      540,
+      'Ping me when the sticker panel lands, I want to try it in this unencrypted chat.'
+    ),
+    text(ivy, FB_MARA, 'ivy-2', FB_MARA, 535, 'Will do. Stickers here arrive as photos, the panel says so first.'),
+  ]);
+
   // === Telegram: Rust Forum (forum with topics) ===
   const forumGeneral = DEMO_ROOM.telegramForumGeneral;
   const forumReleases = DEMO_ROOM.telegramForumReleases;
@@ -976,6 +1294,7 @@ export function seedDemo(): DemoState {
     [flat, flatTimeline],
     [tomas, tomasTimeline],
     [cycling, cyclingTimeline],
+    [ivy, ivyTimeline],
     [forumGeneral, forumGeneralTimeline],
     [forumReleases, forumReleasesTimeline],
     [forumOffTopic, forumOffTopicTimeline],
@@ -1032,6 +1351,10 @@ export function seedDemo(): DemoState {
       { user_id: FB_TOMAS, display_name: 'Tomás Rivera', avatar: null, role: null },
       { user_id: FB_IVY, display_name: 'Ivy Chen', avatar: null, role: null },
     ]],
+    [ivy, [
+      { user_id: FB_MARA, display_name: 'Mara Vogel', avatar: null, role: null },
+      { user_id: FB_IVY, display_name: 'Ivy Chen', avatar: avatarIvy, role: null },
+    ]],
   ]);
 
   const tags: RoomTagDef[] = [
@@ -1067,6 +1390,8 @@ export function seedDemo(): DemoState {
     parent_id?: RoomId | null;
     /** This room is a forum: a container whose topics are the conversations. */
     is_forum?: boolean;
+    /** Plain Messenger chat: the network delivers stickers as photos, not stickers. */
+    stickers_as_photos?: boolean;
   }
 
   const room = (init: RoomInit): RoomSummary => ({
@@ -1078,7 +1403,7 @@ export function seedDemo(): DemoState {
     kind: init.kind,
     is_direct: init.kind === 'direct',
     unread_notifications: init.unread,
-    stickers_as_photos: false,
+    stickers_as_photos: init.stickers_as_photos ?? false,
     latest_event: latestPreview(timelines.get(init.id) ?? []),
     pinned: init.pinned ?? false,
     pin_order: init.pin_order ?? null,
@@ -1178,6 +1503,17 @@ export function seedDemo(): DemoState {
       unread: { highlight_count: 0, notification_count: 0 },
     }),
     room({
+      id: ivy,
+      account: DEMO_ACCOUNT.messenger,
+      network: 'messenger',
+      name: 'Ivy Chen',
+      avatar: avatarIvy,
+      kind: 'direct',
+      unread: { highlight_count: 0, notification_count: 0 },
+      // Plain (unencrypted) Messenger chat: the panel's photo note shows here.
+      stickers_as_photos: true,
+    }),
+    room({
       id: cycling,
       account: DEMO_ACCOUNT.messenger,
       network: 'messenger',
@@ -1245,6 +1581,8 @@ export function seedDemo(): DemoState {
     },
   ];
 
+  const stickerLibrary = buildStickerLibrary(media, scenarios);
+
   return {
     accounts,
     rooms,
@@ -1256,5 +1594,7 @@ export function seedDemo(): DemoState {
     media,
     people,
     peopleAvatars,
+    stickerPacks: stickerLibrary.packs,
+    recentStickers: stickerLibrary.recent,
   };
 }

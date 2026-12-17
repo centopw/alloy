@@ -13,6 +13,7 @@
   import { startMuteTimer } from '$lib/stores/muteTimer.svelte';
   import ResizeHandle from '../common/ResizeHandle.svelte';
   import Modal from '../common/Modal.svelte';
+  import BottomSheet from '../common/BottomSheet.svelte';
   import {
     chatBackgroundPickerRoom,
     closeChatBackgroundPicker,
@@ -28,6 +29,8 @@
   import { roomInfo } from '$lib/stores/roomInfo.svelte';
   import { layout, LAYOUT_LIMITS, SIDEBAR_RAIL_WIDTH } from '$lib/stores/layout.svelte';
   import { ui } from '$lib/stores/ui.svelte';
+  import { stickerPanel } from '$lib/stores/stickerPanel.svelte';
+  import { stickers } from '$lib/stores/stickers.svelte';
   import { prefs, installPrefsEffects } from '$lib/stores/prefs.svelte';
   import { notifier } from '$lib/stores/notifier.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
@@ -46,6 +49,7 @@
   import { t } from '$lib/i18n';
 
   const loadRoomInfoPanel = cachedImport(() => import('./RoomInfoPanel.svelte'));
+  const loadStickerPanel = cachedImport(() => import('../stickers/StickerPanel.svelte'));
   const loadCommandPalette = cachedImport(() => import('./CommandPalette.svelte'));
   const loadForwardDialog = cachedImport(() => import('../timeline/ForwardDialog.svelte'));
   const loadDeleteConfirm = cachedImport(() => import('../timeline/DeleteConfirm.svelte'));
@@ -128,8 +132,11 @@
   // Only a conversation accepts typed input: a forum itself has no composer, a topic does.
   const composerOpen = $derived(activeId !== null && !(active?.is_forum ?? false));
 
-  // The room info panel owns the side slot; its search field lives inside it, on every tab.
-  const infoOpen = $derived(activeId !== null && ui.roomInfoOpen);
+  // Phones (<= 899px) show one pane at a time and add a bottom tab bar.
+  const phone = $derived(viewport.isPhone);
+  // On desktop/medium the sticker panel shares the side slot with RoomInfoPanel; on phones it uses BottomSheet.
+  const stickerSideOpen = $derived(!phone && activeId !== null && stickerPanel.isOpen);
+  const infoOpen = $derived(activeId !== null && (ui.roomInfoOpen || stickerSideOpen));
   // Wide: a side column. Medium: a rounded overlay over the chat. Narrow: the same overlay, shown
   // only while a chat is open (the list pane has no chat).
   const infoMode = $derived<'column' | 'overlay' | 'none'>(
@@ -142,8 +149,20 @@
           : 'none'
   );
 
-  // Phones (<= 899px) show one pane at a time and add a bottom tab bar.
-  const phone = $derived(viewport.isPhone);
+  // Phone sticker BottomSheet expansion mirrors EmojiPickerHost.
+  let stickerSearchFocused = $state(false);
+  let stickerSearching = $state(false);
+  let stickerSheetExpanded = $state(false);
+  const isStickerSheetExpanded = $derived(
+    phone && (stickerSearchFocused || stickerSearching || stickerSheetExpanded)
+  );
+  $effect(() => {
+    if (!stickerPanel.isOpen) {
+      stickerSearchFocused = false;
+      stickerSearching = false;
+      stickerSheetExpanded = false;
+    }
+  });
   const caps = $derived(capabilities(currentEnv(viewport.isPhone)));
   const tabActive = $derived<'chats' | 'settings'>(settingsOpen ? 'settings' : 'chats');
   // One count for the badge, the tab bar and the window title: the store's chat count, so a forum
@@ -248,6 +267,8 @@
       stopUpdates();
       tags.reset();
       roomInfo.reset();
+      stickerPanel.close();
+      stickers.reset();
       // Cached chat timelines belong to the signed-in account, not to the install.
       timelineStore.clearCache();
       roomsStore.clearReadMarks();
@@ -288,10 +309,13 @@
     };
   });
 
-  // On phones an open room info or room search overlay takes a Back entry, so Back closes it before the chat.
+  // On narrow layouts an open room info or sticker overlay takes a Back entry.
   $effect(() => {
     if (breakpoint !== 'narrow' || infoMode !== 'overlay') return;
-    return pushBack(() => ui.closeRoomInfo());
+    return pushBack(() => {
+      if (ui.roomInfoOpen) ui.closeRoomInfo();
+      else stickerPanel.close();
+    });
   });
 
   // On phones the system Back button returns from a chat to the room list instead of leaving the app.
@@ -559,20 +583,53 @@
 
   {#if infoMode !== 'none' && active && activeId}
     <div class="side">
-      {#await loadRoomInfoPanel() then RoomInfoPanel}
-        <RoomInfoPanel
-          roomId={activeId}
-          initialTab={ui.roomInfoTab}
-          searchFocusRequest={ui.searchFocusRequest}
-          ontabchange={(tab) => ui.openRoomInfo(tab)}
-          onsearchclear={() => ui.searchCleared()}
-          onclose={() => ui.closeRoomInfo()}
-        />
-      {/await}
+      {#if ui.roomInfoOpen}
+        {#await loadRoomInfoPanel() then RoomInfoPanel}
+          <RoomInfoPanel
+            roomId={activeId}
+            initialTab={ui.roomInfoTab}
+            searchFocusRequest={ui.searchFocusRequest}
+            ontabchange={(tab) => ui.openRoomInfo(tab)}
+            onsearchclear={() => ui.searchCleared()}
+            onclose={() => ui.closeRoomInfo()}
+          />
+        {/await}
+      {:else if stickerSideOpen}
+        {#await loadStickerPanel() then StickerPanel}
+          <StickerPanel
+            roomId={activeId}
+            onclose={() => stickerPanel.close()}
+          />
+        {/await}
+      {/if}
     </div>
   {/if}
 </div>
 </div>
+
+{#if phone && stickerPanel.isOpen && activeId && pane === 'chat'}
+  <BottomSheet
+    open={true}
+    onclose={() => stickerPanel.close()}
+    ariaLabel={t('sticker-panel-title')}
+    zIndex={100}
+    height="65dvh"
+    expandable
+    expanded={isStickerSheetExpanded}
+    onexpandchange={(v) => (stickerSheetExpanded = v)}
+  >
+    <div class="sticker-sheet-content">
+      {#await loadStickerPanel() then StickerPanel}
+        <StickerPanel
+          roomId={activeId}
+          onclose={() => stickerPanel.close()}
+          onsearchfocus={(f) => (stickerSearchFocused = f)}
+          onsearching={(s) => (stickerSearching = s)}
+        />
+      {/await}
+    </div>
+  </BottomSheet>
+{/if}
 
 {#if paletteOpen}
   {#await loadCommandPalette() then CommandPalette}
@@ -833,6 +890,13 @@
     border-radius: var(--alloy-radii-lg);
     background: var(--alloy-chrome-surface-strong);
     box-shadow: var(--alloy-elevation-sm);
+  }
+  .sticker-sheet-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
   }
   .shell[data-side='overlay'] .side {
     position: absolute;

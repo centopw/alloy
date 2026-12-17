@@ -1,3 +1,5 @@
+import { stickerPanel } from './stickerPanel.svelte.js';
+
 /**
  * App-level UI state shared between the shell and the settings menu. Everything here is
  * device-local: which panel is open, never anything a network knows about.
@@ -20,6 +22,7 @@ class UiStore {
 
   /** Opens the room info panel for the active room on `tab`. */
   openRoomInfo(tab: RoomInfoTab = 'info') {
+    stickerPanel.close();
     this.roomInfoTab = tab;
     this.roomInfoOpen = true;
     this.roomSearchOpen = false;
@@ -42,6 +45,7 @@ class UiStore {
 
   /** Opens the panel on whatever tab it was showing and focuses its search field. */
   openRoomSearch() {
+    stickerPanel.close();
     this.roomInfoOpen = true;
     this.roomSearchOpen = true;
     this.searchFocusRequest += 1;

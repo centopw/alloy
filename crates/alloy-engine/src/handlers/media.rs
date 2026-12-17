@@ -58,9 +58,11 @@ impl GroupHandler for MediaHandler {
             EngineCommand::RemoveSticker { sticker_id } => {
                 super::stickers::remove(ctx, sticker_id).await
             }
-            EngineCommand::ConvertSticker { .. } => {
-                Err(EngineError::not_implemented("ConvertSticker"))
-            }
+            EngineCommand::ConvertSticker {
+                sticker_id,
+                frame_paths,
+                frame_ms,
+            } => super::stickers::convert(ctx, sticker_id, frame_paths, frame_ms).await,
             // `kind` distinguishes thumbnails from full files. A thumbnail is its own cache entry
             // and its own network reference; when neither exists, or the fetch fails (an expired
             // preview URL), it falls back to the full file — never an error.
