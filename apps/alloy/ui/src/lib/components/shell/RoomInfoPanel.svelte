@@ -872,7 +872,7 @@
     gap: var(--alloy-spacing-scale-2);
     height: var(--alloy-layout-header-height);
     padding: 0 var(--alloy-layout-gutter);
-    border-bottom: 1px solid var(--alloy-glass-rim);
+    border-bottom: 1px solid var(--alloy-color-border-hairline);
     flex-shrink: 0;
   }
   .title {
@@ -890,7 +890,7 @@
     align-items: center;
     gap: var(--alloy-spacing-scale-2);
     padding: var(--alloy-spacing-scale-2) var(--alloy-layout-gutter);
-    border-bottom: 1px solid var(--alloy-glass-rim);
+    border-bottom: 1px solid var(--alloy-color-border-hairline);
     flex-shrink: 0;
   }
   .search-box {
@@ -936,7 +936,7 @@
     align-items: center;
     gap: var(--alloy-spacing-scale-1);
     padding: var(--alloy-spacing-scale-2) var(--alloy-layout-gutter);
-    border-bottom: 1px solid var(--alloy-glass-rim);
+    border-bottom: 1px solid var(--alloy-color-border-hairline);
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
@@ -971,17 +971,17 @@
   }
   @media (hover: hover) {
     .inspector-tab:hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-subtle);
       color: var(--alloy-color-text-primary);
     }
   }
   .inspector-tab:active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
     color: var(--alloy-color-text-primary);
   }
   .inspector-tab[aria-selected='true'] {
-    border-color: var(--alloy-glass-rim);
-    background: var(--alloy-glass-control-hover);
+    border-color: var(--alloy-color-border-hairline);
+    background: var(--alloy-color-surface-hover);
     color: var(--alloy-color-text-primary);
     font-weight: var(--alloy-typography-weight-semibold);
   }
@@ -1022,7 +1022,7 @@
   .section-count {
     padding: 1px 6px; /* token-audit: kbd chip inset, set by the 10px meta text */
     border-radius: var(--alloy-radii-full);
-    background: var(--alloy-glass-control);
+    background: var(--alloy-color-surface-subtle);
     font-size: 10px;
     font-variant-numeric: tabular-nums;
     color: var(--alloy-color-text-secondary);
@@ -1090,9 +1090,9 @@
     width: 100%;
     min-width: 0;
     padding: var(--alloy-spacing-scale-1);
-    border: 1px solid var(--alloy-glass-rim);
+    border: 1px solid var(--alloy-color-border-hairline);
     border-radius: var(--alloy-radii-md);
-    background: var(--alloy-glass-control);
+    background: var(--alloy-color-surface-subtle);
     color: var(--alloy-color-text-secondary);
     font: inherit;
     text-align: start;
@@ -1153,11 +1153,11 @@
   }
   @media (hover: hover) {
     .member:hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-subtle);
     }
   }
   .member:active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
   }
   .member-name {
     flex: 1;
@@ -1169,7 +1169,7 @@
   .role {
     flex: none;
     padding: 0 6px; /* token-audit: role chip inset, 10px meta text */
-    border: 1px solid var(--alloy-glass-rim);
+    border: 1px solid var(--alloy-color-border-hairline);
     border-radius: var(--alloy-radii-full);
     color: var(--alloy-color-text-muted);
     font-size: 10px;
@@ -1182,11 +1182,11 @@
   }
   @media (hover: hover) {
     .tile:hover {
-      background: var(--alloy-glass-control-hover);
+      background: var(--alloy-color-surface-hover);
     }
   }
   .tile:active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
   }
   .note-read {
     display: flex;
@@ -1208,8 +1208,8 @@
   }
   .note-read.is-empty {
     align-items: center;
-    border-color: var(--alloy-glass-rim);
-    background: var(--alloy-glass-control);
+    border-color: var(--alloy-color-border-hairline);
+    background: var(--alloy-color-surface-subtle);
     color: var(--alloy-color-text-muted);
   }
   .note-text {
@@ -1235,14 +1235,14 @@
   }
   @media (hover: hover) {
     .note-read:hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-subtle);
     }
     .note-read:hover .note-edit {
       opacity: 1;
     }
   }
   .note-read:active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
   }
   @media (hover: none) {
     .note-edit {

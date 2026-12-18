@@ -321,7 +321,7 @@
     cursor: pointer;
   }
   .icon:hover {
-    background: var(--alloy-glass-control);
+    background: var(--alloy-color-surface-subtle);
     color: var(--alloy-color-text-primary);
   }
   .icon[aria-pressed='true'] {

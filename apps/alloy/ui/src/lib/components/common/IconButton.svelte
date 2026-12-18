@@ -106,8 +106,8 @@
   }
 
   .variant-surface {
-    border: 1px solid var(--alloy-glass-rim);
-    background: var(--alloy-glass-fill-strong);
+    border: 1px solid var(--alloy-color-border-hairline);
+    background: var(--alloy-color-surface-elevated);
     color: var(--alloy-color-text-primary);
   }
 
@@ -122,22 +122,22 @@
 
   @media (hover: hover) {
     .variant-ghost:not(:disabled):hover {
-      background: var(--alloy-glass-control, var(--alloy-color-surface-hover));
+      background: var(--alloy-color-surface-subtle);
       color: var(--alloy-color-text-primary);
     }
 
     .variant-surface:not(:disabled):hover {
-      background: var(--alloy-glass-control-hover, var(--alloy-color-surface-hover));
+      background: var(--alloy-color-surface-hover);
     }
 
     .variant-danger:not(:disabled):hover {
-      background: var(--alloy-glass-control, var(--alloy-color-surface-hover));
+      background: var(--alloy-color-surface-subtle);
       color: var(--alloy-color-status-error);
     }
   }
 
   .alloy-icon-button:active:not(:disabled) {
-    background: var(--alloy-glass-control-hover, var(--alloy-color-surface-active));
+    background: var(--alloy-color-surface-hover);
     color: var(--alloy-color-text-primary);
     transform: scale(0.95);
   }

@@ -148,13 +148,13 @@
     position: fixed;
     z-index: var(--alloy-z-popover, 100);
     box-sizing: border-box;
-    max-height: calc(100vh - 2 * var(--alloy-space-2));
+    max-height: calc(100vh - 2 * var(--alloy-spacing-scale-2));
     overflow: auto;
-    background: var(--alloy-glass-fill-strong);
+    background: var(--alloy-color-surface-elevated);
     color: var(--alloy-color-text-primary);
-    border: 1px solid var(--alloy-glass-rim);
-    border-radius: var(--alloy-glass-radius-panel);
-    box-shadow: var(--alloy-glass-shadow), var(--alloy-glass-highlight);
+    border: 1px solid var(--alloy-color-border-hairline);
+    border-radius: var(--alloy-radii-xl);
+    box-shadow: var(--alloy-elevation-lg);
   }
 
   .host:focus {

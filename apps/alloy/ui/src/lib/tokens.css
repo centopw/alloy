@@ -80,6 +80,23 @@ html, body {
   --alloy-color-source-messenger: #0866FF;
   --alloy-color-source-messenger-text: #3c87ff;
   --alloy-color-scrim: #000000b3;
+  --alloy-color-user-1: #f87171;
+  --alloy-color-user-2: #fb923c;
+  --alloy-color-user-3: #fbbf24;
+  --alloy-color-user-4: #4ade80;
+  --alloy-color-user-5: #2dd4bf;
+  --alloy-color-user-6: #38bdf8;
+  --alloy-color-user-7: #60a5fa;
+  --alloy-color-user-8: #818cf8;
+  --alloy-color-user-9: #a78bfa;
+  --alloy-color-user-10: #e879f9;
+  --alloy-color-user-11: #fb7185;
+  --alloy-color-user-12: #22d3ee;
+
+  --alloy-chat-background: none;
+  --alloy-chat-background-kind: none;
+  --alloy-chat-background-opacity: 1;
+  --alloy-chat-background-value: none;
 
   --alloy-typography-font-family-sans: 'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --alloy-typography-font-family-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
@@ -135,41 +152,9 @@ html, body {
 }
 
 :root {
-  /* Backward-compatibility aliases for prototype code */
-  --alloy-bg-base: var(--alloy-color-surface-canvas);
-  --alloy-bg-subtle: var(--alloy-color-surface-subtle);
-  --alloy-bg-surface: var(--alloy-color-surface-panel);
-  --alloy-bg-overlay: var(--alloy-color-surface-elevated);
-  --alloy-bg-active: var(--alloy-color-surface-hover);
-  --alloy-border-subtle: var(--alloy-color-border-subtle);
-  --alloy-border-default: var(--alloy-color-border-prominent);
-  --alloy-border-focus: var(--alloy-color-accent-primary);
-  --alloy-text-primary: var(--alloy-color-text-primary);
-  --alloy-text-secondary: var(--alloy-color-text-secondary);
-  --alloy-text-muted: var(--alloy-color-text-muted);
-  --alloy-text-inverse: var(--alloy-color-surface-canvas);
-  --alloy-accent: var(--alloy-color-accent-primary);
-  --alloy-accent-hover: var(--alloy-color-accent-hover);
-  --alloy-accent-subtle: var(--alloy-color-accent-subtle);
-  --alloy-accent-text: var(--alloy-color-text-on-accent);
   /* Unread count badge fill. status.mention is tuned per theme so on-accent text clears 4.5:1
      (A11Y-11); the theme checker enforces the pair. Do not paint the badge with accent-primary. */
   --alloy-unread-badge: var(--alloy-color-status-mention);
-  --alloy-online: var(--alloy-color-status-online);
-  --alloy-code-bg: var(--alloy-color-surface-subtle);
-  --alloy-code-border: var(--alloy-color-border-subtle);
-  --alloy-space-1: var(--alloy-spacing-scale-1);
-  --alloy-space-2: var(--alloy-spacing-scale-2);
-  --alloy-space-3: var(--alloy-spacing-scale-3);
-  --alloy-space-4: var(--alloy-spacing-scale-4);
-  --alloy-space-5: var(--alloy-spacing-scale-5);
-  --alloy-space-6: var(--alloy-spacing-scale-6);
-  --alloy-radius-sm: var(--alloy-radii-sm);
-  --alloy-radius-md: var(--alloy-radii-md);
-  --alloy-radius-lg: var(--alloy-radii-lg);
-  --alloy-radius-xl: var(--alloy-radii-xl);
-  --alloy-radius-2xl: var(--alloy-radii-2xl);
-  --alloy-radius-full: var(--alloy-radii-full);
   /* Conversation rhythm (ADR 0023): brand radii 6 / 10 / 16 across bubbles and nested cards. */
   --alloy-spacing-bubble-x: 14px;
   --alloy-spacing-bubble-y: 10px;
@@ -198,10 +183,6 @@ html, body {
   --alloy-danger-fill: color-mix(in srgb, var(--alloy-color-status-error) 70%, black);
   --alloy-danger-text: #ffffff;
   --alloy-letter-spacing-caps: 0.08em;
-  --alloy-font-sans: var(--alloy-typography-font-family-sans);
-  --alloy-font-mono: var(--alloy-typography-font-family-mono);
-  --alloy-shadow-sm: var(--alloy-elevation-sm);
-  --alloy-shadow-md: var(--alloy-elevation-md);
   --alloy-motion-duration-instant: 75ms;
   --alloy-motion-duration-pulse: 1200ms;
   --alloy-motion-easing-standard: cubic-bezier(0.2, 0, 0, 1);
@@ -212,7 +193,7 @@ html, body {
 
 /* Relative rem typography scale (16px root baseline): overrides generated theme px tokens on
    [data-theme] so prefs.fontScale scales the entire UI proportionally across active themes
-   (brand scale: caption 12, body-small 14, label 15, body 16, h3 20, h2 28). */
+   (ADR 0023 scale: xs 12px, sm 13px, base 14px, lg 16px, xl 20px, xxl 28px). */
 :root,
 :root[data-theme] {
   --alloy-typography-size-xs: 0.75rem;
@@ -238,36 +219,16 @@ svg.alloy-icon {
 }
 
 /* Materials (ADR 0023): flat, opaque surfaces separated by hairlines.
-   Supersedes ADR 0014's chromatic aurora and translucent glass while keeping the same semantic
-   surface variable names so every component and custom theme works without churn:
      1. canvas — flat theme canvas (`#F5F5F2` Paper / `#17191C` Ink / `#000000` AMOLED);
      2. chrome — flat opaque panel (`#FFFFFF` raised / `#222427` dark) separated by 1px hairlines;
      3. conversation — flat opaque canvas;
-     4. floating layers — opaque elevated surfaces with a hairline border and quiet drop shadow. */
+     4. floating layers — opaque elevated surfaces (`--alloy-color-surface-elevated`) with a 1px
+        hairline border (`--alloy-color-border-hairline`) and quiet elevation shadow. */
 :root {
-  --alloy-glass-filter: none;
-  --alloy-glass-filter-strong: none;
-  --alloy-glass-fill: var(--alloy-color-surface-panel);
-  --alloy-glass-fill-strong: var(--alloy-color-surface-elevated);
-  --alloy-glass-fill-soft: var(--alloy-color-surface-subtle);
-  --alloy-glass-control: var(--alloy-color-surface-subtle);
-  --alloy-glass-control-hover: var(--alloy-color-surface-hover);
-  --alloy-glass-rim: var(--alloy-color-border-hairline, var(--alloy-color-border-subtle));
-  --alloy-glass-rim-strong: var(--alloy-color-border-prominent);
-  --alloy-glass-sheen: linear-gradient(transparent, transparent);
-  --alloy-glass-highlight: 0 0 0 0 transparent;
-  --alloy-brand-highlight: 0 0 0 0 transparent;
-  --alloy-glass-shadow: var(--alloy-elevation-lg);
-  --alloy-glass-shadow-soft: var(--alloy-elevation-md);
-  --alloy-glass-radius-shell: var(--alloy-radii-xl);
-  --alloy-glass-radius-panel: var(--alloy-radii-xl);
-  --alloy-glass-radius-control: var(--alloy-radii-md);
   --alloy-shell-edge: 16px;
   --alloy-chrome-surface: var(--alloy-color-surface-panel);
   --alloy-chrome-surface-strong: var(--alloy-color-surface-panel);
-  --alloy-chrome-filter: none;
   --alloy-chat-surface: var(--alloy-color-surface-canvas);
-  --alloy-chat-filter: none;
   --alloy-chat-rim: var(--alloy-color-border-hairline, var(--alloy-color-border-subtle));
   --alloy-bubble-other-surface: var(--alloy-color-bubble-other-background);
   --alloy-canvas-art: var(--alloy-color-surface-canvas);
@@ -344,76 +305,4 @@ svg.alloy-icon {
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
   scroll-behavior: auto !important;
-}
-
-/* 5. Typography Utility Classes (built strictly on --alloy-* tokens) */
-.text-xs {
-  font-size: var(--alloy-typography-size-xs);
-  line-height: var(--alloy-typography-line-height-normal);
-}
-.text-sm {
-  font-size: var(--alloy-typography-size-sm);
-  line-height: var(--alloy-typography-line-height-normal);
-}
-.text-base {
-  font-size: var(--alloy-typography-size-base);
-  line-height: var(--alloy-typography-line-height-normal);
-}
-.text-lg {
-  font-size: var(--alloy-typography-size-lg);
-  line-height: var(--alloy-typography-line-height-normal);
-}
-.text-xl {
-  font-size: var(--alloy-typography-size-xl);
-  line-height: var(--alloy-typography-line-height-tight);
-}
-.text-xxl {
-  font-size: var(--alloy-typography-size-xxl);
-  line-height: var(--alloy-typography-line-height-tight);
-}
-
-.font-sans {
-  font-family: var(--alloy-typography-font-family-sans);
-}
-.font-mono {
-  font-family: var(--alloy-typography-font-family-mono);
-}
-.font-display {
-  font-family: var(--alloy-typography-font-family-display);
-}
-
-.font-regular {
-  font-weight: var(--alloy-typography-weight-regular);
-}
-.font-medium {
-  font-weight: var(--alloy-typography-weight-medium);
-}
-.font-semibold {
-  font-weight: var(--alloy-typography-weight-semibold);
-}
-.font-bold {
-  font-weight: var(--alloy-typography-weight-bold);
-}
-
-.leading-tight {
-  line-height: var(--alloy-typography-line-height-tight);
-}
-.leading-normal {
-  line-height: var(--alloy-typography-line-height-normal);
-}
-.leading-relaxed {
-  line-height: var(--alloy-typography-line-height-relaxed);
-}
-
-.text-primary {
-  color: var(--alloy-color-text-primary);
-}
-.text-secondary {
-  color: var(--alloy-color-text-secondary);
-}
-.text-muted {
-  color: var(--alloy-color-text-muted);
-}
-.text-link {
-  color: var(--alloy-color-text-link);
 }

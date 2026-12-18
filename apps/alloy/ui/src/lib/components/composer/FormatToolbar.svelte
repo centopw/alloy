@@ -49,10 +49,10 @@
     align-items: center;
     gap: 2px;
     padding: 2px;
-    border: 1px solid var(--alloy-glass-rim);
-    border-radius: var(--alloy-glass-radius-control);
-    background: var(--alloy-glass-fill-strong);
-    box-shadow: var(--alloy-glass-shadow-soft);
+    border: 1px solid var(--alloy-color-border-hairline);
+    border-radius: var(--alloy-radii-md);
+    background: var(--alloy-color-surface-elevated);
+    box-shadow: var(--alloy-elevation-md);
   }
   .toolbar.embedded {
     padding: 0;
@@ -75,7 +75,7 @@
   }
   @media (hover: hover) {
     button:hover {
-      background: var(--alloy-glass-control-hover);
+      background: var(--alloy-color-surface-hover);
       color: var(--alloy-color-text-primary);
     }
   }

@@ -452,7 +452,7 @@
     max-width: min(92vw, 1600px);
     max-height: 86vh;
     border-radius: var(--alloy-radii-lg);
-    box-shadow: var(--alloy-glass-shadow-soft);
+    box-shadow: var(--alloy-elevation-md);
     /* The picture is content, not a control: no selection handles, no drag ghost. */
     user-select: none;
     -webkit-user-drag: none;

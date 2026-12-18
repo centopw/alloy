@@ -67,10 +67,10 @@
     margin-top: var(--alloy-spacing-scale-2);
     margin-bottom: calc(var(--alloy-spacing-scale-2) + var(--alloy-safe-area-bottom));
     padding: 0 var(--alloy-spacing-scale-1);
-    border: 1px solid var(--alloy-glass-rim);
-    border-radius: var(--alloy-glass-radius-shell);
-    background: var(--alloy-glass-fill-strong);
-    box-shadow: var(--alloy-glass-shadow-soft);
+    border: 1px solid var(--alloy-color-border-hairline);
+    border-radius: var(--alloy-radii-xl);
+    background: var(--alloy-color-surface-elevated);
+    box-shadow: var(--alloy-elevation-md);
   }
 
   .tab {

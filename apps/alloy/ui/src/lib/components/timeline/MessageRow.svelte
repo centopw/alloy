@@ -1520,10 +1520,10 @@
     align-items: center;
     gap: 2px;
     padding: 3px;
-    background: var(--alloy-glass-fill-strong);
-    border: 1px solid var(--alloy-glass-rim);
+    background: var(--alloy-color-surface-elevated);
+    border: 1px solid var(--alloy-color-border-hairline);
     border-radius: var(--alloy-radii-full);
-    box-shadow: var(--alloy-glass-shadow-soft);
+    box-shadow: var(--alloy-elevation-md);
     z-index: 2;
   }
 
@@ -1652,10 +1652,10 @@
       opacity 80ms cubic-bezier(0.4, 0, 1, 1),
       visibility 0s linear 80ms;
     padding: 3px;
-    background: var(--alloy-glass-fill-strong);
-    border: 1px solid var(--alloy-glass-rim);
+    background: var(--alloy-color-surface-elevated);
+    border: 1px solid var(--alloy-color-border-hairline);
     border-radius: var(--alloy-radii-full);
-    box-shadow: var(--alloy-glass-shadow-soft);
+    box-shadow: var(--alloy-elevation-md);
     z-index: 2;
   }
   .row.own[data-layout='bubbles'] .quick-float {

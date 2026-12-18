@@ -161,7 +161,7 @@
     overflow: auto;
     padding: var(--alloy-spacing-scale-3);
     border: 1px solid var(--alloy-color-border-subtle);
-    border-radius: var(--alloy-radius-sm);
+    border-radius: var(--alloy-radii-sm);
     background: var(--alloy-color-surface-subtle);
     color: var(--alloy-color-text-secondary);
     font-family: var(--alloy-typography-font-family-mono);

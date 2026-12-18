@@ -241,7 +241,8 @@ fn test_css_vars_snapshot_assertion() {
     assert!(css.contains("  --alloy-color-accent-primary: #8a501d;\n"));
     assert!(css.contains("  --alloy-color-accent-fill: #e8a66a;\n"));
     assert!(css.contains("  --alloy-typography-font-family-sans: 'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;\n"));
-    assert!(css.contains("  --alloy-typography-size-base: 15px;\n"));
+    assert!(css.contains("  --alloy-typography-size-sm: 13px;\n"));
+    assert!(css.contains("  --alloy-typography-size-base: 14px;\n"));
     assert!(css.contains("  --alloy-spacing-density: normal;\n"));
     assert!(css.contains("  --alloy-radii-sm: 6px;\n"));
     assert!(css.contains("  --alloy-radii-md: 10px;\n"));

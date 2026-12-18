@@ -252,14 +252,14 @@
     );
     padding: 0 var(--alloy-safe-area-right) var(--alloy-safe-area-bottom) var(--alloy-safe-area-left);
     overflow: hidden;
-    background: var(--alloy-glass-fill-strong);
+    background: var(--alloy-color-surface-elevated);
     color: var(--alloy-color-text-primary);
-    border: 1px solid var(--alloy-glass-rim);
+    border: 1px solid var(--alloy-color-border-hairline);
     border-left: 0;
     border-right: 0;
     border-bottom: 0;
     border-radius: var(--alloy-radii-lg) var(--alloy-radii-lg) 0 0;
-    box-shadow: var(--alloy-glass-shadow), var(--alloy-glass-highlight);
+    box-shadow: var(--alloy-elevation-lg);
     outline: 0;
     overscroll-behavior: contain;
     transition:

@@ -289,7 +289,7 @@
     max-width: 100%;
     padding: var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
     border: 1px solid var(--alloy-color-border-subtle);
-    border-radius: var(--alloy-radius-sm);
+    border-radius: var(--alloy-radii-sm);
   }
   .command code {
     min-width: 0;

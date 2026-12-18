@@ -167,7 +167,7 @@
   .section-count {
     padding: 1px 6px; /* token-audit: chip inset, set by the 10px meta text */
     border-radius: var(--alloy-radii-full);
-    background: var(--alloy-glass-control);
+    background: var(--alloy-color-surface-subtle);
     font-size: 10px;
     font-variant-numeric: tabular-nums;
     color: var(--alloy-color-text-secondary);
@@ -224,16 +224,16 @@
 
   @media (hover: hover) {
     .hit:hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-subtle);
     }
   }
 
   .hit:active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
   }
 
   .hit:focus-visible {
-    background: var(--alloy-glass-control);
+    background: var(--alloy-color-surface-subtle);
     outline: 2px solid var(--alloy-color-accent-primary);
     outline-offset: 2px;
   }

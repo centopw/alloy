@@ -191,7 +191,7 @@
   }
 
   code {
-    font-family: var(--alloy-font-mono);
+    font-family: var(--alloy-typography-font-family-mono);
   }
 
   a {
@@ -216,8 +216,8 @@
     margin: var(--alloy-spacing-scale-2) calc(-1 * var(--alloy-layout-gutter))
       calc(-1 * var(--alloy-layout-gutter));
     padding: var(--alloy-spacing-scale-3) var(--alloy-layout-gutter);
-    border-top: 1px solid var(--alloy-glass-rim);
-    background: var(--alloy-glass-fill-strong);
+    border-top: 1px solid var(--alloy-color-border-hairline);
+    background: var(--alloy-color-surface-elevated);
   }
 
   .spacer {
