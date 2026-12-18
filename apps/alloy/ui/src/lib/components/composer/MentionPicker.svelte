@@ -63,7 +63,7 @@
     left: 0;
     right: 0;
     bottom: calc(100% + var(--alloy-spacing-scale-2));
-    z-index: 5;
+    z-index: calc(var(--alloy-z-sticky) - 5);
     max-height: 240px;
     overflow-y: auto;
     padding: var(--alloy-spacing-scale-1);

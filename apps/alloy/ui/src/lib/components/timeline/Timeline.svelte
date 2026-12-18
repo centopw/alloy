@@ -792,7 +792,7 @@
     position: absolute;
     right: var(--alloy-layout-gutter);
     bottom: var(--alloy-spacing-scale-4);
-    z-index: 2;
+    z-index: calc(var(--alloy-z-base) + 1);
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -858,7 +858,7 @@
     position: absolute;
     left: 50%;
     bottom: var(--alloy-spacing-scale-4);
-    z-index: 3;
+    z-index: calc(var(--alloy-z-base) + 2);
     transform: translateX(-50%);
     background: var(--alloy-danger-fill, var(--alloy-color-status-error));
     color: var(--alloy-danger-text);

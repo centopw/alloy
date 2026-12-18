@@ -345,7 +345,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    z-index: 60;
+    z-index: var(--alloy-z-modal);
     display: flex;
     /* Under an overlay title bar the traffic lights float over the window's top-left corner, so the
        panel starts below them instead of being drawn behind them. */

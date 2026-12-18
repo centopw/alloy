@@ -1488,7 +1488,7 @@
     position: absolute;
     right: var(--alloy-layout-gutter);
     bottom: calc(100% + var(--alloy-spacing-scale-2));
-    z-index: 5;
+    z-index: calc(var(--alloy-z-sticky) - 5);
   }
   .format:not(.floating) {
     margin-bottom: var(--alloy-spacing-scale-2);

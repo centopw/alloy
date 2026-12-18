@@ -220,7 +220,7 @@
   }
   .mic.held {
     position: relative;
-    z-index: 2;
+    z-index: calc(var(--alloy-z-base) + 1);
     background: var(--alloy-color-accent-fill);
     color: var(--alloy-color-text-on-accent);
   }
