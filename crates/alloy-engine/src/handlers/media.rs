@@ -426,6 +426,20 @@ async fn send_attachment(
     let (path, size) = checked_file_metadata(ctx, file_path.clone(), true).await?;
     check_upload_limit(&runtime, size)?;
 
+    // Clipboard picks can lack a MIME type. Inspect the signature, never trust a renamed file.
+    let mime_type = match mime_type.filter(|mime| !mime.trim().is_empty()) {
+        Some(mime) => Some(mime),
+        None => {
+            let source = path.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut reader = BufReader::new(std::fs::File::open(source).ok()?);
+                let format = image::guess_format(reader.fill_buf().ok()?).ok()?;
+                Some(format.to_mime_type().to_owned())
+            })
+            .await
+            .map_err(|err| EngineError::internal_error(format!("image detection failed: {err}")))?
+        }
+    };
     let kind = support::kind_for_mime(mime_type.as_deref());
     let file_name = support::file_name_of(&file_path);
     // The shell hands the engine a picked path it may prune, and on a desktop the user may move or
@@ -433,60 +447,80 @@ async fn send_attachment(
     // what makes the queue self-contained; a `temporary` copy is deleted once the send is final.
     let stored = copy_into_store(ctx, path, "attachments").await?;
     let txn_id = txn_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    // Keep the local echo media-shaped while the network echo is still in flight. The remote
-    // media reference replaces this placeholder when the acknowledgement or sync arrives.
-    let media_id = ctx
-        .store
-        .insert_media(alloy_store::NewMedia {
-            account_id: account.account_id.clone(),
-            remote_ref: format!("pending:{txn_id}"),
-            mime: mime_type.clone(),
-            size_bytes: i64::try_from(size).ok(),
-            width: None,
-            height: None,
-            duration_ms: None,
-            file_name: file_name.clone(),
-            thumbnail_ref: None,
-            thumbnail_mime: None,
-            catalogue_sticker_id: None,
+    // The cache may evict the preview during upload. ACK cleanup only unlinks the queue path.
+    let preview = ctx.media_dir().join(format!(
+        "{}.{}",
+        uuid::Uuid::new_v4(),
+        cache_extension(mime_type.as_deref())
+    ));
+    let queued = async {
+        let source = stored.clone();
+        let target = preview.clone();
+        tokio::task::spawn_blocking(move || {
+            std::fs::hard_link(&source, &target)
+                .or_else(|_| std::fs::copy(source, target).map(|_| ()))
         })
         .await
-        .map_err(crate::error::map_store)?;
-    // The queued local echo must render from the copied bytes immediately. Without this path
-    // GetMedia treats `pending:<txn>` as a remote reference and the sent row falls back to text.
-    ctx.store
-        .set_media_local_path(
-            &media_id,
-            Some(stored.to_string_lossy().into_owned()),
-            None,
-            Some(support::now_ms()),
-        )
-        .await
-        .map_err(crate::error::map_store)?;
-    let local_body = match kind {
-        StoreMessageKind::Image | StoreMessageKind::Video => body.clone(),
-        _ => body.clone().or(file_name.clone()),
-    };
-    let draft = OutgoingDraft {
-        kind,
-        body: local_body,
-        send_body: body,
-        reply_to: None,
-        txn_id: Some(txn_id),
-        sticker: None,
-        media_id: Some(media_id),
-        attachment: Some(OutboxAttachment {
-            path: stored.to_string_lossy().into_owned(),
-            mime: mime_type,
-            file_name,
-            temporary: true,
-            voice: false,
-            duration_ms: None,
-        }),
-    };
-    let queued = support::queue_message(ctx, &chat, &account, draft).await;
+        .map_err(|err| EngineError::internal_error(format!("preview task failed: {err}")))?
+        .map_err(|err| EngineError::internal_error(format!("cannot cache attachment: {err}")))?;
+        let media_id = ctx
+            .store
+            .insert_media(alloy_store::NewMedia {
+                account_id: account.account_id.clone(),
+                remote_ref: format!("pending:{txn_id}"),
+                mime: mime_type.clone(),
+                size_bytes: i64::try_from(size).ok(),
+                width: None,
+                height: None,
+                duration_ms: None,
+                file_name: file_name.clone(),
+                thumbnail_ref: None,
+                thumbnail_mime: None,
+                catalogue_sticker_id: None,
+            })
+            .await
+            .map_err(crate::error::map_store)?;
+        ctx.store
+            .set_media_local_path(
+                &media_id,
+                Some(preview.to_string_lossy().into_owned()),
+                None,
+                Some(support::now_ms()),
+            )
+            .await
+            .map_err(crate::error::map_store)?;
+        let local_body = match kind {
+            StoreMessageKind::Image | StoreMessageKind::Video => body.clone(),
+            _ => body.clone().or(file_name.clone()),
+        };
+        let draft = OutgoingDraft {
+            kind,
+            body: local_body,
+            send_body: body,
+            reply_to: None,
+            txn_id: Some(txn_id),
+            sticker: None,
+            media_id: Some(media_id),
+            attachment: Some(OutboxAttachment {
+                path: stored.to_string_lossy().into_owned(),
+                mime: mime_type,
+                file_name,
+                temporary: true,
+                voice: false,
+                duration_ms: None,
+            }),
+        };
+        support::queue_message(ctx, &chat, &account, draft).await
+    }
+    .await;
     if queued.is_err() {
-        let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(&stored)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = std::fs::remove_file(stored);
+            let _ = std::fs::remove_file(preview);
+        })
+        .await;
+    } else if let Err(err) = crate::cache::enforce_cap(ctx).await {
+        tracing::warn!(message = %err.message, "cannot enforce the media cache cap");
     }
     let txn_id = queued?;
     Ok(EngineResponse::MessageQueued { txn_id })

@@ -1881,3 +1881,54 @@ async fn chats_with_plain_e2ee_media_names_only_chats_the_repair_must_revisit() 
         "newest activity first, exact oldest plain message, and nothing out of scope"
     );
 }
+
+#[tokio::test]
+async fn plain_edit_drops_stale_formatting() {
+    let store = Store::open_in_memory(KEY).unwrap();
+    let (_, chat) = account_and_chat(&store).await;
+    let mut message = text_message(&chat, 100);
+    message.remote_msg_id = Some("edited".into());
+    message.formatted = Some("<b>hello</b>".into());
+    store.upsert_message(message.clone()).await.unwrap();
+    message.edited_at = Some(101);
+    message.body = Some("new".into());
+    message.formatted = None;
+    assert_eq!(store.upsert_message(message).await.unwrap().formatted, None);
+}
+
+#[tokio::test]
+async fn sparse_echo_keeps_local_image_and_caption() {
+    let store = Store::open_in_memory(KEY).unwrap();
+    let (account, chat) = account_and_chat(&store).await;
+    let mut message = text_message(&chat, 100);
+    message.is_own = true;
+    message.txn_id = Some("paste".into());
+    message.kind = MessageKind::Image;
+    message.media_id = Some(
+        store
+            .insert_media(NewMedia {
+                account_id: account,
+                remote_ref: "pending:paste".into(),
+                mime: Some("image/png".into()),
+                size_bytes: None,
+                width: None,
+                height: None,
+                duration_ms: None,
+                file_name: None,
+                thumbnail_ref: None,
+                thumbnail_mime: None,
+                catalogue_sticker_id: None,
+            })
+            .await
+            .unwrap(),
+    );
+    let local = store.upsert_message(message.clone()).await.unwrap();
+    message.kind = MessageKind::Text;
+    message.media_id = None;
+    message.body = None;
+    message.remote_msg_id = Some("echo".into());
+    let echo = store.upsert_message(message).await.unwrap();
+    assert_eq!(echo.kind, MessageKind::Image);
+    assert_eq!(echo.media_id, local.media_id);
+    assert_eq!(echo.body, local.body);
+}

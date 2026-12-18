@@ -207,6 +207,13 @@ describe('mentions in a message body', () => {
     expect(chips[0].textContent).toBe('@Mara Vogel');
   });
 
+  it('links a plain URL without interpreting surrounding markup', () => {
+    const body = '<b>literal</b> https://example.org/?x=1&y=2';
+    const row = render(textMessage(body)).querySelector('.body');
+    expect(row?.textContent?.startsWith(body)).toBe(true);
+    expect(row?.querySelector('a')?.href).toBe('https://example.org/?x=1&y=2');
+  });
+
   it('keeps an email address and any markup in the body as plain text', async () => {
     await seedMembers([member('u-lena', 'Lena Fischer')]);
     const body = 'mail a@b.com about <b>@Lena Fischer</b>';

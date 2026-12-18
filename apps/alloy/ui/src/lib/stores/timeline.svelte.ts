@@ -406,6 +406,11 @@ class TimelineStore {
     this.scrollTop = offset;
   }
 
+  clearScrollIntent() {
+    this.scrolledByUser = false;
+    this.scrollTop = 0;
+  }
+
   /** Drops every cached room (sign-out); their timelines are closed in the engine. */
   clearCache() {
     for (const roomId of this.cache.keys()) {

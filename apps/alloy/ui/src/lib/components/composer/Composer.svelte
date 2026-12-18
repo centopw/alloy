@@ -1180,7 +1180,6 @@
             <button
               type="button"
               class="picture-preview"
-              aria-label={t('attachment-preview-picture-alt', { name: item.name })}
               onclick={() => (previewOpen = true)}
             >
               {#if item.preview && item.kind === 'video'}

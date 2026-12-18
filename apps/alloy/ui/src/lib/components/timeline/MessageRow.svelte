@@ -622,10 +622,12 @@
   });
 
   const html = $derived.by(() => {
-    if (item.content.kind !== 'TextMessage' || !item.content.data.formatted_body) return null;
+    if (item.content.kind !== 'TextMessage') return null;
     const formatted = item.content.data.formatted_body;
-    const members = formatted.includes('@') ? membersStore.membersOf(timelineStore.roomId) : [];
-    return sanitizeHtml(formatted, members);
+    const body = formatted || item.content.data.body;
+    if (!formatted && !/https?:\/\//i.test(body)) return null;
+    const members = body.includes('@') ? membersStore.membersOf(timelineStore.roomId) : [];
+    return sanitizeHtml(formatted || body.replaceAll('&', '&amp;').replaceAll('<', '&lt;'), members);
   });
 
   /**
@@ -954,7 +956,6 @@
                   class:mine={r.by_me}
                   onclick={() => void timelineStore.toggleReaction(item, r.key)}
                   aria-pressed={r.by_me}
-                  aria-label={t('message-row-reaction-count', { emoji: r.key, count: r.count })}
                   data-tooltip={joinNames(r.senders.map(nameOf))}
                   use:contextmenu={() => [{ id: 'who', label: t('message-row-see-who-reacted'), icon: Users, onselect: () => openWho(r.key) }]}
                 >

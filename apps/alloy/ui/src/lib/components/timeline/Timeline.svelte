@@ -413,6 +413,7 @@
     const wasAtBottom = atBottom;
     atBottom = distance < 80;
     atTop = offset < 8;
+    if (atBottom) timelineStore.clearScrollIntent();
     if (userScrollIntent && distance >= 80) {
       timelineStore.rememberScroll(offset);
       userScrollIntent = false;
@@ -428,6 +429,7 @@
   function toBottom() {
     if (rows.length === 0) return;
     sticky = true;
+    timelineStore.clearScrollIntent();
     unseen = 0;
     mentionIds = [];
     // A11Y-22: no animation when the OS or the app asks for reduced motion.

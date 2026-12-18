@@ -2262,3 +2262,98 @@ async fn a_rejected_session_ends_the_worker_and_a_relink_sends_only_the_follow_u
     assert_eq!(rejected_row_after.attempts, 1);
     assert_eq!(rejected_row_after.next_attempt_at, i64::MAX);
 }
+
+async fn pasted_image(caption: Option<&str>, mime: Option<&str>) {
+    let harness = Harness::new();
+    login(&harness.engine).await;
+    let room = chat_id_by_title(&harness.engine, "Ada Lovelace").await;
+    let fake = harness.factory.last().unwrap();
+    let gate = fake.send_gate.lock().await;
+    let ctx = harness.engine.context();
+    let picked = harness._dir.path().join("paste.png");
+    image::RgbaImage::new(2, 2).save(&picked).unwrap();
+    let bytes = std::fs::read(&picked).unwrap();
+    ctx.allow_attachment_path(&picked).unwrap();
+    let EngineResponse::MessageQueued { txn_id } = harness
+        .engine
+        .handle(EngineCommand::SendAttachment {
+            room_id: room.clone(),
+            file_path: picked.to_string_lossy().into_owned(),
+            mime_type: mime.map(str::to_owned),
+            body: caption.map(str::to_owned),
+            txn_id: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected queued image")
+    };
+    std::fs::remove_file(picked).unwrap();
+    let row = ctx
+        .store
+        .find_message_by_txn(&txn_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.kind, MessageKind::Image);
+    assert_eq!(row.body.as_deref(), caption);
+    let media = ctx
+        .store
+        .get_media(row.media_id.as_ref().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(media.mime.as_deref(), Some("image/png"));
+    let preview = media.local_path.unwrap();
+    assert_eq!(std::fs::read(&preview).unwrap(), bytes);
+    drop(gate);
+    wait_for_outbox_drain(&ctx.store, &room.0).await;
+    let sent = fake.sent_messages().await;
+    let attachment = sent[0].attachment.as_ref().unwrap();
+    assert_eq!(attachment.mime.as_deref(), Some("image/png"));
+    assert_eq!(sent[0].body.as_deref(), caption);
+    assert!(!std::path::Path::new(&attachment.path).exists());
+    assert_eq!(std::fs::read(preview).expect("preview survives ACK"), bytes);
+}
+
+#[tokio::test]
+async fn pasted_image_without_mime_or_caption() {
+    pasted_image(None, None).await;
+}
+
+#[tokio::test]
+async fn pasted_image_with_caption_survives_ack() {
+    pasted_image(Some("ảnh"), Some("image/png")).await;
+}
+
+#[tokio::test]
+async fn partial_read_cannot_revive_read_messages() {
+    let harness = Harness::new();
+    login(&harness.engine).await;
+    let room = chat_id_by_title(&harness.engine, "Ada Lovelace").await;
+    let store = &harness.engine.context().store;
+    let fake = harness.factory.last().unwrap();
+    let mut events = harness.events();
+    let _subscription = subscribe_timeline(&harness.engine, &room).await;
+    for body in ["first", "second", "third"] {
+        fake.inject_incoming(FAKE_CHAT_DIRECT, "fake-user-ada", body)
+            .await
+            .unwrap();
+        wait_for(&mut events, |event| matches!(event, EngineEvent::TimelineDiff { diff, .. } if has_incoming_message(diff, body))).await;
+    }
+    let rows = store.page_messages(&room.0, None, 100).await.unwrap();
+    assert!(rows.iter().filter(|row| !row.is_own).count() >= 2);
+    for count in [0, 1] {
+        store.set_unread(&room.0, count, count).await.unwrap();
+        harness
+            .engine
+            .handle(EngineCommand::MarkRead {
+                room_id: room.clone(),
+                event_id: EventId(rows.last().unwrap().message_id.clone()),
+            })
+            .await
+            .unwrap();
+        let chat = store.get_chat(&room.0).await.unwrap().unwrap();
+        assert_eq!((chat.unread_count, chat.mention_count), (count, count));
+    }
+}
