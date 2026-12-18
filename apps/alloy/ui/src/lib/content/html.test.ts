@@ -41,6 +41,15 @@ describe("sanitizeHtml", () => {
     expect(hrefs).toEqual(["https://example.org/a", "mailto:a@example.org"]);
   });
 
+  it("linkifies plain http(s) text while preserving punctuation", () => {
+    const body = render("See https://example.org/a, then https://example.net.");
+    expect(Array.from(body.querySelectorAll("a")).map((a) => a.href)).toEqual([
+      "https://example.org/a",
+      "https://example.net/",
+    ]);
+    expect(body.textContent).toBe("See https://example.org/a, then https://example.net.");
+  });
+
   it("strips inline style, event handler, data-* and aria-* attributes", () => {
     const body = render(
       '<span style="background:url(https://evil.example/)" onmouseover="x()" ' +

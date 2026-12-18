@@ -162,3 +162,14 @@ describe('cached rooms', () => {
     expect(mocks.invoke.mock.calls.some(([c]) => c.action === 'CloseTimeline' && c.params.room_id === '!one:x')).toBe(true);
   });
 });
+
+
+describe('unscrolled room return', () => {
+  it('does not restore offset zero as a deliberate scroll', async () => {
+    await timelineStore.open('silent');
+    timelineStore.items = [item('a', 1)];
+    await timelineStore.open('other');
+    await timelineStore.open('silent');
+    expect(timelineStore.pendingScroll).toBeNull();
+  });
+});

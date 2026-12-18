@@ -257,7 +257,9 @@
   }
 
   /** Any wheel, touch or pointer press on the list: the user is in charge of the scroll position from here. */
+  let userScrollIntent = false;
   function onUserScroll() {
+    userScrollIntent = true;
     sticky = false;
   }
   $effect.pre(() => {
@@ -397,8 +399,8 @@
     untrack(() => {
       void tick().then(() =>
         requestAnimationFrame(() => {
-          vlist?.scrollTo(target);
-          timelineStore.pendingScroll = null;
+          if (timelineStore.pendingScroll === target && roomId === timelineStore.roomId) vlist?.scrollTo(target);
+          if (timelineStore.pendingScroll === target) timelineStore.pendingScroll = null;
         })
       );
     });
@@ -406,12 +408,15 @@
 
   function onScroll(offset: number) {
     if (!vlist) return;
-    timelineStore.rememberScroll(offset);
     const distance = vlist.getScrollSize() - (offset + vlist.getViewportSize());
     bottomGap = Math.max(0, distance);
     const wasAtBottom = atBottom;
     atBottom = distance < 80;
     atTop = offset < 8;
+    if (userScrollIntent && distance >= 80) {
+      timelineStore.rememberScroll(offset);
+      userScrollIntent = false;
+    }
     if (atBottom && (unseen > 0 || mentionIds.length > 0)) {
       unseen = 0;
       mentionIds = [];

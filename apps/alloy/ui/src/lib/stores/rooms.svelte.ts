@@ -240,7 +240,7 @@ class RoomsStore {
   }
 
   /** Record that the user has read a room and tell the engine its read position moved. */
-  markRead(roomId: string) {
+  markRead(roomId: string, partial = false) {
     const r = this.rooms.find((x) => x.id === roomId);
     if (!r) return;
     const currentMark = this.readMarks[roomId];
@@ -252,6 +252,7 @@ class RoomsStore {
         this.persistReadMarks();
       }
     }
+    if (partial) return;
     void client.invoke({ action: 'MarkRoomRead', params: { room_id: roomId } }).catch(() => {
       /* the room list stream carries the real counters; nothing to roll back */
     });

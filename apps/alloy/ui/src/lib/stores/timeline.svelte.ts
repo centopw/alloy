@@ -24,6 +24,7 @@ interface CachedTimeline {
   /** Why paging stopped, when it stopped short of the start of what exists. */
   historyLimit: HistoryLimit | null;
   scrollTop: number;
+  scrolledByUser: boolean;
 }
 
 /** Delivery status of one row, narrowed from the protocol union. */
@@ -247,6 +248,7 @@ class TimelineStore {
   private receiptPending: string | null = null;
   /** Where the last open room was scrolled to; plain state, it changes on every scroll frame. */
   private scrollTop = 0;
+  private scrolledByUser = false;
   /** Scroll offset to apply once the reopened room's rows are rendered. */
   pendingScroll = $state<number | null>(null);
   /** Cached timelines by room, least recently used first. */
@@ -269,13 +271,15 @@ class TimelineStore {
       this.reachedStart = cached.reachedStart;
       this.historyLimit = cached.historyLimit;
       this.scrollTop = cached.scrollTop;
-      this.pendingScroll = cached.scrollTop;
+      this.scrolledByUser = cached.scrolledByUser;
+      this.pendingScroll = this.scrolledByUser ? cached.scrollTop : null;
       this.loading = false;
     } else {
       this.items = [];
       this.reachedStart = false;
       this.historyLimit = null;
       this.scrollTop = 0;
+      this.scrolledByUser = false;
       this.pendingScroll = null;
       this.loading = true;
     }
@@ -398,6 +402,7 @@ class TimelineStore {
 
   /** The timeline reports its scroll offset, so reopening the room can put the reader back. */
   rememberScroll(offset: number) {
+    this.scrolledByUser = true;
     this.scrollTop = offset;
   }
 
@@ -419,6 +424,7 @@ class TimelineStore {
       reachedStart: this.reachedStart,
       historyLimit: this.historyLimit,
       scrollTop,
+      scrolledByUser: this.scrolledByUser,
     });
     while (this.cache.size > TIMELINE_CACHE_LIMIT) {
       const oldest = this.cache.keys().next().value as string;
@@ -598,22 +604,25 @@ class TimelineStore {
    * The position is only remembered once the engine confirms it: a failed call is left retryable and
    * reported, instead of being swallowed while the event id was already marked as done.
    */
-  async markRead() {
+  async markRead(eventId?: string) {
     const roomId = this.roomId;
     if (!roomId) return;
     // A hidden window has not read anything, whatever the scroll position says.
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
 
-    const eventId = this.newestEventId();
+    const selectedEventId = eventId;
+    eventId = selectedEventId ?? this.newestEventId() ?? undefined;
     if (!eventId) return;
     if (eventId === this.lastReceiptEvent || eventId === this.receiptPending) return;
 
     this.receiptPending = eventId;
     try {
       await client.invoke({ action: 'MarkRead', params: { room_id: roomId, event_id: eventId } });
-      this.lastReceiptEvent = eventId;
+      if (selectedEventId === undefined) {
+        this.lastReceiptEvent = eventId;
+        roomsStore.markRead(roomId);
+      }
       this.receiptError = null;
-      roomsStore.markRead(roomId);
     } catch (e) {
       // Keep the event retryable and say so: the unread badge is left alone rather than pretending.
       this.receiptError = errorMessage(e);

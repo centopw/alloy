@@ -428,19 +428,53 @@ async fn send_attachment(
 
     let kind = support::kind_for_mime(mime_type.as_deref());
     let file_name = support::file_name_of(&file_path);
-    let display_body = body.clone().or_else(|| file_name.clone());
     // The shell hands the engine a picked path it may prune, and on a desktop the user may move or
     // delete the original while the send waits in the outbox. Copying here, like `send_voice`, is
     // what makes the queue self-contained; a `temporary` copy is deleted once the send is final.
     let stored = copy_into_store(ctx, path, "attachments").await?;
+    let txn_id = txn_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    // Keep the local echo media-shaped while the network echo is still in flight. The remote
+    // media reference replaces this placeholder when the acknowledgement or sync arrives.
+    let media_id = ctx
+        .store
+        .insert_media(alloy_store::NewMedia {
+            account_id: account.account_id.clone(),
+            remote_ref: format!("pending:{txn_id}"),
+            mime: mime_type.clone(),
+            size_bytes: i64::try_from(size).ok(),
+            width: None,
+            height: None,
+            duration_ms: None,
+            file_name: file_name.clone(),
+            thumbnail_ref: None,
+            thumbnail_mime: None,
+            catalogue_sticker_id: None,
+        })
+        .await
+        .map_err(crate::error::map_store)?;
+    // The queued local echo must render from the copied bytes immediately. Without this path
+    // GetMedia treats `pending:<txn>` as a remote reference and the sent row falls back to text.
+    ctx.store
+        .set_media_local_path(
+            &media_id,
+            Some(stored.to_string_lossy().into_owned()),
+            None,
+            Some(support::now_ms()),
+        )
+        .await
+        .map_err(crate::error::map_store)?;
+    let local_body = match kind {
+        StoreMessageKind::Image | StoreMessageKind::Video => body.clone(),
+        _ => body.clone().or(file_name.clone()),
+    };
     let draft = OutgoingDraft {
         kind,
-        body: display_body,
+        body: local_body,
         send_body: body,
         reply_to: None,
-        txn_id,
+        txn_id: Some(txn_id),
         sticker: None,
-        media_id: None,
+        media_id: Some(media_id),
         attachment: Some(OutboxAttachment {
             path: stored.to_string_lossy().into_owned(),
             mime: mime_type,

@@ -508,8 +508,13 @@ async fn mark_read(
     let (chat, _account, _runtime) = support::chat_and_runtime(ctx, room_id).await?;
     let message = support::message_in_chat(ctx, &chat.chat_id, event_id).await?;
     support::remote_id(&message)?;
+    let unread = ctx
+        .store
+        .unread_after_message(&chat.chat_id, &message.message_id)
+        .await
+        .map_err(map_store)?;
     ctx.store
-        .set_unread(&chat.chat_id, 0, 0)
+        .set_unread(&chat.chat_id, unread, 0)
         .await
         .map_err(map_store)?;
     support::enqueue_op(

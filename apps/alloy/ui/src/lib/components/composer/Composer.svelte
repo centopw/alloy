@@ -366,6 +366,7 @@
   // Leaving a room saves its draft at once.
   $effect(() => {
     const id = roomId;
+    cancelTypingLocal();
     text = '';
     multiline = false;
     expanded = false;
@@ -382,6 +383,7 @@
     untrack(() => void membersStore.loadMembers(roomId).catch(() => {}));
     untrack(() => void restoreDraft(id));
     return () => {
+      cancelTypingLocal(true);
       if (untrack(() => editing)) return;
       const typed = untrack(() => text);
       const replyTo = untrack(() => replying?.event_id ?? null);
@@ -408,17 +410,30 @@
   // off nothing is sent, and any local typing timer or flag is dropped without a network call.
   const typingEnabled = $derived(capabilities?.typing === true && prefs.sendTyping);
 
-  function setTyping(on: boolean) {
-    if (!typingEnabled) return;
-    if (typing === on) return;
+  let typingRoom = '';
+  let typingRetryCount = 0;
+  function setTyping(on: boolean, targetRoom = roomId) {
+    if (!typingEnabled && on) return;
+    if (typing === on && on) return;
     typing = on;
-    void client.invoke({ action: 'SetTyping', params: { room_id: roomId, typing: on } }).catch(() => {});
+    typingRoom = targetRoom;
+    if (!on) { typingRetryCount = 0; }
+    void client.invoke({ action: 'SetTyping', params: { room_id: targetRoom, typing: on } }).catch(() => {
+      if (on && typingRoom === targetRoom && typingRetryCount++ < 2) {
+        clearTimeout(typingTimer);
+        typingTimer = setTimeout(() => setTyping(true, targetRoom), 500);
+      }
+    });
   }
 
-  function cancelTypingLocal() {
+  function cancelTypingLocal(send = false) {
     clearTimeout(typingTimer);
     typingTimer = undefined;
+    const oldRoom = typingRoom;
+    const wasTyping = typing;
     typing = false;
+    typingRetryCount = 0;
+    if (send && wasTyping) void setTyping(false, oldRoom);
   }
 
   $effect(() => {
@@ -429,9 +444,9 @@
     resize();
     if (!typingEnabled) return;
     if (!text.trim()) return setTyping(false);
-    setTyping(true);
+    if (!typing) setTyping(true);
     clearTimeout(typingTimer);
-    typingTimer = setTimeout(() => setTyping(false), 4000);
+    typingTimer = setTimeout(() => setTyping(false, typingRoom), 4000);
   }
 
   // Opens, moves or closes the suggestion popup for the `@` token ending at the caret.

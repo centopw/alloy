@@ -21,6 +21,7 @@ export const MENTION_SELECTOR = `[${MENTION_USER_ATTR}]`;
 
 /** Elements whose text must not be scanned for `@mention` tokens. */
 const SKIP_MENTION_TAGS = new Set(['CODE', 'PRE', 'A', 'BUTTON']);
+const PLAIN_URL = /https?:\/\/[^\s<>"']+/gi;
 
 /**
  * A Matrix mention as the servers send it: the identifier sits in the `matrix.to` fragment, either
@@ -121,6 +122,40 @@ function wrapMentions(
   }
 }
 
+/** Turn plain network text URLs into safe external links without touching code or existing links. */
+function linkifyPlainUrls(root: Element): void {
+  const nodes: Text[] = [];
+  const walk = (node: Node) => {
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType === Node.TEXT_NODE) nodes.push(child as Text);
+      else if (child.nodeType === Node.ELEMENT_NODE && !SKIP_MENTION_TAGS.has((child as Element).nodeName)) walk(child);
+    }
+  };
+  walk(root);
+  for (const text of nodes) {
+    const value = text.nodeValue ?? '';
+    PLAIN_URL.lastIndex = 0;
+    if (!PLAIN_URL.test(value)) continue;
+    PLAIN_URL.lastIndex = 0;
+    const fragment = document.createDocumentFragment();
+    let end = 0;
+    for (const match of value.matchAll(PLAIN_URL)) {
+      const start = match.index ?? 0;
+      const raw = match[0];
+      const url = raw.replace(/[),.;:!?]+$/g, '');
+      if (start > end) fragment.appendChild(document.createTextNode(value.slice(end, start)));
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.textContent = url;
+      fragment.appendChild(anchor);
+      if (url.length < raw.length) fragment.appendChild(document.createTextNode(raw.slice(url.length)));
+      end = start + raw.length;
+    }
+    if (end < value.length) fragment.appendChild(document.createTextNode(value.slice(end)));
+    text.replaceWith(fragment);
+  }
+}
+
 /**
  * Sanitize server-provided `formatted_body`. Links are forced to open externally.
  *
@@ -137,10 +172,13 @@ export function sanitizeHtml(html: string, members: readonly RoomMemberDto[] = [
   if (
     !clean.includes('data-mx-spoiler') &&
     !clean.includes(MENTION_USER_ATTR) &&
-    !clean.includes('@')
+    !clean.includes('@') &&
+    !PLAIN_URL.test(clean)
   ) {
+    PLAIN_URL.lastIndex = 0;
     return clean;
   }
+  PLAIN_URL.lastIndex = 0;
   const host = document.createElement('div');
   host.innerHTML = clean;
 
@@ -156,6 +194,7 @@ export function sanitizeHtml(html: string, members: readonly RoomMemberDto[] = [
   }
 
   wrapMentions(host, members, true);
+  linkifyPlainUrls(host);
 
   for (const spoiler of Array.from(host.querySelectorAll(SPOILER_SELECTOR))) {
     spoiler.setAttribute('tabindex', '0');

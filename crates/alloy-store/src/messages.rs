@@ -156,6 +156,31 @@ impl Store {
         .await
     }
 
+    /// Counts incoming messages newer than a per-message read anchor.
+    pub async fn unread_after_message(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+    ) -> Result<i64, StoreError> {
+        let chat_id = chat_id.to_owned();
+        let message_id = message_id.to_owned();
+        self.with_read_conn(move |conn| {
+            let (sent_at,): (i64,) = conn.query_row(
+                "SELECT sent_at FROM messages WHERE chat_id = ?1 AND message_id = ?2",
+                rusqlite::params![chat_id, message_id],
+                |row| Ok((row.get(0)?,)),
+            )?;
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM messages
+                 WHERE chat_id = ?1 AND is_own = 0 AND deleted_at IS NULL
+                   AND (sent_at > ?2 OR (sent_at = ?2 AND message_id > ?3))",
+                rusqlite::params![chat_id, sent_at, message_id],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+    }
+
     pub async fn set_reaction(
         &self,
         message_id: &str,
@@ -408,7 +433,7 @@ impl Store {
                              sent_at = COALESCE(?4, sent_at, ?5),
                              body = COALESCE(NULLIF(body, ''), ?6),
                              formatted = COALESCE(formatted, ?7),
-                             media_id = COALESCE(media_id, ?8)
+                             media_id = COALESCE(?8, media_id)
                          WHERE message_id = ?1",
                         rusqlite::params![
                             &message_id,
@@ -742,10 +767,10 @@ pub(crate) fn update_message(
              sent_at = ?6,
              edited_at = COALESCE(?7, edited_at),
              kind = ?8,
-             body = ?9,
-             formatted = ?10,
-             reply_to_message_id = ?11,
-             media_id = ?12,
+             body = COALESCE(?9, body),
+             formatted = COALESCE(?10, formatted),
+             reply_to_message_id = COALESCE(?11, reply_to_message_id),
+             media_id = COALESCE(?12, media_id),
              send_state = COALESCE(?13, send_state),
              extra = COALESCE(?14, extra)
          WHERE message_id = ?1",

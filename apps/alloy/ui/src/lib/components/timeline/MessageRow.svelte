@@ -685,6 +685,10 @@
   function menuItems(): MenuItem[] {
     const actions: MenuItem[] = [];
 
+    if (item.event_id && canAct) {
+      actions.push({ id: 'mark-read', label: t('common-mark-as-read'), icon: CheckCheck, onselect: () => void timelineStore.markRead(item.event_id!) });
+    }
+
     if (canAct && canReply) {
       actions.push({
         id: 'reply',
