@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1 (pre-release)
+
+### Fixed
+- Preserve pasted image previews and captions after queued uploads finish, including files without a declared MIME type.
+- Keep chat position and unread state consistent when reopening rooms or reading an individual message.
+- Render plain links safely and retain accessible names for attachment and reaction controls.
+
 ## 0.7.0 (pre-release)
 
 ### Added
