@@ -76,6 +76,18 @@ sidecar-android:
     cp ../../apps/alloy/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/liballoymeta.so \
       ../../apps/alloy/src-tauri/binaries/alloy-meta-aarch64-linux-android
 
+# While editing: only the UI tests that depend on these files (paths relative to apps/alloy/ui)
+t +files:
+    cd {{UI_DIR}} && ../../../scripts/once.sh ./node_modules/.bin/vitest related --run --reporter=dot {{files}}
+
+# UI types and translations
+types:
+    cd {{UI_DIR}} && ../../../scripts/once.sh sh -c './node_modules/.bin/svelte-kit sync && ./node_modules/.bin/svelte-check --tsconfig ./tsconfig.json && node scripts/check-i18n.mjs'
+
+# Before handing over a finished round: types, translations and every UI test, once per state of the tree
+gate-ui: types
+    cd {{UI_DIR}} && ../../../scripts/once.sh ./node_modules/.bin/vitest run --reporter=dot
+
 # Run complete local CI validation suite
 ci:
     cargo fmt --all -- --check

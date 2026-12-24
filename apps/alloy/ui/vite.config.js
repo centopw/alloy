@@ -5,6 +5,12 @@ import tailwindcss from "@tailwindcss/vite";
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
+/** Tests of real session history and DecompressionStream, which jsdom inside a VM context breaks. */
+const NEEDS_PROCESS = [
+  "src/lib/platform/backstack.test.ts",
+  "src/lib/components/timeline/MediaView.sticker.test.ts",
+];
+
 // https://vite.dev/config/
 export default defineConfig(() => ({
   // Tailwind v4 runs as a Vite plugin; it compiles src/app.css (the shadcn-svelte token bridge).
@@ -19,8 +25,24 @@ export default defineConfig(() => ({
     }),
   ],
 
+  // Locally, tests share one VM worker: the whole suite takes one core, about 1 GB and a fifth of the
+  // processor time of one process per file, so several agents can work on this machine. CI keeps one
+  // process per file, which catches anything the lighter isolation could hide.
   test: {
     environment: "jsdom",
+    ...(process.env.CI
+      ? {}
+      : {
+          maxWorkers: 1,
+          vmMemoryLimit: "400MB",
+          projects: [
+            {
+              extends: true,
+              test: { name: "vm", pool: "vmForks", exclude: ["**/node_modules/**", ...NEEDS_PROCESS] },
+            },
+            { extends: true, test: { name: "process", include: NEEDS_PROCESS } },
+          ],
+        }),
   },
 
   // Vitest must resolve Svelte's browser build for component tests; the SvelteKit build sets its
