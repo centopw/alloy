@@ -118,6 +118,25 @@ impl Store {
         .await
     }
 
+    /// The earliest time any pending row of one account is due, if one is waiting.
+    ///
+    /// Fatal rows are parked at `i64::MAX` and never due, so they do not count.
+    pub async fn next_pending_outbox_at(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<i64>, StoreError> {
+        let account_id = account_id.to_owned();
+        self.with_read_conn(move |conn| {
+            Ok(conn.query_row(
+                "SELECT MIN(next_attempt_at) FROM outbox
+                 WHERE account_id = ?1 AND state = 'pending' AND next_attempt_at < ?2",
+                rusqlite::params![account_id, i64::MAX],
+                |row| row.get::<_, Option<i64>>(0),
+            )?)
+        })
+        .await
+    }
+
     /// Every unfinished row of one chat, oldest first: what the UI shows next to the messages it
     /// has not managed to send yet. Completed rows are excluded.
     pub async fn pending_outbox_for_chat(

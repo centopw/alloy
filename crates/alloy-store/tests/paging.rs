@@ -26,6 +26,7 @@ async fn chat(store: &Store) -> String {
         .expect("insert account");
     store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account.account_id.clone(),
             remote_chat_id: "remote-chat-1".to_owned(),
             kind: ChatKind::Direct,

@@ -12,7 +12,7 @@ import path from 'node:path';
  * Reviewed exceptions are keyed by "relative/path.svelte:line" with a brief justification.
  */
 const ALLOWLIST: Record<string, string> = {
-  'components/common/Button.svelte:44':
+  'components/common/Button.svelte:45':
     'shared Button primitive forwards optional ariaLabel prop for icon-only callers',
   'components/common/ContextMenu.svelte:750':
     'aria-label matches visible t("common-more") label identically',
@@ -26,7 +26,7 @@ const ALLOWLIST: Record<string, string> = {
     'aria-label matches visible {opt.label} identically',
   'components/common/Select.svelte:112':
     'aria-label includes both field label and visible {selectedLabel}',
-  'components/composer/Composer.svelte:1096':
+  'components/composer/Composer.svelte:1165':
     'attachment preview aria-label includes fallback visible {item.name}',
   'components/settings/controls/SettingQuickReactions.svelte:38':
     'emoji-only quick-reaction glyph button; aria-label names the slot',
@@ -36,9 +36,9 @@ const ALLOWLIST: Record<string, string> = {
     'aria-label matches visible t("common-settings") label identically',
   'components/shell/TopicsRail.svelte:151':
     'labelOf() starts with visible topic {name} and appends unread/mute state',
-  'components/timeline/MediaView.svelte:228':
+  'components/timeline/MediaView.svelte:230':
     'media frame button renders image/placeholder snippet, not visible button text',
-  'components/timeline/MessageRow.svelte:930':
+  'components/timeline/MessageRow.svelte:947':
     'reaction chip aria-label includes both visible emoji {r.key} and {r.count}',
 };
 

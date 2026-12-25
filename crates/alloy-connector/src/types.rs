@@ -64,6 +64,49 @@ pub enum MessageKind {
     System,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StickerFormat {
+    Static,
+    Lottie,
+    Video,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteSticker {
+    pub remote_id: String,
+    pub remote_ref: String,
+    pub media: MediaRef,
+    #[serde(default)]
+    pub emoji: Option<String>,
+    pub format: StickerFormat,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemotePackKind {
+    Set,
+    Favourites,
+    Recent,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteStickerPack {
+    pub kind: RemotePackKind,
+    #[serde(default)]
+    pub remote_set_id: Option<String>,
+    #[serde(default)]
+    pub short_name: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub hash: Option<String>,
+    #[serde(default)]
+    pub stickers: Vec<RemoteSticker>,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StickerLibrary {
+    #[serde(default)]
+    pub packs: Vec<RemoteStickerPack>,
+}
+
 /// An opaque pointer to media on the network, plus the metadata the UI needs before downloading.
 ///
 /// `remote_ref` is meaningful only to the connector that produced it. The host stores it verbatim
@@ -90,6 +133,8 @@ pub struct MediaRef {
     /// `None` on old rows. The host never parses either ref.
     #[serde(default)]
     pub thumbnail: Option<Box<MediaRef>>,
+    #[serde(default)]
+    pub catalogue_sticker_id: Option<String>,
 }
 
 /// A chat (conversation, group or channel) as the network describes it.
@@ -122,6 +167,8 @@ pub struct RemoteChat {
     /// [`crate::Connector::list_topics`].
     #[serde(default)]
     pub is_forum: bool,
+    #[serde(default)]
+    pub stickers_as_photos: bool,
 }
 
 /// A participant in a remote chat.

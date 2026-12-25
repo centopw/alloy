@@ -14,7 +14,7 @@
 use alloy_engine::factory::{ConnectorFactory, DefaultConnectorFactory};
 use alloy_engine::{AppEngine, Engine, EngineContext};
 use alloy_protocol::{EngineCommand, EngineError};
-use alloy_storage::{InMemorySecretStore, KeyringSecretStore, SecretStore};
+use alloy_storage::{FileSecretStore, InMemorySecretStore, KeyringSecretStore, SecretStore};
 use clap::Parser;
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -39,6 +39,10 @@ struct Args {
     /// Keep secrets in the OS keychain instead of memory (sessions then survive restarts).
     #[arg(long)]
     keyring: bool,
+    /// Read secrets from `<data-dir>/secrets.json`, as the app does, so the bridge can open a copy
+    /// of an app data directory.
+    #[arg(long, conflicts_with = "keyring")]
+    file_secrets: bool,
     /// Token every client must present as `?token=` in the WebSocket URL. Defaults to
     /// `$ALLOY_BRIDGE_TOKEN`, else a random token printed at startup.
     #[arg(long)]
@@ -254,7 +258,9 @@ async fn main() -> std::io::Result<()> {
     let args = Args::parse();
     std::fs::create_dir_all(&args.data_dir)?;
 
-    let secrets: Arc<dyn SecretStore> = if args.keyring {
+    let secrets: Arc<dyn SecretStore> = if args.file_secrets {
+        Arc::new(FileSecretStore::new(args.data_dir.join("secrets.json")))
+    } else if args.keyring {
         Arc::new(KeyringSecretStore::new("chat.alloy.bridge").map_err(std::io::Error::other)?)
     } else {
         Arc::new(InMemorySecretStore::new())
@@ -264,9 +270,13 @@ async fn main() -> std::io::Result<()> {
         networks = ?factory.networks().await,
         "connector factory ready"
     );
+    let temp_voice = args.data_dir.join("temp_voice");
     let ctx = EngineContext::open(args.data_dir, secrets, factory)
         .await
         .map_err(engine_error)?;
+    // The app's upload folder, so voice clips, sticker imports and conversions work here too.
+    std::fs::create_dir_all(&temp_voice)?;
+    ctx.allow_attachment_root(&temp_voice)?;
     let engine = Arc::new(AppEngine::new(ctx.clone()));
     engine.start().await.map_err(engine_error)?;
 

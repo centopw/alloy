@@ -35,6 +35,7 @@ async fn chat(
 ) -> String {
     let chat_id = store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account_id.to_owned(),
             remote_chat_id: remote_chat_id.to_owned(),
             kind: ChatKind::Direct,
@@ -276,6 +277,7 @@ async fn media_by_ids_skips_connection_on_empty_and_handles_missing_duplicates_a
     for i in 0..1_050_i64 {
         let id = store
             .insert_media(NewMedia {
+                catalogue_sticker_id: None,
                 account_id: account_id.clone(),
                 remote_ref: format!("ref-{i}"),
                 mime: Some("image/png".to_owned()),

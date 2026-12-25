@@ -31,6 +31,7 @@ import type {
   LoginId,
   LoginInputDto,
   LoginStepDto,
+  MediaSource,
   Network,
   NetworkInfoDto,
   NetworkSettingDto,
@@ -43,6 +44,8 @@ import type {
   RoomSearchHit,
   RoomSummary,
   RoomTagDef,
+  StickerDto,
+  StickerPackDto,
   SyncState,
   SyncStatusReport,
   TimelineItemDto,
@@ -50,17 +53,35 @@ import type {
   VectorDiffDto,
 } from '../generated/index.js';
 import type { EventHandler, Transport, Unsubscribe } from './transport.js';
+import { COPPER_BADGE_STICKER_DATA_URL } from '../mock/stickers.js';
 import {
   capabilitiesFor,
   dayDivider,
   previewOf,
+  registerDemoImage,
   seedDemo,
   sortRoomList,
   stableId,
-  svgImageDataUrl,
   textFileDataUrl,
   wavDataUrl,
+  DEMO_STICKER,
+  type DemoMediaEntry,
+  type PreviewScenario,
 } from '../mock/seed.js';
+
+/** Options for `MockTransport`, mainly the preview scenarios (`?scenario=...` turns them on in dev). */
+export interface MockTransportOptions {
+  scenarios?: Iterable<PreviewScenario>;
+}
+
+/** Reads repeatable/comma-separated `?scenario=` flags from the dev page URL. */
+function previewScenariosFromLocation(): PreviewScenario[] {
+  if (typeof window === 'undefined') return [];
+  return new URLSearchParams(window.location.search)
+    .getAll('scenario')
+    .flatMap((value) => value.split(','))
+    .filter((value): value is PreviewScenario => value === 'sticker-library-200');
+}
 
 /** The only login code the demo accepts, matching the fake connector's `FAKE_CODE`. */
 export const MOCK_LOGIN_CODE = '12345';
@@ -220,11 +241,14 @@ export class MockTransport implements Transport {
   private rooms: RoomSummary[];
   private members: Map<RoomId, RoomMemberDto[]>;
   private timelines: Map<RoomId, TimelineItemDto[]>;
-  private media: Map<string, string>;
+  private media: Map<string, DemoMediaEntry>;
   private notes: Map<RoomId, string>;
   private drafts: Map<RoomId, { text: string; reply_to: EventId | null }>;
   private tags: RoomTagDef[];
   private people: Record<UserId, string>;
+  private peopleAvatars: Record<UserId, MediaSource>;
+  private stickerPacks: StickerPackDto[];
+  private recentStickers: StickerDto[];
 
   private roomSubscriptions = new Map<string, RoomSubscription>();
   private timelineSubscriptions = new Map<string, RoomId>();
@@ -278,8 +302,10 @@ export class MockTransport implements Transport {
   private txnCounter = 0;
   private announced = false;
 
-  constructor() {
-    const seed = seedDemo();
+  constructor(options: MockTransportOptions = {}) {
+    const seed = seedDemo({
+      scenarios: options.scenarios ?? previewScenariosFromLocation(),
+    });
     this.accounts = seed.accounts;
     this.rooms = seed.rooms;
     this.members = seed.members;
@@ -289,6 +315,46 @@ export class MockTransport implements Transport {
     this.drafts = seed.drafts;
     this.tags = seed.tags;
     this.people = seed.people;
+    this.peopleAvatars = seed.peopleAvatars;
+    this.stickerPacks = seed.stickerPacks;
+    this.recentStickers = seed.recentStickers;
+  }
+
+  /**
+   * Appends a remote message to `roomId` (whether or not its timeline is currently subscribed) and
+   * updates the room list preview. Used to exercise reopening a cached chat after background
+   * arrivals and verifying index-based send-state diffs stay aligned.
+   */
+  deliverIncomingMessage(roomId: RoomId, body: string, sender?: UserId): TimelineItemDto {
+    this.roomById(roomId);
+    const me = this.myUserId(roomId);
+    const peer =
+      sender ??
+      (this.members.get(roomId) ?? []).find((member) => member.user_id !== me)?.user_id ??
+      me;
+    const eventId = stableId('event', `${roomId}:incoming:${++this.counter}`);
+    const item: TimelineItemDto = {
+      internal_id: eventId,
+      event_id: eventId,
+      sender: peer,
+      sender_display_name: this.people[peer] ?? null,
+      sender_avatar: this.peopleAvatars[peer] ?? null,
+      timestamp_millis: Date.now(),
+      content: {
+        kind: 'TextMessage',
+        data: { body, formatted_body: null, html_sanitized: true },
+      },
+      send_state: { status: 'Sent', data: { event_id: eventId } },
+      is_own: peer === me,
+      reply_to: null,
+      read_by: [],
+      edited: false,
+      reactions: [],
+      pinned: false,
+      transaction_id: null,
+    };
+    this.pushMessage(roomId, item);
+    return item;
   }
 
   // === Transport surface ===
@@ -341,6 +407,30 @@ export class MockTransport implements Transport {
       return empty;
     }
     return items;
+  }
+
+  private findSticker(stickerId: string): StickerDto {
+    for (const pack of this.stickerPacks) {
+      const sticker = pack.stickers.find((entry) => entry.id === stickerId);
+      if (sticker !== undefined) return sticker;
+    }
+    throw notFound('sticker');
+  }
+
+  private savedStickerPack(): StickerPackDto {
+    let pack = this.stickerPacks.find((entry) => entry.id === 'saved');
+    if (pack === undefined) {
+      pack = { id: 'saved', kind: 'saved', title: 'Saved', stickers: [] };
+      this.stickerPacks.unshift(pack);
+    }
+    return pack;
+  }
+
+  private touchRecentSticker(sticker: StickerDto): void {
+    this.recentStickers = [
+      { ...sticker },
+      ...this.recentStickers.filter((entry) => entry.id !== sticker.id),
+    ].slice(0, 20);
   }
 
   private myUserId(roomId: RoomId): UserId {
@@ -504,9 +594,15 @@ export class MockTransport implements Transport {
 
   /**
    * The outbox walk every outgoing message takes: queued echo, optional upload progress, sending,
-   * then sent with its local message id.
+   * then sent with its local message id. `failWith` ends the walk in Failed instead (hostile preview).
    */
-  private queueOutgoing(roomId: RoomId, item: TimelineItemDto, txnId: string, uploadBytes?: number): void {
+  private queueOutgoing(
+    roomId: RoomId,
+    item: TimelineItemDto,
+    txnId: string,
+    uploadBytes?: number,
+    failWith?: string
+  ): void {
     setTimeout(() => {
       if (!this.rooms.some((room) => room.id === roomId)) return;
       this.pushMessage(roomId, item);
@@ -524,6 +620,15 @@ export class MockTransport implements Transport {
       setTimeout(() => {
         this.settleItem(roomId, item.internal_id, { status: 'Sending', data: { transaction_id: txnId } });
       }, 5);
+      if (failWith !== undefined) {
+        setTimeout(() => {
+          this.settleItem(roomId, item.internal_id, {
+            status: 'Failed',
+            data: { error: failWith, can_retry: false },
+          });
+        }, 30);
+        return;
+      }
       setTimeout(() => {
         const eventId = stableId('event', `${roomId}:${txnId}`);
         this.settleItem(roomId, item.internal_id, { status: 'Sent', data: { event_id: eventId } }, eventId);
@@ -966,11 +1071,15 @@ export class MockTransport implements Transport {
         const account = this.accountById(command.params.account_id);
         const userId = command.params.user_id;
         let displayName = this.people[userId] ?? null;
+        let avatar: MediaSource | null = this.peopleAvatars[userId] ?? null;
         let dmRoomId: RoomId | null = null;
         for (const room of this.rooms) {
           if (room.account_id !== account.id) continue;
           const member = (this.members.get(room.id) ?? []).find((entry) => entry.user_id === userId);
-          if (member) displayName = member.display_name ?? displayName;
+          if (member) {
+            displayName = member.display_name ?? displayName;
+            avatar = member.avatar ?? avatar;
+          }
           if (room.is_direct && member) dmRoomId = room.id;
         }
         return {
@@ -980,7 +1089,7 @@ export class MockTransport implements Transport {
               user_id: userId,
               account_id: account.id,
               display_name: displayName,
-              avatar: null,
+              avatar,
               is_me: account.remote_user_id === userId,
               dm_room_id: dmRoomId,
             },
@@ -1462,9 +1571,11 @@ export class MockTransport implements Transport {
             : mimeType.startsWith('audio/')
               ? 'audio'
               : 'file';
-        const dataUrl =
-          kind === 'image' ? svgImageDataUrl(body, 1_200, 800) : textFileDataUrl(`Uploaded from ${fileName}`);
-        this.media.set(mediaId, dataUrl);
+        if (kind === 'image') {
+          registerDemoImage(this.media, mediaId, body, 1_200, 800);
+        } else {
+          this.media.set(mediaId, { file: textFileDataUrl(`Uploaded from ${fileName}`) });
+        }
         const item: TimelineItemDto = {
           internal_id: `local_${txnId}`,
           event_id: null,
@@ -1505,7 +1616,7 @@ export class MockTransport implements Transport {
         const txnId = command.params.txn_id ?? this.nextTxnId();
         const mediaId = `local_${txnId}`;
         const dataUrl = wavDataUrl(command.params.duration_ms);
-        this.media.set(mediaId, dataUrl);
+        this.media.set(mediaId, { file: dataUrl });
         const item: TimelineItemDto = {
           internal_id: `local_${txnId}`,
           event_id: null,
@@ -1572,8 +1683,10 @@ export class MockTransport implements Transport {
       }
 
       case 'GetMedia': {
-        const dataUrl = this.media.get(command.params.source.media_id);
-        if (dataUrl === undefined) throw notFound(`no media ${command.params.source.media_id}`);
+        const entry = this.media.get(command.params.source.media_id);
+        if (entry === undefined) throw notFound(`no media ${command.params.source.media_id}`);
+        const dataUrl =
+          command.params.kind === 'thumbnail' ? (entry.thumbnail ?? entry.file) : entry.file;
         return { type: 'Media', payload: { path: dataUrl } };
       }
 
@@ -1930,6 +2043,174 @@ export class MockTransport implements Transport {
         return {
           type: 'SyncCompleted',
           payload: { uploaded, downloaded, head_hex: head, epoch: this.epoch },
+        };
+      }
+
+      case 'ListStickers':
+        return {
+          type: 'StickersListed',
+          payload: {
+            packs: this.stickerPacks.map((pack) => ({
+              ...pack,
+              stickers: pack.stickers.map((sticker) => ({ ...sticker })),
+            })),
+            recent: this.recentStickers.map((sticker) => ({ ...sticker })),
+          },
+        };
+
+      case 'SendSticker': {
+        const roomId = command.params.room_id;
+        const room = this.roomById(roomId);
+        const sticker = this.findSticker(command.params.sticker_id);
+        if (room.network === 'messenger' && sticker.format !== 'static' && !sticker.converted) {
+          throw new MockEngineError('invalid_input', 'convert the sticker first', 'sticker_needs_conversion');
+        }
+        const replyTo =
+          command.params.reply_to === null ? null : this.itemByEvent(roomId, command.params.reply_to);
+        if (command.params.reply_to !== null && replyTo === null) {
+          throw notFound(`no message ${command.params.reply_to}`);
+        }
+        const txnId = command.params.txn_id ?? this.nextTxnId();
+        let mediaId = sticker.media_id;
+        let source = mediaId === null ? undefined : this.media.get(mediaId);
+        if (mediaId === null || source === undefined) {
+          const file = sticker.file_path;
+          if (file === null || file === '') throw notFound('sticker media');
+          mediaId = `local_sticker_${txnId}`;
+          source = { file, thumbnail: file };
+          this.media.set(mediaId, source);
+        }
+        const mimeType =
+          sticker.format === 'lottie'
+            ? 'application/x-tgsticker'
+            : sticker.format === 'video'
+              ? 'video/webm'
+              : 'image/svg+xml';
+        const item: TimelineItemDto = {
+          internal_id: `local_${txnId}`,
+          event_id: null,
+          sender: this.myUserId(roomId),
+          sender_display_name: this.myDisplayName(roomId),
+          sender_avatar: null,
+          timestamp_millis: Date.now(),
+          content: {
+            kind: 'Media',
+            data: {
+              source: { media_id: mediaId },
+              mime_type: mimeType,
+              size_bytes: source.file.length,
+              body: sticker.emoji ?? 'Sticker',
+              media_kind: 'sticker',
+              width: sticker.width,
+              height: sticker.height,
+              duration_ms: null,
+              voice: false,
+            },
+          },
+          send_state: { status: 'Queued', data: { transaction_id: txnId } },
+          is_own: true,
+          reply_to: replyTo,
+          read_by: [],
+          edited: false,
+          reactions: [],
+          pinned: false,
+          transaction_id: txnId,
+        };
+        this.touchRecentSticker(sticker);
+        this.queueOutgoing(
+          roomId,
+          item,
+          txnId,
+          undefined,
+          sticker.id === DEMO_STICKER.failingSend ? 'The network rejected the sticker.' : undefined
+        );
+        return { type: 'MessageQueued', payload: { txn_id: txnId } };
+      }
+
+      case 'SaveSticker': {
+        const roomId = command.params.room_id;
+        this.roomById(roomId);
+        const message = this.itemByEvent(roomId, command.params.event_id);
+        if (message === null) throw notFound(`no message ${command.params.event_id}`);
+        if (message.content.kind !== 'Media' || message.content.data.media_kind !== 'sticker') {
+          throw invalidArgument('the message is not a sticker');
+        }
+        const data = message.content.data;
+        const source = this.media.get(data.source.media_id);
+        if (source === undefined) throw notFound('sticker media');
+        const format = data.mime_type === 'video/webm' ? 'video' : data.mime_type === 'application/x-tgsticker' ? 'lottie' : 'static';
+        const body = data.body.trim();
+        const emoji = body === '' || /\.[a-z0-9]+$/i.test(body) ? null : body;
+        const sticker: StickerDto = {
+          id: stableId('sticker', `saved-event-${roomId}-${command.params.event_id}`),
+          pack_id: 'saved',
+          emoji,
+          format,
+          width: data.width,
+          height: data.height,
+          media_id: data.source.media_id,
+          file_path: source.thumbnail ?? source.file,
+          converted: false,
+        };
+        const pack = this.savedStickerPack();
+        const existing = pack.stickers.find((entry) => entry.id === sticker.id);
+        if (existing === undefined) pack.stickers.push(sticker);
+        this.emit({ type: 'StickersChanged' });
+        return {
+          type: 'StickerSaved',
+          payload: { sticker: { ...(existing ?? sticker) } },
+        };
+      }
+
+      case 'ImportSticker': {
+        if (command.params.file_path.trim() === '') {
+          throw invalidArgument('cannot read import');
+        }
+        const sticker: StickerDto = {
+          id: stableId('sticker', `imported-${++this.counter}`),
+          pack_id: 'saved',
+          emoji: null,
+          format: 'static',
+          width: 512,
+          height: 512,
+          media_id: null,
+          file_path: COPPER_BADGE_STICKER_DATA_URL,
+          converted: false,
+        };
+        this.savedStickerPack().stickers.push(sticker);
+        this.emit({ type: 'StickersChanged' });
+        return { type: 'StickerSaved', payload: { sticker: { ...sticker } } };
+      }
+
+      case 'RemoveSticker': {
+        const stickerId = command.params.sticker_id;
+        let removed = false;
+        for (const pack of this.stickerPacks) {
+          const index = pack.stickers.findIndex((sticker) => sticker.id === stickerId);
+          if (index !== -1) {
+            pack.stickers.splice(index, 1);
+            removed = true;
+          }
+        }
+        if (!removed) throw notFound('sticker');
+        this.recentStickers = this.recentStickers.filter((sticker) => sticker.id !== stickerId);
+        this.emit({ type: 'StickersChanged' });
+        return { type: 'Done' };
+      }
+
+      case 'ConvertSticker': {
+        const sticker = this.findSticker(command.params.sticker_id);
+        sticker.converted = true;
+        for (const recent of this.recentStickers) {
+          if (recent.id === sticker.id) recent.converted = true;
+        }
+        this.emit({ type: 'StickersChanged' });
+        return {
+          type: 'StickerConverted',
+          payload: {
+            sticker_id: sticker.id,
+            animated: sticker.id !== DEMO_STICKER.stillOnly,
+          },
         };
       }
 

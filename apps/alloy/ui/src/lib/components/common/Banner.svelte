@@ -75,10 +75,10 @@
     display: flex;
     align-items: flex-start;
     gap: var(--alloy-spacing-scale-3);
-    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
-    border: 1px solid color-mix(in srgb, var(--banner-accent) 32%, var(--alloy-color-border-subtle));
+    padding: var(--alloy-spacing-scale-3) var(--alloy-spacing-scale-4);
+    border: 0;
     border-radius: var(--alloy-radii-md);
-    background-color: color-mix(in srgb, var(--banner-accent) 10%, var(--alloy-color-surface-subtle));
+    background-color: color-mix(in srgb, var(--banner-accent) 12%, var(--alloy-field-surface));
     color: var(--alloy-color-text-primary);
     font-size: var(--alloy-typography-size-sm);
     line-height: var(--alloy-typography-line-height-normal);
@@ -139,16 +139,18 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 28px;
-    height: 28px;
+    width: var(--alloy-layout-control-height-sm);
+    height: var(--alloy-layout-control-height-sm);
     margin: -2px calc(-1 * var(--alloy-spacing-scale-1)) -2px 0;
     padding: 0;
     border: 0;
-    border-radius: var(--alloy-radii-sm);
+    border-radius: var(--alloy-radii-md);
     background: transparent;
     color: var(--alloy-color-text-secondary);
     cursor: pointer;
-    transition: background-color var(--alloy-motion-duration-fast) ease, color var(--alloy-motion-duration-fast) ease;
+    transition:
+      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent);
   }
 
   @media (hover: hover) {

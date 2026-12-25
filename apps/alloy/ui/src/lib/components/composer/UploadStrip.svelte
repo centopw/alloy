@@ -41,8 +41,9 @@
 
 <style>
   .uploads {
+    flex: none;
     list-style: none;
-    margin: 0 var(--alloy-layout-gutter) var(--alloy-spacing-scale-2);
+    margin: 0 var(--conversation-rail, var(--alloy-layout-gutter)) var(--alloy-spacing-scale-2);
     padding: 0;
     display: flex;
     flex-direction: column;

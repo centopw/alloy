@@ -4,7 +4,6 @@
   import { membersStore } from '$lib/stores/members.svelte';
   import { displayNameFor } from '$lib/platform/names';
   import { contextmenu } from '$lib/platform/contextmenu';
-  import { getUserColorValue } from '$lib/identity/userColor';
   import type { MenuItem } from '$lib/stores/contextmenu.svelte';
   import { messagePreview } from './a11y';
   import Icon from '$lib/icons/Icon.svelte';
@@ -39,7 +38,6 @@
     return displayNameFor(current.sender, current.sender_display_name, member?.display_name ?? null);
   });
   const preview = $derived(current ? messagePreview(current, kindLabel) : '');
-  const userColor = $derived(current ? getUserColorValue(current.sender) : 'var(--alloy-color-border-prominent)');
   /** "1 of N" counts from the newest pin; `cursor` is zero-based. */
   const position = $derived(pinned.length === 0 ? 0 : Math.min(cursor, pinned.length - 1) + 1);
 
@@ -69,14 +67,14 @@
 </script>
 
 {#if current && dismissedForRoom !== activeRoom}
-  <div class="pinned-bar" style="--pin-color: {userColor};" role="group" aria-label={t('pinned-bar-pinned-messages')} use:contextmenu={menuItems}>
+  <div class="pinned-bar" role="group" aria-label={t('pinned-bar-pinned-messages')} use:contextmenu={menuItems}>
     <span class="pin-glyph" aria-hidden="true"><Icon icon={Pin} size={16} /></span>
     <button
       type="button"
       class="jump"
       onclick={show}
     >
-      <span class="sender" style="color: {userColor};">{senderName}:</span>
+      <span class="sender">{senderName}:</span>
       <span class="preview">{preview}</span>
       <span class="sr-only">, {t('pinned-bar-pinned-message-context', { position, count: pinned.length })}</span>
     </button>
@@ -90,24 +88,24 @@
 {/if}
 
 <style>
-  /* A real bar between the header and the timeline: one 36px row on its own hairline, inset on the
-     conversation rail so its pin, its text and its close button line up with the header and the
-     bubbles. The header's icon cluster never shares it. */
+  /* Compact 42px rounded row on the field surface, inset on the conversation rail so its edges
+     align with the header and bubbles. No hairline dividers. */
   .pinned-bar {
     display: flex;
     flex-shrink: 0;
     align-items: center;
     gap: var(--alloy-spacing-scale-2);
-    height: 36px;
-    padding: 0 var(--conversation-rail, var(--alloy-layout-gutter));
-    border-bottom: 1px solid var(--alloy-chat-rim, var(--alloy-color-border-subtle));
-    background: color-mix(in srgb, var(--alloy-color-surface-hover) 35%, transparent);
+    height: 42px;
+    margin: 0 var(--conversation-rail, var(--alloy-layout-gutter)) var(--alloy-spacing-scale-1);
+    padding: 0 var(--alloy-spacing-scale-1) 0 var(--alloy-spacing-scale-3);
+    border-radius: var(--alloy-radii-md);
+    background: var(--alloy-field-surface);
     min-width: 0;
   }
   .pin-glyph {
     display: inline-flex;
     flex: none;
-    color: var(--pin-color);
+    color: var(--alloy-color-text-secondary);
   }
   /* The one line: `author: preview`, truncated with an ellipsis before the counter. */
   .jump {
@@ -125,19 +123,24 @@
     font: inherit;
     text-align: start;
     cursor: pointer;
+    transition: background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent);
   }
+  /* `overflow: hidden` is what draws the ellipsis, and it clips at the line box: a tight 1.15 line
+     on 13px type shaves the descenders of every g, j, p, q and y, and a Vietnamese stacked mark
+     (ế, ộ) far more. The normal line box has the headroom those glyphs need. */
   .sender,
   .preview {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    line-height: var(--alloy-typography-line-height-tight);
+    line-height: var(--alloy-typography-line-height-normal);
   }
   .sender {
     flex: none;
     max-width: 45%;
     font-size: var(--alloy-typography-size-sm);
     font-weight: var(--alloy-typography-weight-semibold);
+    color: var(--alloy-color-text-primary);
   }
   .preview {
     min-width: 0;
@@ -147,21 +150,24 @@
   .counter {
     flex: none;
     font-size: var(--alloy-typography-size-xs);
-    color: var(--alloy-color-text-muted);
+    color: var(--alloy-color-text-secondary);
     font-variant-numeric: tabular-nums;
   }
   .unpin {
     display: inline-grid;
     flex: none;
     place-items: center;
-    width: 28px;
-    height: 28px;
+    width: 32px;
+    height: 32px;
     padding: 0;
     border: 0;
     border-radius: var(--alloy-radii-md);
     background: transparent;
     color: var(--alloy-color-text-secondary);
     cursor: pointer;
+    transition:
+      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent);
   }
   @media (hover: hover) {
     .jump:hover,
@@ -177,12 +183,13 @@
     outline: 2px solid var(--alloy-color-accent-primary);
     outline-offset: -2px;
   }
-  /* Phones: one step taller (40px) and the close button keeps its 28px mark inside the bar. */
+  /* Phones: 44px row and 44px close touch target flush on the right edge. */
   @media (max-width: 899px) {
     .pinned-bar {
       height: 44px;
+      margin-bottom: var(--alloy-spacing-scale-2);
+      padding-right: 0;
     }
-    /* The bar is a phone surface too: its close control keeps the 44px touch target. */
     .unpin {
       width: 44px;
       height: 44px;

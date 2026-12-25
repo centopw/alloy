@@ -27,6 +27,7 @@
   import { prefs, type VoiceSpeed } from '$lib/stores/prefs.svelte';
   import { barIndexAt, downsample, fallbackBars } from '$lib/content/waveform';
   import { fetchMediaFile } from '$lib/content/mediaFetch';
+  import { releaseMedia } from '$lib/platform/releaseMedia';
   import type { MediaSource } from '$lib/generated';
 
   interface Props {
@@ -273,6 +274,7 @@
 
 <div class="audio-player">
   <audio
+    use:releaseMedia
     bind:this={audioEl}
     {src}
     preload="metadata"
@@ -401,7 +403,7 @@
   .file-name {
     font-size: var(--alloy-typography-size-sm);
     font-weight: var(--alloy-typography-weight-medium);
-    color: var(--alloy-color-text-primary);
+    color: inherit;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -516,7 +518,7 @@
 
   .time-text {
     font-size: var(--alloy-typography-size-xs);
-    color: var(--alloy-color-text-muted);
+    color: var(--audio-meta, var(--alloy-color-text-secondary));
     font-variant-numeric: tabular-nums;
   }
 
@@ -524,9 +526,10 @@
     display: inline-flex;
     align-items: center;
     gap: var(--alloy-spacing-scale-1);
-    background: none;
+    background: var(--alloy-color-status-failed-bg);
     border: none;
-    padding: 0;
+    border-radius: var(--alloy-radii-sm);
+    padding: 2px var(--alloy-spacing-scale-2);
     cursor: pointer;
     color: var(--alloy-color-status-error);
     font-size: var(--alloy-typography-size-xs);

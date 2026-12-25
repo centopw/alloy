@@ -33,8 +33,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use async_trait::async_trait;
-use tokio::sync::Mutex;
 use tokio::sync::mpsc::Sender;
+use tokio::sync::{Mutex, Notify};
 
 use crate::capabilities::{Capabilities, HistoryCapabilities};
 use crate::connector::{
@@ -45,7 +45,7 @@ use crate::events::{ConnectionState, ConnectorEvent};
 use crate::login::{ChallengeKind, CodeChannel, LoginFailure, LoginInput, LoginStep};
 use crate::types::{
     ChatKind, MediaRef, MessageKind, Network, RemoteChat, RemoteMember, RemoteMessage, RemoteUser,
-    SessionBlob,
+    SessionBlob, StickerLibrary,
 };
 
 /// The only login code the fake accepts.
@@ -83,6 +83,11 @@ type ReactionSet = BTreeSet<(String, String)>;
 /// A deterministic connector that speaks [`Network::Fake`].
 pub struct FakeConnector {
     inner: Mutex<Inner>,
+    /// Hold a gate to interrupt the corresponding operation after its start notification.
+    pub sticker_gate: Mutex<()>,
+    pub sync_started: Notify,
+    pub send_gate: Mutex<()>,
+    pub send_started: Notify,
 }
 
 impl FakeConnector {
@@ -95,6 +100,10 @@ impl FakeConnector {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(Inner::seeded()),
+            sticker_gate: Mutex::new(()),
+            send_gate: Mutex::new(()),
+            sync_started: Notify::new(),
+            send_started: Notify::new(),
         }
     }
 
@@ -110,6 +119,22 @@ impl FakeConnector {
     /// Makes the next `enrol_history` calls fail with `error`; `None` restores success.
     pub async fn fail_history_enrolment(&self, error: Option<ConnectorError>) {
         self.inner.lock().await.enrolment_error = error;
+    }
+
+    pub async fn set_sticker_library(&self, library: StickerLibrary) {
+        self.inner.lock().await.stickers = library;
+    }
+
+    pub async fn sticker_calls(&self) -> usize {
+        self.inner.lock().await.sticker_calls
+    }
+
+    pub async fn set_media_bytes(&self, reference: &str, bytes: Vec<u8>) {
+        self.inner
+            .lock()
+            .await
+            .media_files
+            .insert(reference.into(), bytes);
     }
 
     /// Makes every `fetch_media` fail with `error` until reset; `None` restores success.
@@ -332,7 +357,9 @@ impl Connector for FakeConnector {
                     return failed(Some("code"), "incorrect code");
                 }
                 let user = fake_user();
-                inner.login = LoginState::LoggedIn { user: user.clone() };
+                inner.login = LoginState::LoggedIn {
+                    user: Box::new(user.clone()),
+                };
                 LoginStep::Done {
                     remote_user_id: user.remote_user_id,
                     display_name: user.display_name,
@@ -369,7 +396,9 @@ impl Connector for FakeConnector {
             avatar: None,
         };
         let mut inner = self.inner.lock().await;
-        inner.login = LoginState::LoggedIn { user: user.clone() };
+        inner.login = LoginState::LoggedIn {
+            user: Box::new(user.clone()),
+        };
         Ok(user)
     }
 
@@ -513,7 +542,16 @@ impl Connector for FakeConnector {
         Ok(Page { items, next_cursor })
     }
 
+    async fn sticker_library(&self) -> Result<StickerLibrary, ConnectorError> {
+        self.inner.lock().await.sticker_calls += 1;
+        self.sync_started.notify_one();
+        let _guard = self.sticker_gate.lock().await;
+        Ok(self.inner.lock().await.stickers.clone())
+    }
+
     async fn send(&self, message: OutgoingMessage) -> Result<SendAck, ConnectorError> {
+        self.send_started.notify_one();
+        let _guard = self.send_gate.lock().await;
         let mut inner = self.inner.lock().await;
         if let Some(error) = &inner.send_error {
             return Err(error.clone());
@@ -525,7 +563,11 @@ impl Connector for FakeConnector {
                 message: "txn_id must not be empty".to_string(),
             });
         }
-        if message.body.is_none() && message.formatted.is_none() && message.attachment.is_none() {
+        if message.body.is_none()
+            && message.formatted.is_none()
+            && message.attachment.is_none()
+            && message.sticker.is_none()
+        {
             return Err(ConnectorError::InvalidInput {
                 message: "a message needs a body or an attachment".to_string(),
             });
@@ -558,6 +600,7 @@ impl Connector for FakeConnector {
                 (
                     kind,
                     Some(MediaRef {
+                        catalogue_sticker_id: None,
                         remote_ref: format!("fake-media:{remote_msg_id}"),
                         mime,
                         size_bytes: None,
@@ -569,6 +612,7 @@ impl Connector for FakeConnector {
                     }),
                 )
             }
+            None if message.sticker.is_some() => (MessageKind::Sticker, None),
             None => (MessageKind::Text, None),
         };
 
@@ -981,7 +1025,7 @@ impl Connector for FakeConnector {
     }
 
     async fn fetch_media(&self, media: &MediaRef, dest_path: &Path) -> Result<u64, ConnectorError> {
-        {
+        let fixture = {
             let inner = self.inner.lock().await;
             logged_in_user(&inner)?;
             if let Some(failure) = &inner.media_error
@@ -992,11 +1036,13 @@ impl Connector for FakeConnector {
             {
                 return Err(failure.error.clone());
             }
-        }
+            inner.media_files.get(&media.remote_ref).cloned()
+        };
 
         let remote_ref = &media.remote_ref;
         let mime = &media.mime;
-        let bytes = format!("fake-media:{remote_ref}:{mime}").into_bytes();
+        let bytes =
+            fixture.unwrap_or_else(|| format!("fake-media:{remote_ref}:{mime}").into_bytes());
         if let Err(error) = std::fs::write(dest_path, &bytes) {
             return Err(ConnectorError::InvalidInput {
                 message: format!("cannot write media to {}: {error}", dest_path.display()),
@@ -1022,7 +1068,7 @@ struct MediaFailure {
 enum LoginState {
     Idle,
     AwaitingCode,
-    LoggedIn { user: RemoteUser },
+    LoggedIn { user: Box<RemoteUser> },
 }
 
 struct Inner {
@@ -1038,6 +1084,9 @@ struct Inner {
     enrolment_error: Option<ConnectorError>,
     enrolment_calls: usize,
     last_backfill: Option<BackfillAnchor>,
+    stickers: StickerLibrary,
+    sticker_calls: usize,
+    media_files: BTreeMap<String, Vec<u8>>,
     send_error: Option<ConnectorError>,
     /// Every message `send` accepted, in order: what the network was handed.
     sends: Vec<OutgoingMessage>,
@@ -1048,6 +1097,7 @@ impl Inner {
     fn seeded() -> Self {
         let chats = vec![
             RemoteChat {
+                stickers_as_photos: false,
                 remote_chat_id: FAKE_CHAT_DIRECT.to_string(),
                 kind: ChatKind::Direct,
                 title: "Ada Lovelace".to_string(),
@@ -1062,6 +1112,7 @@ impl Inner {
                 is_forum: false,
             },
             RemoteChat {
+                stickers_as_photos: false,
                 remote_chat_id: FAKE_CHAT_GROUP.to_string(),
                 kind: ChatKind::Group,
                 title: "Analytical Engine".to_string(),
@@ -1076,6 +1127,7 @@ impl Inner {
                 is_forum: false,
             },
             RemoteChat {
+                stickers_as_photos: false,
                 remote_chat_id: FAKE_CHAT_CHANNEL.to_string(),
                 kind: ChatKind::Channel,
                 title: "Alloy News".to_string(),
@@ -1090,6 +1142,7 @@ impl Inner {
                 is_forum: false,
             },
             RemoteChat {
+                stickers_as_photos: false,
                 remote_chat_id: FAKE_CHAT_FORUM.to_string(),
                 kind: ChatKind::Group,
                 title: "Alloy Forum".to_string(),
@@ -1104,6 +1157,7 @@ impl Inner {
                 is_forum: true,
             },
             RemoteChat {
+                stickers_as_photos: false,
                 remote_chat_id: FAKE_TOPIC_GENERAL.to_string(),
                 kind: ChatKind::Group,
                 title: "General".to_string(),
@@ -1118,6 +1172,7 @@ impl Inner {
                 is_forum: false,
             },
             RemoteChat {
+                stickers_as_photos: false,
                 remote_chat_id: FAKE_TOPIC_RELEASE_NOTES.to_string(),
                 kind: ChatKind::Group,
                 title: "Release notes".to_string(),
@@ -1196,6 +1251,9 @@ impl Inner {
             enrolment_error: None,
             enrolment_calls: 0,
             last_backfill: None,
+            stickers: StickerLibrary::default(),
+            sticker_calls: 0,
+            media_files: BTreeMap::new(),
             send_error: None,
             sends: Vec::new(),
             media_error: None,

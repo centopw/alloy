@@ -27,11 +27,31 @@
     }),
   );
 
-  function setDark(on: boolean) {
-    themeStore.setDarkMode(on);
-  }
   function setAmoled(on: boolean) {
     themeStore.setAmoledMode(on);
+  }
+
+  /**
+   * The theme choice the preview names in one place: System follows the OS, Light and Dark pick
+   * this device's remembered theme of that mode. The store already drops follow-system when a
+   * named theme is picked, so only System has to be asked for explicitly.
+   */
+  const themeModeOptions: { value: 'light' | 'dark' | 'system'; label: string }[] = [
+    { value: 'light', label: t('appearance-theme-light') },
+    { value: 'dark', label: t('appearance-theme-dark') },
+    { value: 'system', label: t('appearance-theme-system') },
+  ];
+  const themeMode = $derived<'light' | 'dark' | 'system'>(
+    themeStore.followSystem ? 'system' : themeStore.themeMode === 'light' ? 'light' : 'dark'
+  );
+  function setThemeMode(value: string) {
+    if (value === 'system') {
+      themeStore.setFollowSystem(true);
+    } else if (value === 'light') {
+      themeStore.setDarkMode(false);
+    } else if (value === 'dark') {
+      themeStore.setDarkMode(true);
+    }
   }
 
   const densityOptions: { value: Density; label: string }[] = [
@@ -111,22 +131,22 @@
 
 <div class="section">
   <SettingGroup title={t('appearance-theme')}>
-    <SettingToggle
-      label={t('appearance-follow-system-appearance')}
-      checked={themeStore.followSystem}
-      onchange={(v) => themeStore.setFollowSystem(v)}
-    />
-    <!-- Indented under follow-system: they refine the same choice, and touching either one makes it
-         an explicit choice of its own. -->
-    <div class="theme-children">
-      <SettingToggle label={t('appearance-dark-mode')} checked={dark} onchange={setDark} />
-      <SettingToggle
-        label={t('appearance-pure-black-background')}
-        checked={amoled}
-        disabled={!dark}
-        disabledReason={amoledReason}
-        onchange={setAmoled}
+    <!-- The group title already names the choice, so the control stands alone instead of repeating it. -->
+    <div class="theme-choice">
+      <SegmentedControl
+        label={t('appearance-theme')}
+        options={themeModeOptions}
+        value={themeMode}
+        onchange={setThemeMode}
       />
+    </div>
+    <SettingToggle
+      label={t('appearance-pure-black-background')}
+      checked={amoled}
+      disabled={!dark}
+      disabledReason={amoledReason}
+      onchange={setAmoled}
+    />
       <div class="theme-grid" role="radiogroup" aria-label={t('appearance-theme')}>
         {#each themeOptions as opt (opt.value)}
           {@const selected = themeStore.activeTheme === opt.value}
@@ -154,7 +174,6 @@
           </button>
         {/each}
       </div>
-    </div>
     <SettingRow label={t('appearance-density')}>
       <SegmentedControl
         label={t('appearance-density')}
@@ -221,11 +240,9 @@
     gap: var(--alloy-spacing-scale-6);
   }
 
-  /* Child switches of the theme group sit inside an indented rail. */
-  .theme-children {
-    margin-left: var(--alloy-spacing-scale-4);
-    padding-left: var(--alloy-spacing-scale-3);
-    border-left: 2px solid var(--alloy-color-border-subtle);
+  .theme-choice {
+    display: flex;
+    justify-content: flex-end;
   }
 
   .theme-grid {
@@ -376,8 +393,6 @@
     margin: 0;
     font-size: var(--alloy-font-size-meta);
     font-weight: var(--alloy-typography-weight-semibold);
-    letter-spacing: var(--alloy-letter-spacing-caps);
-    text-transform: uppercase;
     color: var(--alloy-color-text-muted);
   }
 

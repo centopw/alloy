@@ -53,6 +53,7 @@ pub(crate) fn chat(row: &Row<'_>) -> rusqlite::Result<ChatRecord> {
         pin_order: row.get("pin_order")?,
         parent_remote_chat_id: row.get("parent_remote_chat_id")?,
         is_forum: row.get("is_forum")?,
+        stickers_as_photos: row.get("stickers_as_photos")?,
         is_archived: row.get("is_archived")?,
         is_muted: row.get("is_muted")?,
         muted_until: row.get("muted_until")?,
@@ -142,6 +143,7 @@ pub(crate) fn media(row: &Row<'_>) -> rusqlite::Result<MediaRecord> {
         fetched_at: row.get("fetched_at")?,
         thumbnail_ref: row.get("thumbnail_ref")?,
         thumbnail_mime: row.get("thumbnail_mime")?,
+        catalogue_sticker_id: row.get("catalogue_sticker_id")?,
         thumbnail_path: row.get("thumbnail_path")?,
     })
 }

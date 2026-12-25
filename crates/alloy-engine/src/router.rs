@@ -82,7 +82,13 @@ impl CommandGroup {
             | EngineCommand::MarkRead { .. }
             | EngineCommand::SetTyping { .. } => CommandGroup::Timeline,
 
-            EngineCommand::GetMedia { .. }
+            EngineCommand::ListStickers
+            | EngineCommand::SendSticker { .. }
+            | EngineCommand::SaveSticker { .. }
+            | EngineCommand::ImportSticker { .. }
+            | EngineCommand::RemoveSticker { .. }
+            | EngineCommand::ConvertSticker { .. }
+            | EngineCommand::GetMedia { .. }
             | EngineCommand::SendAttachment { .. }
             | EngineCommand::SendVoice { .. } => CommandGroup::Media,
 

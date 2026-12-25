@@ -67,6 +67,7 @@ function summary(overrides: Partial<RoomSummary> = {}): RoomSummary {
     kind: 'direct',
     is_direct: true,
     unread_notifications: { highlight_count: 0, notification_count: 2 },
+    stickers_as_photos: false,
     latest_event: { sender: 'u1', timestamp_millis: 1_700_000_000_000, body: 'hello' },
     pinned: false,
     pin_order: null,

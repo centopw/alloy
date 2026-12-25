@@ -501,6 +501,13 @@ async fn logout(
         .map_err(|err| EngineError::internal_error(format!("logout cleanup task failed: {err}")))?;
     }
 
+    let paths = ctx
+        .store
+        .forget_account_stickers(&account_id.0)
+        .await
+        .map_err(map_store)?;
+    crate::stickers::remove_files(ctx, paths).await?;
+    ctx.sink.emit(EngineEvent::StickersChanged);
     ctx.store
         .delete_account(&account_id.0)
         .await

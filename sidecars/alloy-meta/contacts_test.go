@@ -728,3 +728,331 @@ func TestContactFetchWaitsForSocketReadiness(t *testing.T) {
 		}
 	})
 }
+
+// TestStartupRepairRevisitsStoredPlaceholderDirectChat verifies that a stored direct encrypted
+// chat titled "username" is repaired at startup with no new message: listChats never leaks a
+// numeric fallback while the lookup is pending, GetContactsFullTask runs once outside m.mu, and
+// chat_upserted carries the real name, avatar, and preserved chat metadata.
+func TestStartupRepairRevisitsStoredPlaceholderDirectChat(t *testing.T) {
+	var out syncBuffer
+	m := newContactTestMessenger(t, &out)
+
+	const contactID int64 = 100025429052999
+	const chatID = "e2ee:100025429052999@msgr"
+	const lastActivity int64 = 1765742880000
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var fetched []int64
+	var callsMu sync.Mutex
+	var unlockedDuringFetch atomic.Bool
+
+	m.executeTasks = func(_ context.Context, tasks ...socket.Task) (*table.LSTable, error) {
+		if m.mu.TryLock() {
+			unlockedDuringFetch.Store(true)
+			m.mu.Unlock()
+		}
+		task := tasks[0].(*socket.GetContactsFullTask)
+		callsMu.Lock()
+		fetched = append(fetched, task.ContactID)
+		callsMu.Unlock()
+		close(entered)
+		<-release
+		return &table.LSTable{
+			LSDeleteThenInsertContact: []*table.LSDeleteThenInsertContact{
+				{
+					Id:                task.ContactID,
+					Name:              "Bùi Huỳnh Như",
+					ProfilePictureUrl: "https://cdn.example/nhu.jpg",
+				},
+			},
+		}, nil
+	}
+
+	pinOrder := uint32(1)
+	m.revisitStoredPlaceholderChats([]StoredChat{
+		{
+			RemoteChatID:   chatID,
+			Kind:           "direct",
+			Title:          "  UserName ",
+			LastActivityAt: lastActivity,
+			UnreadCount:    3,
+			IsPinned:       true,
+			PinOrder:       &pinOrder,
+			IsArchived:     true,
+			IsMuted:        true,
+		},
+	})
+
+	<-entered
+	// While the contact lookup is in flight, listChats must not surface a numeric fallback for
+	// the pending repair chat.
+	rawPage, werr := m.listChats(context.Background(), json.RawMessage(`{"limit":20}`))
+	if werr != nil {
+		t.Fatalf("listChats during pending repair failed: %+v", werr)
+	}
+	for _, chat := range rawPage.(ChatPage).Items {
+		if chat.RemoteChatID == chatID {
+			t.Fatalf("listChats exposed pending repair chat before contact arrived: %+v", chat)
+		}
+	}
+	if upserts := chatUpsertEvents(t, &out); len(upserts) != 0 {
+		t.Fatalf("emitted %d chat_upserted events before real name arrived: %+v", len(upserts), upserts)
+	}
+
+	close(release)
+	waitForContactWorkerIdle(t, m)
+
+	// Repeating the hint in the same session must not issue a second lookup.
+	m.revisitStoredPlaceholderChats([]StoredChat{
+		{RemoteChatID: chatID, Kind: "direct", Title: "username"},
+	})
+	waitForContactWorkerIdle(t, m)
+
+	if !unlockedDuringFetch.Load() {
+		t.Fatal("executeTasks ran while m.mu was held")
+	}
+	callsMu.Lock()
+	gotFetched := append([]int64(nil), fetched...)
+	callsMu.Unlock()
+	if len(gotFetched) != 1 || gotFetched[0] != contactID {
+		t.Fatalf("fetched contact ids = %v, want [%d]", gotFetched, contactID)
+	}
+
+	upserts := chatUpsertEvents(t, &out)
+	if len(upserts) < 1 {
+		t.Fatalf("expected chat_upserted with real name, got none")
+	}
+	repaired := upserts[0]
+	if repaired.RemoteChatID != chatID || repaired.Kind != "direct" || repaired.Title != "Bùi Huỳnh Như" {
+		t.Fatalf("repaired chat = %+v, want %q / direct / Bùi Huỳnh Như", repaired, chatID)
+	}
+	if repaired.Avatar == nil || repaired.Avatar.RemoteRef != "https://cdn.example/nhu.jpg" {
+		t.Fatalf("repaired avatar = %+v, want https://cdn.example/nhu.jpg", repaired.Avatar)
+	}
+	if repaired.LastActivityAt != lastActivity || repaired.UnreadCount != 3 ||
+		!repaired.IsPinned || repaired.PinOrder == nil || *repaired.PinOrder != 1 ||
+		!repaired.IsArchived || !repaired.IsMuted {
+		t.Fatalf("repaired chat metadata was not preserved: %+v", repaired)
+	}
+}
+
+// TestStartupRepairUsesKnownContactWithoutLookup verifies that when the initial inbox table
+// already populated m.contacts for the person (including when a plain thread also exists for
+// that user key), startup repair emits chat_upserted immediately with zero network lookups.
+func TestStartupRepairUsesKnownContactWithoutLookup(t *testing.T) {
+	var out syncBuffer
+	m := newContactTestMessenger(t, &out)
+
+	var calls atomic.Int32
+	m.executeTasks = func(_ context.Context, _ ...socket.Task) (*table.LSTable, error) {
+		calls.Add(1)
+		return &table.LSTable{}, nil
+	}
+
+	m.mu.Lock()
+	m.applyThreadTableLocked(&table.LSTable{
+		LSDeleteThenInsertContact: []*table.LSDeleteThenInsertContact{
+			{Id: 901, Name: "Nguyễn Gia Hưng", ProfilePictureUrl: "https://cdn.example/hung.jpg"},
+			{Id: 902, Name: "Trần Minh Anh"},
+		},
+		LSDeleteThenInsertThread: []*table.LSDeleteThenInsertThread{
+			// Plain thread sharing contact id 901: e2ee:901@msgr must still be repaired.
+			{ThreadKey: 901, ThreadType: table.ONE_TO_ONE, LastActivityTimestampMs: 500},
+			// Encrypted thread already in m.threads from restore(): still repaired at start.
+			{ThreadKey: 902, ThreadType: table.ENCRYPTED_OVER_WA_ONE_TO_ONE, ThreadName: "username", LastActivityTimestampMs: 600},
+		},
+	})
+	m.mu.Unlock()
+
+	m.revisitStoredPlaceholderChats([]StoredChat{
+		{RemoteChatID: "e2ee:901@msgr", Kind: "direct", Title: "username", LastActivityAt: 400},
+		{RemoteChatID: "e2ee:902@msgr", Kind: "direct", Title: "username", LastActivityAt: 600},
+	})
+	waitForContactWorkerIdle(t, m)
+
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("expected 0 contact lookups when contacts are already known, got %d", got)
+	}
+	upserts := chatUpsertEvents(t, &out)
+	if len(upserts) != 2 {
+		t.Fatalf("got %d chat_upserted events (%+v), want 2", len(upserts), upserts)
+	}
+	if upserts[0].RemoteChatID != "e2ee:901@msgr" || upserts[0].Title != "Nguyễn Gia Hưng" || upserts[0].LastActivityAt != 400 {
+		t.Fatalf("first upsert = %+v, want e2ee:901@msgr / Nguyễn Gia Hưng / ts=400", upserts[0])
+	}
+	if upserts[1].RemoteChatID != "e2ee:902@msgr" || upserts[1].Title != "Trần Minh Anh" {
+		t.Fatalf("second upsert = %+v, want e2ee:902@msgr / Trần Minh Anh", upserts[1])
+	}
+}
+
+// TestStartupRepairLeavesRealTitlesGroupsAndPlainChatsAlone verifies that chats with real titles,
+// group chats (by kind or by JID), and non-E2EE chats are never fetched or renamed at startup.
+func TestStartupRepairLeavesRealTitlesGroupsAndPlainChatsAlone(t *testing.T) {
+	var out syncBuffer
+	m := newContactTestMessenger(t, &out)
+
+	var calls atomic.Int32
+	m.executeTasks = func(_ context.Context, _ ...socket.Task) (*table.LSTable, error) {
+		calls.Add(1)
+		return &table.LSTable{}, nil
+	}
+
+	m.mu.Lock()
+	m.upsertContactLocked(910, "Real Person", "")
+	m.upsertContactLocked(914, "Group Key Collision", "")
+	m.applyThreadTableLocked(&table.LSTable{
+		LSDeleteThenInsertThread: []*table.LSDeleteThenInsertThread{
+			{ThreadKey: 914, ThreadType: table.ENCRYPTED_OVER_WA_GROUP, ThreadName: "username"},
+		},
+	})
+	m.mu.Unlock()
+
+	m.revisitStoredPlaceholderChats([]StoredChat{
+		// Real title on an encrypted direct chat: must be left alone.
+		{RemoteChatID: "e2ee:910@msgr", Kind: "direct", Title: "Bùi Huỳnh Như"},
+		{RemoteChatID: "e2ee:911@msgr", Kind: "direct", Title: "Real Name"},
+		// Group chats with placeholder title: must be left alone regardless of kind or JID.
+		{RemoteChatID: "e2ee:912@g.us", Kind: "group", Title: "username"},
+		{RemoteChatID: "e2ee:913@g.us", Kind: "direct", Title: "username"},
+		{RemoteChatID: "e2ee:914@msgr", Kind: "direct", Title: "username"},
+		{RemoteChatID: "e2ee:915@msgr", Kind: "group", Title: "username"},
+		// Non-E2EE chat and malformed ids: must be left alone.
+		{RemoteChatID: "916", Kind: "direct", Title: "username"},
+		{RemoteChatID: "e2ee:not-a-number@msgr", Kind: "direct", Title: "username"},
+		{RemoteChatID: "e2ee:917:2@msgr", Kind: "direct", Title: "username"},
+	})
+	waitForContactWorkerIdle(t, m)
+
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("expected 0 contact lookups for real titles/groups/plain chats, got %d", got)
+	}
+	if upserts := chatUpsertEvents(t, &out); len(upserts) != 0 {
+		t.Fatalf("expected 0 chat_upserted events, got %+v", upserts)
+	}
+}
+
+// TestStartupRepairRateLimitStopsFurtherLookups verifies that startup repairs run strictly one
+// contact at a time, deduplicate per person per session, honour TemporaryBan waits, and stop all
+// remaining lookups when Meta returns a rate limit without replacing titles with numeric fallbacks.
+func TestStartupRepairRateLimitStopsFurtherLookups(t *testing.T) {
+	t.Run("rate limit drops remaining lookups", func(t *testing.T) {
+		var out syncBuffer
+		m := newContactTestMessenger(t, &out)
+
+		var inFlight atomic.Int32
+		var maxInFlight atomic.Int32
+		var callsMu sync.Mutex
+		var called []int64
+
+		m.executeTasks = func(_ context.Context, tasks ...socket.Task) (*table.LSTable, error) {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+			task := tasks[0].(*socket.GetContactsFullTask)
+			callsMu.Lock()
+			called = append(called, task.ContactID)
+			callsMu.Unlock()
+			inFlight.Add(-1)
+			if task.ContactID == 921 {
+				return nil, httpclient.ErrRateLimited
+			}
+			return &table.LSTable{
+				LSDeleteThenInsertContact: []*table.LSDeleteThenInsertContact{
+					{Id: task.ContactID, Name: "Person " + strconv.FormatInt(task.ContactID, 10)},
+				},
+			}, nil
+		}
+
+		// Supply unsorted + duplicate entries; scheduleContactFetches sorts so 920 runs first,
+		// 921 hits rate_limited, and 922 is never attempted.
+		m.revisitStoredPlaceholderChats([]StoredChat{
+			{RemoteChatID: "e2ee:922@msgr", Kind: "direct", Title: "username"},
+			{RemoteChatID: "e2ee:920@msgr", Kind: "direct", Title: "username"},
+			{RemoteChatID: "e2ee:921@msgr", Kind: "direct", Title: "username"},
+			{RemoteChatID: "e2ee:920@msgr", Kind: "direct", Title: "USERNAME"},
+		})
+		waitForContactWorkerIdle(t, m)
+
+		if got := maxInFlight.Load(); got != 1 {
+			t.Fatalf("max concurrent startup lookups = %d, want 1", got)
+		}
+		callsMu.Lock()
+		gotCalled := append([]int64(nil), called...)
+		callsMu.Unlock()
+		if len(gotCalled) != 2 || gotCalled[0] != 920 || gotCalled[1] != 921 {
+			t.Fatalf("lookup sequence = %v, want [920 921] (922 must be dropped after rate limit)", gotCalled)
+		}
+
+		upserts := chatUpsertEvents(t, &out)
+		if len(upserts) != 1 || upserts[0].RemoteChatID != "e2ee:920@msgr" || upserts[0].Title != "Person 920" {
+			t.Fatalf("chat_upserted events = %+v, want only e2ee:920@msgr / Person 920", upserts)
+		}
+	})
+
+	t.Run("honours temporary ban floor before startup lookup", func(t *testing.T) {
+		var out syncBuffer
+		m := newContactTestMessenger(t, &out)
+
+		const banWait = 45 * time.Millisecond
+		var fetchedAt atomic.Int64
+		m.executeTasks = func(_ context.Context, tasks ...socket.Task) (*table.LSTable, error) {
+			fetchedAt.Store(time.Now().UnixNano())
+			task := tasks[0].(*socket.GetContactsFullTask)
+			return &table.LSTable{
+				LSDeleteThenInsertContact: []*table.LSDeleteThenInsertContact{
+					{Id: task.ContactID, Name: "After Startup Ban"},
+				},
+			}, nil
+		}
+
+		startedAt := time.Now()
+		m.handleE2EEEvent(&events.TemporaryBan{Expire: banWait})
+		m.revisitStoredPlaceholderChats([]StoredChat{
+			{RemoteChatID: "e2ee:930@msgr", Kind: "direct", Title: "username"},
+		})
+		waitForContactWorkerIdle(t, m)
+
+		gotTime := fetchedAt.Load()
+		if gotTime == 0 {
+			t.Fatal("startup repair lookup did not run after TemporaryBan expired")
+		}
+		if elapsed := time.Unix(0, gotTime).Sub(startedAt); elapsed < banWait-5*time.Millisecond {
+			t.Fatalf("startup repair lookup ran after %v, before TemporaryBan (%v) elapsed", elapsed, banWait)
+		}
+	})
+}
+
+// TestParseStartParamsAndWireCompat verifies that start accepts empty, null, "{}", and
+// stored_chats payloads, and rejects malformed JSON with invalid_input.
+func TestParseStartParamsAndWireCompat(t *testing.T) {
+	for _, empty := range []json.RawMessage{nil, json.RawMessage(``), json.RawMessage(`null`), json.RawMessage(`{}`)} {
+		p, werr := parseStartParams(empty)
+		if werr != nil || len(p.StoredChats) != 0 {
+			t.Fatalf("parseStartParams(%q) = (%+v, %+v), want empty with nil error", string(empty), p, werr)
+		}
+	}
+
+	raw := json.RawMessage(`{"stored_chats":[{"remote_chat_id":"e2ee:42@msgr","kind":"direct","title":"username","last_activity_at":1234,"unread_count":2,"is_pinned":true,"pin_order":0,"is_archived":false,"is_muted":true}]}`)
+	p, werr := parseStartParams(raw)
+	if werr != nil {
+		t.Fatalf("parseStartParams valid payload failed: %+v", werr)
+	}
+	if len(p.StoredChats) != 1 || p.StoredChats[0].RemoteChatID != "e2ee:42@msgr" ||
+		p.StoredChats[0].Kind != "direct" || p.StoredChats[0].Title != "username" ||
+		p.StoredChats[0].LastActivityAt != 1234 || p.StoredChats[0].UnreadCount != 2 ||
+		!p.StoredChats[0].IsPinned || p.StoredChats[0].PinOrder == nil || *p.StoredChats[0].PinOrder != 0 ||
+		!p.StoredChats[0].IsMuted {
+		t.Fatalf("decoded StartParams = %+v, unexpected fields", p)
+	}
+
+	m := newContactTestMessenger(t, io.Discard)
+	if _, err := m.handle("start", json.RawMessage(`{not-json`)); err == nil || err.Type != "invalid_input" {
+		t.Fatalf("handle(start, invalid) = %+v, want invalid_input", err)
+	}
+}

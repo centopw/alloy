@@ -3,13 +3,13 @@
   import type { MediaSource } from '$lib/generated';
   import { formatBytes } from '$lib/content/format';
   import { localFileUrl } from '$lib/platform/files';
+  import { releaseMedia } from '$lib/platform/releaseMedia';
   import { themeStore } from '$lib/theme/theme.svelte';
   import LottieSticker from './LottieSticker.svelte';
   import MediaLightbox from './MediaLightbox.svelte';
   import { prefs } from '$lib/stores/prefs.svelte';
-  import Icon from '$lib/icons/Icon.svelte';
-  import { Download, Play } from '$lib/icons';
-
+  import { Icon, Download, Play } from '$lib/icons';
+  import { checkThumbnailBounds } from '../common/thumbnailGuard';
   import { t } from '$lib/i18n';
   interface Props {
     /** The stored media object; its bytes are fetched through `GetMedia`. */
@@ -87,9 +87,10 @@
     };
   });
 
-  function retryLoad() {
-    attempt += 1;
-  }
+  function retryLoad() { attempt += 1; }
+
+  const onThumbLoad = import.meta.env.DEV
+    ? (e: Event) => checkThumbnailBounds(e.currentTarget as HTMLImageElement, source.media_id) : undefined;
 
   async function fetchPath(kind: 'thumbnail' | 'file', mime: string | null): Promise<string> {
     const res = await client.invoke({
@@ -180,9 +181,9 @@
 {#snippet frameContent()}
   {#if video && fileSrc}
     <!-- svelte-ignore a11y_media_has_caption -->
-    <video src={fileSrc} controls autoplay={prefs.autoplayMedia} playsinline aria-label={body || t('media-view-video')}></video>
+    <video use:releaseMedia src={fileSrc} controls autoplay={prefs.autoplayMedia} playsinline aria-label={body || t('media-view-video')}></video>
   {:else if thumbSrc}
-    <img src={thumbSrc} alt={body} loading="lazy" onerror={() => { if (sticker) previewFailed = true; else failed = true; }} />
+    <img src={thumbSrc} alt={body} loading="lazy" onload={onThumbLoad} onerror={() => { if (sticker) previewFailed = true; else failed = true; }} />
   {:else}
     <div class="placeholder" aria-busy="true"></div>
   {/if}
@@ -201,6 +202,7 @@
       {#if mimeType === 'video/webm'}
         {#key reducedMotion}
           <video
+            use:releaseMedia
             src={stickerSrc}
             autoplay={!reducedMotion}
             muted
@@ -218,7 +220,7 @@
     {/if}
     {#if !stickerReady}
       {#if thumbSrc && !previewFailed}
-        <img src={thumbSrc} alt="" onerror={() => (previewFailed = true)} />
+        <img src={thumbSrc} alt="" onload={onThumbLoad} onerror={() => (previewFailed = true)} />
       {:else}
         <span>{stickerLabel}</span>
       {/if}
@@ -279,7 +281,7 @@
     width: min(400px, calc(360px * var(--ratio, 1.3333)));
     max-width: 100%;
     min-width: min(120px, 100%);
-    border: 1px solid var(--alloy-color-border-subtle);
+    border: 0;
     border-radius: var(--alloy-bubble-radius-nested);
     overflow: hidden;
   }
@@ -348,24 +350,24 @@
     width: fit-content;
     min-width: min(200px, 100%);
     max-width: 100%;
-    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
-    border: 1px solid var(--file-border, var(--alloy-color-border-subtle));
+    padding: var(--alloy-spacing-scale-3) var(--alloy-spacing-scale-3);
+    border: 1px solid var(--file-border, transparent);
     border-radius: var(--alloy-bubble-radius-nested);
-    background: var(--file-surface, var(--alloy-color-surface-elevated));
-    color: inherit;
+    background: var(--file-surface, var(--alloy-field-surface));
+    color: var(--file-color, inherit);
   }
 
   .file-copy {
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: var(--alloy-spacing-scale-1);
+    gap: 2px;
     align-items: flex-start;
     min-width: 0;
   }
 
-  /* The save control never hides: it is the only affordance on touch. A quiet tinted circle at
-     rest, Copper on hover or keyboard focus (Ink on Copper), and a 44px target on touch. */
+  /* The save control never hides: it is the only affordance on touch. A rounded square icon well
+     matching Preview D, Copper on hover or keyboard focus, and a 44px target on touch. */
   .file-download {
     display: inline-grid;
     flex: none;
@@ -374,21 +376,19 @@
     height: 36px;
     padding: 0;
     border: 0;
-    border-radius: var(--alloy-radii-full);
-    background: color-mix(in srgb, currentColor 8%, transparent);
-    color: inherit;
+    border-radius: var(--alloy-radii-md);
+    background: var(--file-icon-bg, color-mix(in srgb, currentColor 10%, transparent));
+    color: var(--file-icon-fg, inherit);
     cursor: pointer;
     transition:
-      background-color var(--alloy-motion-duration-fast) ease-out,
-      color var(--alloy-motion-duration-fast) ease-out;
+      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      filter var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent);
   }
 
-  /* `accent-fill` is the Copper panel; `accent-primary` is the deep Copper used for text and rings,
-     and Ink on it would not clear AA. */
   .file-download:hover,
   .file-download:focus-visible {
-    background: var(--alloy-color-accent-fill);
-    color: var(--alloy-color-text-on-accent);
+    filter: brightness(1.08);
   }
 
   .file-download:focus-visible {

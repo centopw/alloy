@@ -39,4 +39,4 @@
   });
 </script>
 
-<Avatar userId={roomId} {displayName} {src} {size} {shape} />
+<Avatar userId={roomId} {displayName} {src} mediaId={source?.media_id ?? null} {size} {shape} />

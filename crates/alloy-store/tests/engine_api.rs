@@ -29,6 +29,7 @@ async fn account_and_chat(store: &Store) -> (String, String) {
         .expect("insert account");
     let chat_id = store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account.account_id.clone(),
             remote_chat_id: "remote-chat-1".to_owned(),
             kind: ChatKind::Direct,
@@ -94,6 +95,7 @@ async fn media_dedupes_per_account_and_clears_cached_paths() {
 
     let first = store
         .insert_media(NewMedia {
+            catalogue_sticker_id: None,
             account_id: account_id.clone(),
             remote_ref: "tg:file-1".to_owned(),
             mime: Some("image/jpeg".to_owned()),
@@ -109,6 +111,7 @@ async fn media_dedupes_per_account_and_clears_cached_paths() {
         .expect("insert first media");
     let same = store
         .insert_media(NewMedia {
+            catalogue_sticker_id: Some("123".into()),
             account_id: account_id.clone(),
             remote_ref: "tg:file-1".to_owned(),
             mime: Some("image/png".to_owned()),
@@ -129,6 +132,7 @@ async fn media_dedupes_per_account_and_clears_cached_paths() {
         .await
         .expect("read media")
         .expect("media row exists");
+    assert_eq!(record.catalogue_sticker_id.as_deref(), Some("123"));
     assert_eq!(record.mime.as_deref(), Some("image/png"));
     assert_eq!(record.size_bytes, Some(4_096));
     assert_eq!(record.file_name.as_deref(), Some("cat.png"));
@@ -137,6 +141,7 @@ async fn media_dedupes_per_account_and_clears_cached_paths() {
 
     let other = store
         .insert_media(NewMedia {
+            catalogue_sticker_id: None,
             account_id: account_id.clone(),
             remote_ref: "tg:file-2".to_owned(),
             mime: None,
@@ -380,6 +385,7 @@ async fn search_treats_fts_syntax_characters_literally() {
     let (account_id, chat_id) = account_and_chat(&store).await;
     let other_chat = store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account_id.clone(),
             remote_chat_id: "remote-chat-2".to_owned(),
             kind: ChatKind::Direct,
@@ -747,6 +753,7 @@ async fn recovering_one_account_leaves_a_sibling_row_claimed() {
         .expect("insert sibling account");
     let chat_b = store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account_b.account_id.clone(),
             remote_chat_id: "remote-chat-2".to_owned(),
             kind: ChatKind::Direct,
@@ -1042,6 +1049,32 @@ async fn chat_metadata_and_unread_counters_follow_the_network() {
         .expect("find chat")
         .expect("chat exists");
     assert_eq!(found.chat_id, chat_id);
+    for flag in [true, false] {
+        store
+            .upsert_chat(ChatUpsert {
+                stickers_as_photos: flag,
+                account_id: account_id.clone(),
+                remote_chat_id: "remote-chat-1".to_owned(),
+                kind: ChatKind::Direct,
+                title: Some("Chat".to_owned()),
+                avatar_media_id: None,
+                last_message_id: None,
+                last_activity_at: Some(1_000),
+                parent_remote_chat_id: None,
+                is_forum: false,
+            })
+            .await
+            .expect("upsert chat");
+        assert_eq!(
+            store
+                .find_chat(&account_id, "remote-chat-1")
+                .await
+                .unwrap()
+                .unwrap()
+                .stickers_as_photos,
+            flag
+        );
+    }
     assert!(
         store
             .find_chat(&account_id, "remote-unknown")

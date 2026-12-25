@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"math"
 	"slices"
 	"strings"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
+	waTypes "go.mau.fi/whatsmeow/types"
 )
 
 // isPlaceholderName reports whether name is Meta's literal "username" placeholder.
@@ -63,6 +67,166 @@ func (m *Messenger) resetContactFetchLocked() {
 	m.contactQueue = nil
 	m.contactWorker = false
 	m.contactRateLimited = false
+	m.pendingRepairs = make(map[string]*pendingChatRepair)
+}
+
+// pendingChatRepair tracks a host-stored direct encrypted chat whose title is still Meta's
+// "username" placeholder. Kept out of e2eeThreads so list_chats never overwrites the stored chat
+// with a numeric fallback before the real contact name arrives.
+type pendingChatRepair struct {
+	thread   *threadInfo
+	isPinned bool
+	pinOrder *uint32
+}
+
+// parseStartParams decodes optional start RPC parameters; empty, null, or "{}" inputs produce an
+// empty StartParams so older hosts keep working unchanged.
+func parseStartParams(params json.RawMessage) (StartParams, *WireError) {
+	trimmed := bytes.TrimSpace(params)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return StartParams{}, nil
+	}
+	var p StartParams
+	if err := json.Unmarshal(trimmed, &p); err != nil {
+		return StartParams{}, errInvalidInput("start params: " + err.Error())
+	}
+	return p, nil
+}
+
+// isDirectE2EEJID reports whether jid names a one-to-one encrypted peer (never a group, broadcast,
+// or newsletter) with a positive numeric user id.
+func isDirectE2EEJID(jid waTypes.JID) (int64, bool) {
+	if jid.Server == "" ||
+		jid.Server == waTypes.GroupServer ||
+		jid.Server == waTypes.BroadcastServer ||
+		jid.Server == waTypes.NewsletterServer ||
+		jid.Device != 0 {
+		return 0, false
+	}
+	u := jid.UserInt()
+	if u == 0 || u > math.MaxInt64 {
+		return 0, false
+	}
+	return int64(u), true
+}
+
+// chatForPendingRepairLocked builds the chat_upserted payload for a repaired placeholder chat,
+// preserving its host-reported pin state when pins.json does not already list it. mu must be held.
+func (m *Messenger) chatForPendingRepairLocked(repair *pendingChatRepair) RemoteChat {
+	chat := m.chatForThreadLocked(repair.thread)
+	if !chat.IsPinned && repair.isPinned {
+		chat.IsPinned = true
+		if repair.pinOrder != nil {
+			order := *repair.pinOrder
+			chat.PinOrder = &order
+		}
+	}
+	return chat
+}
+
+// revisitStoredPlaceholderChats inspects host-stored chats supplied on start and schedules repair
+// for encrypted direct chats whose stored title is still Meta's "username" placeholder. Group
+// chats, non-E2EE chats, and chats that already carry a real title are ignored.
+//
+// When the contact's real name is already known in m.contacts (for example from the initial inbox
+// table), chat_upserted is emitted immediately with no network request. Otherwise the chat is
+// queued on the existing per-session, one-at-a-time contact fetch worker.
+func (m *Messenger) revisitStoredPlaceholderChats(storedChats []StoredChat) {
+	if len(storedChats) == 0 {
+		return
+	}
+	var events []any
+	var missing []int64
+
+	m.mu.Lock()
+	if !m.started || m.loggedOut || (m.ctx != nil && m.ctx.Err() != nil) {
+		m.mu.Unlock()
+		return
+	}
+	if m.pendingRepairs == nil {
+		m.pendingRepairs = make(map[string]*pendingChatRepair)
+	}
+	seenChat := make(map[string]bool, len(storedChats))
+	for _, sc := range storedChats {
+		if sc.Kind != "direct" || !isPlaceholderName(sc.Title) {
+			continue
+		}
+		_, jid, isE2EE, err := parseChatID(sc.RemoteChatID)
+		if err != nil || !isE2EE {
+			continue
+		}
+		contactID, ok := isDirectE2EEJID(jid)
+		if !ok {
+			continue
+		}
+		chatID := "e2ee:" + jid.String()
+		if seenChat[chatID] {
+			continue
+		}
+		seenChat[chatID] = true
+
+		existing := m.e2eeThreads[chatID]
+		if existing == nil {
+			if t := m.threads[contactID]; t != nil && t.chatID() == chatID {
+				existing = t
+			}
+		}
+		if existing != nil {
+			if !existing.Type.IsOneToOne() {
+				continue
+			}
+			if m.contacts[contactID].Name != "" {
+				events = append(events, NewChatUpsertedEvent(m.chatForThreadLocked(existing)))
+				continue
+			}
+			if id, need := m.missingContactIDLocked(existing); need {
+				missing = append(missing, id)
+			}
+			continue
+		}
+
+		folder := ""
+		if sc.IsArchived {
+			folder = "archived"
+		}
+		var muteExpireMs int64
+		if sc.IsMuted {
+			muteExpireMs = math.MaxInt64
+		}
+		var pinOrder *uint32
+		if sc.PinOrder != nil {
+			order := *sc.PinOrder
+			pinOrder = &order
+		}
+		repair := &pendingChatRepair{
+			thread: &threadInfo{
+				Key:            contactID,
+				JID:            jid,
+				Type:           table.ENCRYPTED_OVER_WA_ONE_TO_ONE,
+				Name:           "",
+				Folder:         folder,
+				LastActivityMs: sc.LastActivityAt,
+				UnreadCount:    int64(sc.UnreadCount),
+				MuteExpireMs:   muteExpireMs,
+			},
+			isPinned: sc.IsPinned,
+			pinOrder: pinOrder,
+		}
+		if m.contacts[contactID].Name != "" {
+			events = append(events, NewChatUpsertedEvent(m.chatForPendingRepairLocked(repair)))
+			continue
+		}
+		m.pendingRepairs[chatID] = repair
+		if id, need := m.missingContactIDLocked(repair.thread); need {
+			missing = append(missing, id)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, evt := range events {
+		m.emit(evt)
+	}
+	m.scheduleContactFetches(missing)
 }
 
 // scheduleContactFetch enqueues one-time contact lookups for any listed ids whose contact still

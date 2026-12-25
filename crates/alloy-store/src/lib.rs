@@ -28,6 +28,7 @@ mod participants;
 mod read_markers;
 mod reclaim;
 mod rows;
+mod stickers;
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -61,8 +62,10 @@ pub use model::{
     BatchMessageItem, BatchSender, ChatFlagsUpdate, ChatKind, ChatRecord, ChatUpsert, EventRecord,
     HistoryCapabilities, MediaRecord, MessageKind, MessageRecord, MirrorChatImport,
     MirrorImportBatch, MirrorImportOutcome, MirrorMessageImport, MirrorReadMarkerImport, Network,
-    NewAccount, NewEvent, NewMedia, NewMessage, NewOutboxItem, OutboxItem, OutboxOp, OutboxState,
-    ParticipantRecord, ReactionRecord, ReadMarkerRecord, RoomMediaQuery, SendState,
+    NewAccount, NewEvent, NewMedia, NewMessage, NewOutboxItem, NewPackSticker, NewSavedSticker,
+    NewStickerPack, OutboxItem, OutboxOp, OutboxState, ParticipantRecord, ReactionRecord,
+    ReadMarkerRecord, RoomMediaQuery, SendState, StickerFormat, StickerPackKind, StickerPackRecord,
+    StickerRecord,
 };
 pub use reclaim::{RECLAIM_MIN_FREELIST_BYTES, ReclaimAction, ReclaimOutcome};
 
@@ -248,6 +251,7 @@ mod tests {
             .expect("insert account");
         let chat_id = store
             .upsert_chat(ChatUpsert {
+                stickers_as_photos: false,
                 account_id: account.account_id.clone(),
                 remote_chat_id: "chat-1".to_owned(),
                 kind: ChatKind::Direct,
@@ -262,6 +266,7 @@ mod tests {
             .expect("upsert chat");
         let media_id = store
             .insert_media(NewMedia {
+                catalogue_sticker_id: None,
                 account_id: account.account_id.clone(),
                 remote_ref: "media-1".to_owned(),
                 mime: Some("image/png".to_owned()),

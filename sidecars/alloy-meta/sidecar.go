@@ -28,6 +28,8 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
+	"go.mau.fi/whatsmeow/proto/waMsgApplication"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	waTypes "go.mau.fi/whatsmeow/types"
@@ -76,6 +78,7 @@ type msgMeta struct {
 	TimestampMs int64
 	Text        string
 	EditCount   int64
+	emitted     bool
 }
 
 // threadInfo is the subset of a Messenger thread row the connector needs.
@@ -135,6 +138,9 @@ type Messenger struct {
 	contactRateLimited bool
 	contactSession     uint64
 	contactFetchSem    chan struct{}
+	// pendingRepairs holds host-reported encrypted direct chats whose stored title is still a
+	// placeholder ("username"), waiting for a contact row with the person's real name.
+	pendingRepairs map[string]*pendingChatRepair
 	// members holds who is in each group thread, by thread key then contact id; the value says
 	// whether that person is an admin.
 	members          map[int64]map[int64]bool
@@ -144,6 +150,9 @@ type Messenger struct {
 	msgHeap          msgMinHeap
 	messagesByThread map[int64][]*msgMeta
 	txns             map[string]string
+	// txnOrder tracks txns insertion order so sends whose echo never arrives are evicted
+	// oldest-first once the map reaches maxPendingTxns.
+	txnOrder []string
 	// pinned is the ordered pinned-chat list, top first, by remote chat id. messagix exposes no
 	// pin API, so the list lives on this device: see chats.go and pins.json in dataDir.
 	pinned []string
@@ -181,6 +190,12 @@ type Messenger struct {
 	executeTasks func(context.Context, ...socket.Task) (*table.LSTable, error)
 	// waitSocket is a test seam for waitThreadSocket during contact lookups; production leaves it nil.
 	waitSocket func(context.Context, *messagix.Client) bool
+	// waitCanSend is a test seam for messagix.Client.WaitUntilCanSendMessages; production leaves it nil.
+	waitCanSend func(context.Context, time.Duration) error
+	// uploadE2EE is a test seam for whatsmeow.Client.UploadReader; production leaves it nil.
+	uploadE2EE func(context.Context, io.Reader, whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
+	// sendE2EEApp is a test seam for whatsmeow.Client.SendFBMessage; production leaves it nil.
+	sendE2EEApp func(context.Context, waTypes.JID, *waConsumerApplication.ConsumerApplication, *waMsgApplication.MessageApplication_Metadata, whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 
 	// historyMu guards in-memory reads and pointer swaps of the enrolled encrypted-archive
 	// device (historyDev); it is never held across network I/O.
@@ -211,12 +226,49 @@ func newMessenger(log zerolog.Logger, out *writer, cfg settings) *Messenger {
 		contactFetchSeen: make(map[int64]bool),
 		contactSession:   1,
 		contactFetchSem:  make(chan struct{}, 1),
+		pendingRepairs:   make(map[string]*pendingChatRepair),
 		members:          make(map[int64]map[int64]bool),
 		e2eeThreads:      make(map[string]*threadInfo),
 		messages:         make(map[string]*msgMeta),
 		messagesByThread: make(map[int64][]*msgMeta),
 		txns:             make(map[string]string),
 		ctx:              context.Background(),
+	}
+}
+
+// maxPendingTxns bounds sends awaiting an echo. A send whose echo never arrives loses its txn_id
+// mapping once this many newer sends have been recorded; the message still arrives, just without
+// txn_id, and memory stays bounded across a long session.
+const maxPendingTxns = 512
+
+// rememberTxnLocked records a pending send's otid -> txn_id mapping, evicting the oldest entry
+// when the cap is reached. mu must be held.
+func (m *Messenger) rememberTxnLocked(otid, txnID string) {
+	if _, exists := m.txns[otid]; exists {
+		m.txns[otid] = txnID
+		return
+	}
+	for len(m.txns) >= maxPendingTxns && len(m.txnOrder) > 0 {
+		oldest := m.txnOrder[0]
+		m.txnOrder = m.txnOrder[1:]
+		delete(m.txns, oldest)
+	}
+	m.txns[otid] = txnID
+	m.txnOrder = append(m.txnOrder, otid)
+}
+
+// forgetTxnLocked drops one otid mapping, on echo or send failure. mu must be held.
+func (m *Messenger) forgetTxnLocked(otid string) {
+	if _, ok := m.txns[otid]; !ok {
+		return
+	}
+	delete(m.txns, otid)
+	for i, key := range m.txnOrder {
+		if key == otid {
+			copy(m.txnOrder[i:], m.txnOrder[i+1:])
+			m.txnOrder = m.txnOrder[:len(m.txnOrder)-1]
+			break
+		}
 	}
 }
 
@@ -254,7 +306,7 @@ func (m *Messenger) handle(method string, params json.RawMessage) (any, *WireErr
 	case "restore":
 		return m.restore(ctx, params)
 	case "start":
-		return nil, m.start(ctx)
+		return nil, m.start(ctx, params)
 	case "stop":
 		return nil, m.stop()
 	case "list_chats":
@@ -394,7 +446,11 @@ func (m *Messenger) loadInboxLockedGuarded(ctx context.Context) *WireError {
 }
 
 // start connects the socket, streams table updates as events and brings up the E2EE client.
-func (m *Messenger) start(ctx context.Context) *WireError {
+func (m *Messenger) start(ctx context.Context, params json.RawMessage) *WireError {
+	p, werr := parseStartParams(params)
+	if werr != nil {
+		return werr
+	}
 	m.mu.Lock()
 	if m.loggedOut || m.cookies == nil {
 		m.mu.Unlock()
@@ -462,6 +518,7 @@ func (m *Messenger) start(ctx context.Context) *WireError {
 	m.e2eeMu.Unlock()
 	go m.e2eeSupervisor(runCtx)
 	go m.sessionRotationLoop(runCtx)
+	m.revisitStoredPlaceholderChats(p.StoredChats)
 	return nil
 }
 
@@ -715,9 +772,16 @@ func jidForThread(key int64) waTypes.JID {
 // parseChatID splits a host-facing chat id into its thread key or WhatsApp JID.
 func parseChatID(id string) (key int64, jid waTypes.JID, isE2EE bool, err error) {
 	if strings.HasPrefix(id, "e2ee:") {
-		jid, err = waTypes.ParseJID(strings.TrimPrefix(id, "e2ee:"))
+		raw := strings.TrimPrefix(id, "e2ee:")
+		if strings.TrimSpace(raw) == "" {
+			return 0, waTypes.EmptyJID, true, fmt.Errorf("invalid e2ee chat id %q: empty JID", id)
+		}
+		jid, err = waTypes.ParseJID(raw)
 		if err != nil {
 			return 0, waTypes.EmptyJID, true, fmt.Errorf("invalid e2ee chat id %q: %w", id, err)
+		}
+		if jid.IsEmpty() || jid.User == "" || jid.Server == "" {
+			return 0, waTypes.EmptyJID, true, fmt.Errorf("invalid e2ee chat id %q: incomplete JID", id)
 		}
 		return 0, jid, true, nil
 	}
@@ -766,18 +830,20 @@ func (m *Messenger) chatForThreadLocked(t *threadInfo) RemoteChat {
 	if picture != "" {
 		avatar = &MediaRef{RemoteRef: picture, Mime: "image/jpeg"}
 	}
-	pinned, pinOrder := m.pinOrderLocked(t.chatID())
+	chatID := t.chatID()
+	pinned, pinOrder := m.pinOrderLocked(chatID)
 	return RemoteChat{
-		RemoteChatID:   t.chatID(),
-		Kind:           chatKind(t.Type),
-		Title:          title,
-		Avatar:         avatar,
-		LastActivityAt: t.LastActivityMs,
-		UnreadCount:    uint32(max(t.UnreadCount, 0)),
-		IsPinned:       pinned,
-		PinOrder:       pinOrder,
-		IsArchived:     strings.Contains(strings.ToLower(t.Folder), "archived"),
-		IsMuted:        t.MuteExpireMs > time.Now().UnixMilli(),
+		RemoteChatID:     chatID,
+		Kind:             chatKind(t.Type),
+		Title:            title,
+		Avatar:           avatar,
+		LastActivityAt:   t.LastActivityMs,
+		UnreadCount:      uint32(max(t.UnreadCount, 0)),
+		IsPinned:         pinned,
+		PinOrder:         pinOrder,
+		IsArchived:       strings.Contains(strings.ToLower(t.Folder), "archived"),
+		IsMuted:          t.MuteExpireMs > time.Now().UnixMilli(),
+		StickersAsPhotos: !strings.HasPrefix(chatID, "e2ee:"),
 	}
 }
 
@@ -1039,6 +1105,7 @@ func (m *Messenger) applyTable(ctx context.Context, tbl *table.LSTable) {
 		}
 	}
 	m.applyThreadTableLocked(tbl)
+	emittedChatIDs := make(map[string]bool)
 	for key := range touched {
 		t := m.threads[key]
 		if t == nil {
@@ -1047,6 +1114,7 @@ func (m *Messenger) applyTable(ctx context.Context, tbl *table.LSTable) {
 		chat := m.chatForThreadLocked(t)
 		if before[key] != chatSnapshot(chat) {
 			events = append(events, NewChatUpsertedEvent(chat))
+			emittedChatIDs[chat.RemoteChatID] = true
 		}
 		if id, ok := m.missingContactIDLocked(t); ok {
 			missing = append(missing, id)
@@ -1060,9 +1128,27 @@ func (m *Messenger) applyTable(ctx context.Context, tbl *table.LSTable) {
 		chat := m.chatForThreadLocked(t)
 		if prev != chatSnapshot(chat) {
 			events = append(events, NewChatUpsertedEvent(chat))
+			emittedChatIDs[chat.RemoteChatID] = true
 		}
 		if cid, ok := m.missingContactIDLocked(t); ok {
 			missing = append(missing, cid)
+		}
+	}
+	if emitting && len(m.pendingRepairs) > 0 {
+		var resolvedIDs []string
+		for id, repair := range m.pendingRepairs {
+			if touched[repair.thread.Key] && m.contacts[repair.thread.Key].Name != "" {
+				resolvedIDs = append(resolvedIDs, id)
+			}
+		}
+		slices.Sort(resolvedIDs)
+		for _, id := range resolvedIDs {
+			repair := m.pendingRepairs[id]
+			delete(m.pendingRepairs, id)
+			if !emittedChatIDs[id] {
+				events = append(events, NewChatUpsertedEvent(m.chatForPendingRepairLocked(repair)))
+				emittedChatIDs[id] = true
+			}
 		}
 	}
 	for _, row := range tbl.LSDeleteThread {

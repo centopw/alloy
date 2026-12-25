@@ -24,7 +24,7 @@ use tokio::sync::{Mutex, mpsc::Sender, oneshot};
 use tokio::task::AbortHandle;
 use tokio::time::{sleep, timeout};
 
-use crate::config::SidecarConfig;
+use crate::config::{SidecarConfig, StoredChat};
 use crate::process::{self, Launched, LineRead, MAX_LINE_BYTES};
 
 /// Events the sidecar emits before the host calls `start` are kept for the first `start` call.
@@ -102,6 +102,10 @@ struct State {
     /// Set by [`Runtime::logout`]: the account is signed out, so every data call is rejected with
     /// `Unauthorized` instead of relaunching a process with no session to restore.
     logged_out: bool,
+    /// Host-stored chats whose placeholder title still needs to be revisited on `start`. Entries
+    /// are dropped as soon as a `chat_upserted` event supplies a real title so crash replays and
+    /// reconnects do not re-send already-repaired chats.
+    stored_chats: Vec<StoredChat>,
     restarts: VecDeque<Instant>,
     /// Bumped whenever supervision is replaced or cancelled (`disconnect`, `stop`, `start`), so a
     /// sleeping `restart_loop` from an earlier outage cannot touch a newer process.
@@ -185,6 +189,7 @@ impl Default for State {
             data_ready: true,
             lifecycle_epoch: 0,
             logged_out: false,
+            stored_chats: Vec::new(),
             restarts: VecDeque::new(),
             supervisor_epoch: 0,
             supervisor_abort: None,
@@ -220,11 +225,15 @@ impl Runtime {
             network: launched.network,
             capabilities: launched.capabilities.clone(),
         };
+        let stored_chats = config.stored_chats.clone();
         let runtime = Arc::new(Self {
             config,
             identity,
             launches: Mutex::new(()),
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State {
+                stored_chats,
+                ..State::default()
+            }),
         });
         runtime.install(launched).await;
         Ok(runtime)
@@ -422,8 +431,21 @@ impl Runtime {
                 Ok(())
             }
             Frame::Event { event } => {
-                if let ConnectorEvent::SessionUpdated { session } = &event {
-                    self.state.lock().await.session = Some(session.clone());
+                match &event {
+                    ConnectorEvent::SessionUpdated { session } => {
+                        self.state.lock().await.session = Some(session.clone());
+                    }
+                    ConnectorEvent::ChatUpserted { chat }
+                        if !is_unresolved_e2ee_title(&chat.remote_chat_id, &chat.title) =>
+                    {
+                        let mut state = self.state.lock().await;
+                        if !state.stored_chats.is_empty() {
+                            state
+                                .stored_chats
+                                .retain(|stored| stored.remote_chat_id != chat.remote_chat_id);
+                        }
+                    }
+                    _ => {}
                 }
                 self.deliver(event).await;
                 Ok(())
@@ -712,7 +734,11 @@ impl Runtime {
             self.mark_session_restored(generation).await;
         }
         if started {
-            self.request("start", json!({})).await?;
+            let params = {
+                let state = self.state.lock().await;
+                start_params(&state.stored_chats)
+            };
+            self.request("start", params).await?;
         }
         self.mark_data_ready(generation, lifecycle_epoch).await;
         Ok(())
@@ -755,12 +781,13 @@ impl Runtime {
             self.mark_session_restored(generation).await;
         }
 
-        let queued = {
+        let (queued, start_payload) = {
             let mut state = self.state.lock().await;
             state.event_sender = Some(events.clone());
             state.started = true;
             state.auto_restart = true;
-            std::mem::take(&mut state.queued_events)
+            let params = start_params(&state.stored_chats);
+            (std::mem::take(&mut state.queued_events), params)
         };
         for event in queued {
             if events.send(event).await.is_err() {
@@ -768,7 +795,7 @@ impl Runtime {
             }
         }
 
-        if let Err(error) = self.request("start", json!({})).await {
+        if let Err(error) = self.request("start", start_payload).await {
             let mut state = self.state.lock().await;
             state.started = false;
             state.event_sender = None;
@@ -840,7 +867,9 @@ impl Runtime {
     /// nothing when it does. There is no remote state to revoke, so the sign-out is local teardown.
     pub(crate) async fn logout(self: &Arc<Self>) -> Result<(), ConnectorError> {
         let result = self.stop().await;
-        self.state.lock().await.logged_out = true;
+        let mut state = self.state.lock().await;
+        state.logged_out = true;
+        state.stored_chats.clear();
         result
     }
 
@@ -1086,6 +1115,32 @@ fn check_call_allowed(state: &State, method: &str) -> Result<(), ConnectorError>
     Ok(())
 }
 
+/// Builds the JSON params object for `start`. Empty hints keep the wire payload `{}` so older
+/// sidecars and normal startups see no change.
+fn start_params(stored_chats: &[StoredChat]) -> Value {
+    if stored_chats.is_empty() {
+        json!({})
+    } else {
+        json!({ "stored_chats": stored_chats })
+    }
+}
+
+/// Reports whether `title` is still unresolved (Meta's `"username"` placeholder, blank, or the
+/// numeric user id fallback of an `e2ee:<id>@...` chat).
+fn is_unresolved_e2ee_title(remote_chat_id: &str, title: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("username") {
+        return true;
+    }
+    if let Some(rest) = remote_chat_id.strip_prefix("e2ee:") {
+        let user = rest.split('@').next().unwrap_or(rest);
+        if !user.is_empty() && trimmed == user {
+            return true;
+        }
+    }
+    false
+}
+
 /// Writes one frame, serialised with every other writer through the stdin mutex.
 async fn write_frame(writer: &Mutex<ChildStdin>, frame: &Frame) -> std::io::Result<()> {
     let line = encode_frame(frame);
@@ -1188,5 +1243,58 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
+    }
+
+    #[test]
+    fn start_params_omits_stored_chats_when_empty_and_serializes_when_present() {
+        assert_eq!(start_params(&[]), json!({}));
+
+        let chats = vec![StoredChat {
+            remote_chat_id: "e2ee:100025429052999@msgr".to_string(),
+            kind: alloy_connector::ChatKind::Direct,
+            title: "username".to_string(),
+            last_activity_at: 1_765_742_880_000,
+            unread_count: 2,
+            is_pinned: true,
+            pin_order: Some(0),
+            is_archived: false,
+            is_muted: true,
+        }];
+        assert_eq!(
+            start_params(&chats),
+            json!({
+                "stored_chats": [{
+                    "remote_chat_id": "e2ee:100025429052999@msgr",
+                    "kind": "direct",
+                    "title": "username",
+                    "last_activity_at": 1_765_742_880_000_i64,
+                    "unread_count": 2,
+                    "is_pinned": true,
+                    "pin_order": 0,
+                    "is_muted": true,
+                }]
+            })
+        );
+    }
+
+    #[test]
+    fn unresolved_e2ee_title_detects_placeholder_and_numeric_fallback() {
+        assert!(is_unresolved_e2ee_title(
+            "e2ee:100025429052999@msgr",
+            "username"
+        ));
+        assert!(is_unresolved_e2ee_title(
+            "e2ee:100025429052999@msgr",
+            "  UserName "
+        ));
+        assert!(is_unresolved_e2ee_title(
+            "e2ee:100025429052999@msgr",
+            "100025429052999"
+        ));
+        assert!(is_unresolved_e2ee_title("e2ee:100025429052999@msgr", "   "));
+        assert!(!is_unresolved_e2ee_title(
+            "e2ee:100025429052999@msgr",
+            "Bùi Huỳnh Như"
+        ));
     }
 }

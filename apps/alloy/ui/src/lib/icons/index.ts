@@ -91,3 +91,8 @@ export { UserMinus } from '@lucide/svelte';
 export { CircleAlert } from '@lucide/svelte';
 export { BatteryCharging } from '@lucide/svelte';
 export { CircleCheck } from '@lucide/svelte';
+export { List } from '@lucide/svelte';
+export { ListIndentDecrease } from '@lucide/svelte';
+export { ListIndentIncrease } from '@lucide/svelte';
+export { ListOrdered } from '@lucide/svelte';
+export { Maximize2 } from '@lucide/svelte';

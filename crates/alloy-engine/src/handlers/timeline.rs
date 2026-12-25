@@ -39,8 +39,13 @@ impl GroupHandler for TimelineHandler {
     ) -> Result<EngineResponse, EngineError> {
         let name = command_name(&cmd);
         match cmd {
-            EngineCommand::SubscribeTimeline { room_id } => {
-                let subscription_id = projection::subscribe_timeline(ctx, &room_id).await?;
+            EngineCommand::SubscribeTimeline {
+                room_id,
+                oldest_event_id,
+            } => {
+                let subscription_id =
+                    projection::subscribe_timeline_with(ctx, &room_id, oldest_event_id, None)
+                        .await?;
                 Ok(EngineResponse::TimelineSubscribed { subscription_id })
             }
             EngineCommand::CloseTimeline { room_id } => {
@@ -134,6 +139,8 @@ async fn send_text(
             reply_to,
             txn_id,
             attachment: None,
+            sticker: None,
+            media_id: None,
         },
     )
     .await?;
@@ -502,7 +509,7 @@ async fn mark_read(
     let message = support::message_in_chat(ctx, &chat.chat_id, event_id).await?;
     support::remote_id(&message)?;
     ctx.store
-        .set_unread(&chat.chat_id, 0, 0)
+        .mark_read_through(&chat.chat_id, &message.message_id)
         .await
         .map_err(map_store)?;
     support::enqueue_op(

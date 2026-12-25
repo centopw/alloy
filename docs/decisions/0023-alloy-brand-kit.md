@@ -17,7 +17,7 @@ tags: [adr, design, ui, brand, theme, typography]
 
 # 0023: Alloy brand kit v1.0 visual identity, flat opaque surfaces, and typography
 
-- Status: accepted (2026-12-10)
+- Status: accepted (2026-12-10); its hairline pane separators and the flush geometry it kept from 0014 are superseded by 0025, which also replaces its control/card radii (10/16px) with a 12/20px scale; the brand kit, flat opaque material and type stand.
 - Date: 2026-12-10
 - Supersedes: ADR 0014's material model (chromatic aurora, noise grain, translucent glass panes, `backdrop-filter` blur) and visual token values (palette, type scale, radii, motion timings, icon stroke).
 - Source: Alloy Production Brand Kit v1.0 (`01_Brand_Guide/Alloy_Complete_Brand_Guide.pdf`, `06_Design_System/tokens.json`, `06_Design_System/contrast.json`, `05_Product_UI/unified-inbox-desktop.png`, `05_Product_UI/interface-components.png`).
@@ -48,14 +48,14 @@ Built-in themes `alloy-light`, `alloy-dark`, and `alloy-amoled` are retuned in `
 
 - **Fonts**: Bundle `Inter` (`@fontsource-variable/inter`, OFL) for UI and `JetBrains Mono` (`@fontsource-variable/jetbrains-mono`, OFL) for technical labels and code locally via Vite. No network font requests.
 - **Type scale**: Relative `rem` scale over 16px root baseline matching the brand scale while keeping `prefs.fontScale` proportional: caption `12px` (`xs`), `13px` (`sm`), body-small `14px` (`base`), body `16px` (`lg`), H3 `20px` (`xl`), H2 `28px` (`xxl`); chrome uses title `15px` (brand label), row `13px`, preview/meta `12px`; heading line-height `1.15`, body line-height `1.5`.
-- **Radii**: Small `6px` (`radii.sm`, bubble tail), control `10px` (`radii.md`/`lg`, nested bubble card, controls), card/bubble/shell `16px` (`radii.xl`/`2xl`, bubbles, floating shells), pill `9999px` (`radii.full`).
+- **Radii**: Small `6px` (`radii.sm`, bubble tail), control `10px` (`radii.md`/`lg`, nested bubble card, controls), card/bubble/shell `16px` (`radii.xl`/`2xl`, bubbles, floating shells), pill `9999px` (`radii.full`). *Superseded by 0025: control and nested card `12px`, card and bubble `20px`; the small and pill steps stand.*
 - **Spacing**: 4px grid (`--alloy-spacing-scale-1..8`: 4, 8, 12, 16, 20, 24, 32, 40px).
 - **Motion**: `120ms` fast, `180ms` normal, `240ms` slow; `0ms` under `prefers-reduced-motion` or `data-reduced-motion="true"`.
 - **Iconography**: Lucide icons render at `1.75px` stroke width (`--alloy-icon-stroke-width: 1.75`) with round caps and round joins.
 
 ### 4. Source identification and message states
 
-- **Source identification**: Connected networks stay identifiable without replacing Alloy branding. Telegram (`#269BD0` dot, `#17678F` light / `#5CBCE8` dark text) and Messenger (`#E87776` dot, `#A83B3A` light / `#F29A99` dark text) are rendered as a coloured dot paired with the platform name in the chat header, sidebar scope pills, and settings — never colour alone.
+- **Source identification**: Connected networks stay identifiable without replacing Alloy branding. Telegram (`#269BD0` dot, `#17678F` light / `#5CBCE8` dark text) and Messenger (`#0866FF` Facebook Blue dot, `#0464FF` light / `#3C87FF` dark text, per Meta's February 2025 Messenger icon guidance) are rendered as a coloured dot paired with the platform name in the chat header, sidebar scope pills, and settings — never colour alone.
 - **Message states**: Draft, Sending, Failed (with Retry/Discard), and Sent use plain words paired with mode-adapted semantic tints (`color.status.{draft_bg,sending_bg,failed_bg,sent_bg}`), never colour alone.
 
 ### 5. Additive schema and ADR 0015 contrast extensions

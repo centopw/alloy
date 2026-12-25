@@ -56,15 +56,8 @@ function offsetDelta(origPos: number, origLineStart: number, deleted: number, in
   return inserted - deleted;
 }
 
-/**
- * Indents or outdents every list line touched by `start`..`end` by one level (2 spaces).
- *
- * Returns `null` when no line changes — either no touched line is a list item, or `direction` is
- * `'outdent'` and every touched list line is already at level 0. Callers let the key fall through
- * to normal focus movement in that case, avoiding a keyboard trap when the caret sits on a level-0
- * list item. Mixed selections with at least one indented list line still outdent.
- */
-export function indentListLines(
+/** Edit all touched lines. Return null when Shift+Tab should move focus backwards. */
+export function indentLines(
   text: string,
   start: number,
   end: number,
@@ -73,7 +66,7 @@ export function indentListLines(
   const from = Math.max(0, Math.min(start, end));
   const to = Math.min(text.length, Math.max(start, end));
 
-  const blockStart = text.lastIndexOf('\n', from - 1) + 1;
+  const blockStart = from === 0 ? 0 : text.lastIndexOf('\n', from - 1) + 1;
   // A selection ending right after a newline stops on the previous line; it does not touch the next line.
   const blockEnd =
     to > from && text[to - 1] === '\n'
@@ -92,8 +85,6 @@ export function indentListLines(
   const updated = lines.map((line) => {
     const origLineStart = cursor;
     cursor += line.length + 1; // +1 for the '\n' separator
-    const parsed = parseListLine(line);
-    if (!parsed) return line;
 
     if (direction === 'indent') {
       changed = true;
@@ -102,7 +93,7 @@ export function indentListLines(
       return LIST_INDENT + line;
     }
 
-    const remove = Math.min(parsed.indent.length, LIST_INDENT.length);
+    const remove = line.startsWith(LIST_INDENT) ? LIST_INDENT.length : line.startsWith(' ') ? 1 : 0;
     if (remove === 0) return line;
     changed = true;
     deltaFrom += offsetDelta(from, origLineStart, remove, 0);

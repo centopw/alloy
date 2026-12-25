@@ -49,7 +49,7 @@
     {#each targets as room (room.id)}
       {@const state = forwardStore.results[room.id]}
       <li class="room">
-        <Avatar userId={room.id} displayName={roomTitle(room)} src={avatars[room.id] ?? null} size={36} shape={room.is_direct ? 'circle' : 'rounded'} />
+        <Avatar userId={room.id} displayName={roomTitle(room)} src={avatars[room.id] ?? null} size={36} shape="circle" />
         <span class="name">
           {roomTitle(room)}
           {#if typeof state === 'object'}<span class="err" role="alert">{state.error}</span>{/if}

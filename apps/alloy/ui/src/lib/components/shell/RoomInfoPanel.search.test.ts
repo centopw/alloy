@@ -1,12 +1,27 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type { Component } from 'svelte';
 
 const fixture = vi.hoisted(() => ({
+  room: {
+    id: 'r1',
+    network: 'telegram',
+    account_id: 'a1',
+    name: 'Dev Circle',
+    kind: 'group',
+    is_direct: false,
+    muted_until: null as number | null,
+    tags: [] as string[],
+    latest_event: null,
+  },
+  details: null as Record<string, unknown> | null,
   members: [
     { user_id: 'u-report', display_name: 'Report Bot', role: 'member' },
     { user_id: 'u-bob', display_name: 'Bob', role: 'member' },
-  ],
+  ] as Array<{ user_id: string; display_name: string | null; role: string | null }>,
+  media: [] as Array<Record<string, unknown>>,
   files: [
     {
       event_id: 'f1',
@@ -18,7 +33,7 @@ const fixture = vi.hoisted(() => ({
       source: null,
       urls: [],
     },
-  ],
+  ] as Array<Record<string, unknown>>,
   links: [
     {
       event_id: 'l1',
@@ -30,9 +45,10 @@ const fixture = vi.hoisted(() => ({
       source: null,
       urls: ['https://alloy.example/report'],
     },
-  ],
+  ] as Array<Record<string, unknown>>,
   openProfile: vi.fn(),
   loadMedia: vi.fn(async () => {}),
+  setMuted: vi.fn(async (_roomId: string, _until: number | null) => {}),
 }));
 
 const engine = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -49,7 +65,7 @@ vi.mock('$lib/stores/profileCard.svelte', () => ({
 }));
 vi.mock('$lib/stores/roomInfo.svelte', () => ({
   roomInfo: {
-    details: () => null,
+    details: () => fixture.details,
     note: () => '',
     error: () => null,
     saving: () => false,
@@ -59,9 +75,12 @@ vi.mock('$lib/stores/roomInfo.svelte', () => ({
 }));
 vi.mock('$lib/stores/rooms.svelte', () => ({
   roomsStore: {
-    rooms: [{ id: 'r1', network: 'telegram', account_id: 'a1', latest_event: null }],
+    get rooms() {
+      return [fixture.room];
+    },
     accounts: [],
     active: null,
+    setMuted: fixture.setMuted,
   },
   networkName: () => 'Telegram',
 }));
@@ -76,7 +95,14 @@ vi.mock('$lib/stores/members.svelte', () => ({
 vi.mock('$lib/stores/roomMedia.svelte', () => ({
   roomMedia: {
     view: (_roomId: string, kind: string) => ({
-      items: kind === 'Files' ? fixture.files : kind === 'Links' ? fixture.links : [],
+      items:
+        kind === 'Media'
+          ? fixture.media
+          : kind === 'Files'
+            ? fixture.files
+            : kind === 'Links'
+              ? fixture.links
+              : [],
       loading: false,
       done: true,
       error: null,
@@ -166,6 +192,48 @@ describe('RoomInfoPanel search', () => {
     engine.invoke.mockReset();
     fixture.openProfile.mockReset();
     fixture.loadMedia.mockClear();
+    fixture.setMuted.mockClear();
+    fixture.details = null;
+    fixture.room = {
+      id: 'r1',
+      network: 'telegram',
+      account_id: 'a1',
+      name: 'Dev Circle',
+      kind: 'group',
+      is_direct: false,
+      muted_until: null,
+      tags: [],
+      latest_event: null,
+    };
+    fixture.members = [
+      { user_id: 'u-report', display_name: 'Report Bot', role: 'member' },
+      { user_id: 'u-bob', display_name: 'Bob', role: 'member' },
+    ];
+    fixture.media = [];
+    fixture.files = [
+      {
+        event_id: 'f1',
+        kind: 'file',
+        body: 'report.pdf',
+        timestamp_millis: 1,
+        size_bytes: 2048,
+        mime_type: null,
+        source: null,
+        urls: [],
+      },
+    ];
+    fixture.links = [
+      {
+        event_id: 'l1',
+        kind: 'link',
+        body: 'Alloy report',
+        timestamp_millis: 2,
+        size_bytes: null,
+        mime_type: null,
+        source: null,
+        urls: ['https://alloy.example/report'],
+      },
+    ];
     timeline.roomId = 'r1';
     timeline.items = [];
     engine.invoke.mockImplementation(async ({ action }: { action: string }) => {
@@ -346,5 +414,252 @@ describe('RoomInfoPanel search', () => {
     message?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     flushSync();
     expect(document.activeElement).toBe(shared);
+  });
+});
+
+describe('RoomInfoPanel Copper Fluent cards & real-use conditions', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      }
+    );
+    engine.invoke.mockReset();
+    fixture.openProfile.mockReset();
+    fixture.loadMedia.mockClear();
+    fixture.setMuted.mockClear();
+    fixture.details = null;
+    fixture.room = {
+      id: 'r1',
+      network: 'telegram',
+      account_id: 'a1',
+      name: 'Dev Circle',
+      kind: 'group',
+      is_direct: false,
+      muted_until: null,
+      tags: [],
+      latest_event: null,
+    };
+    fixture.members = [
+      { user_id: 'u-1', display_name: 'Alice', role: 'owner' },
+      { user_id: 'u-2', display_name: 'Bob', role: 'member' },
+    ];
+    fixture.media = [];
+    fixture.files = [];
+    fixture.links = [];
+  });
+
+  afterEach(() => {
+    if (mounted) unmount(mounted.app);
+    mounted = null;
+    roomSearch.clear();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('omits empty coloured media and file cards and keeps direct chats free of members cards', () => {
+    fixture.room = { ...fixture.room, is_direct: true, kind: 'direct', name: 'Lena Fischer' };
+    const { target } = renderOnce();
+
+    expect(target.querySelector('.card--identity')).not.toBeNull();
+    expect(target.querySelector('.card--media')).toBeNull();
+    expect(target.querySelector('.card--files')).toBeNull();
+    expect(target.querySelector('.card--members')).toBeNull();
+    expect(tabNames(target)).toEqual([
+      t('room-info-panel-details'),
+      t('room-info-panel-shared'),
+    ]);
+  });
+
+  it('draws the identity avatar as a circle, groups included, like the chat header', () => {
+    const { target } = renderOnce();
+
+    expect(target.querySelector('.card--identity .alloy-avatar')?.getAttribute('data-shape')).toBe(
+      'circle'
+    );
+  });
+
+  it('renders a plain card rather than a coloured card when a shared sub-view is empty', () => {
+    const { target } = renderOnce({ initialTab: 'media' });
+    expect(target.querySelector('.card--media')).toBeNull();
+    expect(target.querySelector('.card--plain')).not.toBeNull();
+    expect(target.textContent).toContain(t('room-info-panel-no-shared-media-yet'));
+  });
+
+  it('paginates a 5,000-member group cleanly and searches all 5,000 members', async () => {
+    fixture.members = Array.from({ length: 5000 }, (_, i) => ({
+      user_id: `u-${i}`,
+      display_name: i === 4999 ? 'Zara Needle' : `Member ${i}`,
+      role: i === 0 ? 'owner' : null,
+    }));
+    fixture.details = {
+      room_id: 'r1',
+      account_id: 'a1',
+      network: 'telegram',
+      name: 'Massive Group',
+      avatar: null,
+      kind: 'group',
+      is_direct: false,
+      member_count: 5000,
+      note: null,
+      capabilities: {},
+    };
+
+    const { target } = renderOnce();
+    // Overview shows preview of 5 members and formatted total count.
+    expect(target.querySelectorAll('.card--members .member')).toHaveLength(5);
+    expect(target.querySelector('.card--members .card-count')?.textContent?.trim()).toBe(
+      (5000).toLocaleString()
+    );
+
+    // Members tab bounds DOM to first 100 rows and offers Load more.
+    const membersTab = [...target.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+      (el) => el.textContent?.trim() === t('room-info-panel-members-2')
+    );
+    membersTab!.click();
+    flushSync();
+    expect(target.querySelectorAll('.member')).toHaveLength(100);
+
+    const loadMore = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+      (el) => el.textContent?.trim() === t('room-info-panel-load-more')
+    );
+    expect(loadMore).toBeTruthy();
+    loadMore!.click();
+    flushSync();
+    expect(target.querySelectorAll('.member')).toHaveLength(200);
+
+    // Searching still finds member #4999.
+    engine.invoke.mockResolvedValue({ type: 'RoomSearchResults', payload: { hits: [] } });
+    await type(target, 'Zara Needle');
+    expect(section(target, t('room-info-panel-search-people'))?.textContent).toContain(
+      'Zara Needle'
+    );
+  });
+
+  it('handles 300-character unspaced and RTL room and member names with dir="auto"', () => {
+    const longName = 'A'.repeat(300);
+    const rtlName = 'مجموعة العمل الهندسي للتطوير السريع للمحادثات الفورية';
+    fixture.room = { ...fixture.room, name: `${longName} ${rtlName}` };
+    fixture.members = [{ user_id: 'u-rtl', display_name: rtlName, role: 'admin' }];
+
+    const { target } = renderOnce();
+    const heading = target.querySelector<HTMLElement>('.identity-name');
+    expect(heading?.getAttribute('dir')).toBe('auto');
+    expect(heading?.textContent).toContain(longName);
+    expect(heading?.textContent).toContain(rtlName);
+
+    const memberName = target.querySelector<HTMLElement>('.member-name');
+    expect(memberName?.getAttribute('dir')).toBe('auto');
+    expect(memberName?.textContent?.trim()).toBe(rtlName);
+  });
+
+  it('falls back to a kind icon when a media thumbnail fails to fetch or fails to decode', async () => {
+    fixture.media = [
+      {
+        event_id: 'm-ipc-fail',
+        kind: 'image',
+        body: 'broken-ipc.jpg',
+        timestamp_millis: 1000,
+        size_bytes: 1024,
+        mime_type: 'image/jpeg',
+        source: { media_id: 'bad-1' },
+        urls: [],
+      },
+      {
+        event_id: 'm-img-fail',
+        kind: 'image',
+        body: 'corrupt-img.jpg',
+        timestamp_millis: 2000,
+        size_bytes: 2048,
+        mime_type: 'image/jpeg',
+        source: { media_id: 'bad-2' },
+        urls: [],
+      },
+    ];
+    engine.invoke.mockImplementation(async ({ params }: { params?: { source?: { media_id: string } } }) => {
+      if (params?.source?.media_id === 'bad-1') throw new Error('network dropped');
+      return { type: 'Media', payload: { path: 'data:image/jpeg;base64,corrupt' } };
+    });
+
+    const { target } = renderOnce();
+    await settle();
+    flushSync();
+
+    // Sky card renders because media items exist.
+    expect(target.querySelector('.card--media')).not.toBeNull();
+    // IPC-failed tile shows icon placeholder, not <img>.
+    const tiles = [...target.querySelectorAll<HTMLButtonElement>('.card--media .tile')];
+    expect(tiles).toHaveLength(2);
+    expect(tiles[0].querySelector('img')).toBeNull();
+    expect(tiles[0].querySelector('.tile-icon')).not.toBeNull();
+
+    // Second tile got a URL; dispatching error replaces broken <img> with .tile-icon.
+    const img = tiles[1].querySelector<HTMLImageElement>('img');
+    expect(img).not.toBeNull();
+    img!.dispatchEvent(new Event('error'));
+    flushSync();
+    expect(tiles[1].querySelector('img')).toBeNull();
+    expect(tiles[1].querySelector('.tile-icon')).not.toBeNull();
+  });
+
+  it('keeps a pastel tinted hover on tiles instead of a neutral grey wash', () => {
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/lib/components/shell/RoomInfoPanel.svelte'),
+      'utf8'
+    );
+
+    // `.card--media .tile` (tint) and `.tile:hover` (grey) are both (0,2,0), so declaration order
+    // decides: the pastel cards need their own hover rule, after the generic one, or a grey box
+    // flashes on the sky and coral cards in every theme.
+    const grey = source.indexOf('.tile:hover {\n      background: var(--alloy-color-surface-hover);');
+    expect(grey, 'generic tile hover').toBeGreaterThanOrEqual(0);
+    const sky = source.indexOf(
+      '.card--media .tile:hover {\n      background: color-mix(in srgb, var(--alloy-tint-sky-text) 6%, var(--alloy-tint-sky-control));'
+    );
+    const coral = source.indexOf(
+      '.card--files .tile:hover {\n      background: color-mix(in srgb, var(--alloy-tint-coral-text) 6%, var(--alloy-tint-coral-control));'
+    );
+    expect(sky, 'sky tile hover').toBeGreaterThan(grey);
+    expect(coral, 'coral tile hover').toBeGreaterThan(grey);
+    // Pressing a tile has to keep the same tint as hovering it, for the same reason.
+    expect(source).toMatch(
+      /\.card--media \.tile:active \{\s*background: color-mix\(in srgb, var\(--alloy-tint-sky-text\) 6%, var\(--alloy-tint-sky-control\)\);/
+    );
+    expect(source).toMatch(
+      /\.card--files \.tile:active \{\s*background: color-mix\(in srgb, var\(--alloy-tint-coral-text\) 6%, var\(--alloy-tint-coral-control\)\);/
+    );
+    const greyActive = source.indexOf('.file-row:active {\n    background: var(--alloy-color-surface-hover);');
+    expect(source.indexOf('.card--media .tile:active {')).toBeGreaterThan(greyActive);
+    expect(source.indexOf('.card--files .tile:active {')).toBeGreaterThan(greyActive);
+  });
+
+  it('keeps the panel canvas and padding on phones only, not desktop touchscreens', () => {
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/lib/components/shell/RoomInfoPanel.svelte'),
+      'utf8'
+    );
+    // A desktop touchscreen (>= 900px) is still a side column: it must not gain the phone's canvas
+    // background and double gutter on top of the shell grid.
+    expect(source).not.toMatch(
+      /@media \(max-width: 899px\), \(pointer: coarse\) \{\s*\.panel \{\s*background: var\(--alloy-shell-canvas\);/
+    );
+    expect(source).toMatch(
+      /@media \(max-width: 899px\) \{\s*\.panel \{\s*background: var\(--alloy-shell-canvas\);\s*padding: var\(--alloy-shell-gap\);/
+    );
+  });
+
+  it('toggles notifications mute from the identity card switch', () => {
+    const { target } = renderOnce();
+    const sw = target.querySelector<HTMLButtonElement>('.card--identity [role="switch"]');
+    expect(sw).not.toBeNull();
+    expect(sw?.getAttribute('aria-checked')).toBe('false');
+    sw!.click();
+    flushSync();
+    expect(fixture.setMuted).toHaveBeenCalledTimes(1);
+    expect(fixture.setMuted.mock.calls[0][0]).toBe('r1');
+    expect(fixture.setMuted.mock.calls[0][1]).toBeGreaterThan(0);
   });
 });

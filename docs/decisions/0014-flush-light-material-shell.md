@@ -14,7 +14,7 @@ tags: [adr, design, ui, shell, material]
 
 # 0014: flush, lightly transparent shell and read-first surfaces
 
-- Status: accepted (2026-10-28)
+- Status: accepted (2026-10-28); its shell geometry (flush panes, no outer padding, hairlines between panes, 56px icon rail) and its stacked reply bubble are superseded by 0025; the read-first panels, the scroll engine and the touch-pencil rule stand.
 - Issue: #105 (`type:decision`)
 - Date: 2026-10-28
 - Source: maintainer review of the 0013 conversation restyle. Two findings: the shell still read as
@@ -101,6 +101,8 @@ Chrome uses four sizes with distinct jobs instead of one flat weight
 | `--alloy-letter-spacing-caps` | 0.08em | uppercase section headings |
 
 ### 4. Stacked reply bubble
+
+*Superseded by 0025: a quote is now the bubble's first band, one surface, never a second bubble above the reply; `modern` and `irc` keep the inline quote.*
 
 In the bubble layout a quoted message is **its own bubble above the reply**, not a panel inside it
 (`ReplyQuote.svelte` `stacked`). The two bubbles sit flush — their two 1px edges read as one seam —

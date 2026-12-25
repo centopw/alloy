@@ -9,6 +9,9 @@
   "extends": "alloy-dark",
   "tokens": {
     "color": {
+      "source": {
+        "messenger_text": "#3180ff"
+      },
       "surface": {
         "canvas": "#0b132b",
         "subtle": "#1c2541",
@@ -29,8 +32,8 @@
         "primary": "#0077b6",
         "secondary": "#38bdf8",
         "subtle": "#0c4a6e",
-        "hover": "#0369a1",
-        "fill": "#0077b6"
+        "hover": "#036399",
+        "fill": "#036399"
       },
       "status": {
         "online": "#34d399",

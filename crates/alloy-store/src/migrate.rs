@@ -11,7 +11,7 @@ use crate::error::StoreError;
 use crate::model::now_ms;
 
 /// Highest schema version this binary knows how to produce.
-pub const CURRENT_SCHEMA_VERSION: u32 = 9;
+pub const CURRENT_SCHEMA_VERSION: u32 = 10;
 
 struct Migration {
     version: u32,
@@ -72,6 +72,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 9,
         name: "0009_participant_username",
         sql: include_str!("../migrations/0009_participant_username.sql"),
+    },
+    Migration {
+        version: 10,
+        name: "0010_stickers",
+        sql: include_str!("../migrations/0010_stickers.sql"),
     },
 ];
 
@@ -239,6 +244,30 @@ mod tests {
     }
 
     #[test]
+    fn stickers_upgrade_preserves_existing_rows() {
+        let mut conn = at_version(9);
+        seed(&conn);
+        conn.execute(
+            "INSERT INTO media(media_id, account_id, remote_ref) VALUES ('m', 'a1', 'ref')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(migrate(&mut conn).unwrap(), 10);
+        assert_eq!(migrate(&mut conn).unwrap(), 10);
+        let flags: (bool,Option<String>) = conn.query_row("SELECT stickers_as_photos, catalogue_sticker_id FROM chats JOIN media USING(account_id) WHERE chat_id='c1' AND remote_ref='ref'", [], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
+        assert_eq!(flags, (false, None));
+        assert_eq!(
+            conn.query_row(
+                "SELECT body FROM messages WHERE message_id='m1' AND chat_id='c1'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "before the index"
+        );
+    }
+
+    #[test]
     fn existing_participants_have_no_username_after_upgrade() {
         let mut conn = at_version(8);
         seed(&conn);
@@ -355,6 +384,10 @@ mod tests {
         (
             "0009_participant_username",
             "366b5217c5be16c4f64d39d0111d0ab3e2a4dd93fee1e5d24f86e432ce881863",
+        ),
+        (
+            "0010_stickers",
+            "0e869970de444cc129cdcc322b91a8528277a454bcff2f1671a018e02488f328",
         ),
     ];
 

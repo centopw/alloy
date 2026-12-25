@@ -115,6 +115,7 @@ async fn login(engine: &AppEngine) -> Account {
 
 fn media(remote_ref: &str, mime: &str) -> MediaRef {
     MediaRef {
+        catalogue_sticker_id: None,
         remote_ref: remote_ref.to_string(),
         mime: mime.to_string(),
         size_bytes: None,
@@ -316,6 +317,128 @@ async fn a_thumbnail_request_without_a_preview_falls_back_to_the_full_file() {
     );
 }
 
+async fn cached_image(
+    h: &Harness,
+    mime: &str,
+    extension: &str,
+    preview: bool,
+) -> (String, PathBuf) {
+    let account = login(&h.engine).await;
+    let row = receive_media(h, &account.id.0, "photo", media("photo", mime)).await;
+    std::fs::create_dir_all(h.media_dir()).unwrap();
+    let id = row.media_id;
+    let path = h.media_dir().join(format!("{id}.{extension}"));
+    let stored = Some(path.to_string_lossy().into_owned());
+    let store = &h.engine.context().store;
+    if preview {
+        store
+            .set_media_thumbnail_path(&id, stored, Some(mime.into()))
+            .await
+            .unwrap();
+    } else {
+        store
+            .set_media_local_path(&id, stored, None, None)
+            .await
+            .unwrap();
+    }
+    (id, path)
+}
+
+#[tokio::test]
+async fn a_missing_preview_generates_an_upright_thumbnail_and_preserves_the_full_jpeg() {
+    use image::ImageEncoder;
+    let h = Harness::new();
+    let (id, full) = cached_image(&h, "image/jpeg", "jpg", false).await;
+    let mut bytes = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
+    // Little-endian TIFF, one SHORT entry for orientation 6 (90 degrees clockwise).
+    encoder
+        .set_exif_metadata(vec![
+            73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+        ])
+        .unwrap();
+    let photo = image::RgbImage::from_fn(1600, 800, |x, _| {
+        image::Rgb([if x < 800 { 255 } else { 0 }, 0, 0])
+    });
+    encoder.encode_image(&photo).unwrap();
+    std::fs::write(&full, &bytes).unwrap();
+    let thumb = get(&h.engine, &id, "thumbnail", None).await.unwrap();
+    assert_eq!(Path::new(&thumb), h.media_dir().join(format!("{id}.t.jpg")));
+    let upright = image::open(&thumb).unwrap().into_rgb8();
+    assert_eq!(upright.dimensions(), (400, 800));
+    assert!(upright.get_pixel(200, 100)[0] > 240);
+    assert!(upright.get_pixel(200, 700)[0] < 15);
+    sweep(h.engine.context()).await.unwrap();
+    let row = h
+        .engine
+        .context()
+        .store
+        .get_media(&id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.thumbnail_path.as_deref(), Some(thumb.as_str()));
+    assert!(Path::new(&thumb).is_file());
+    let file = get(&h.engine, &id, "file", None).await.unwrap();
+    assert_eq!(Path::new(&file), full);
+    assert_eq!(std::fs::read(file).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn an_oversized_cached_preview_is_replaced_in_place() {
+    let h = Harness::new();
+    let (id, path) = cached_image(&h, "image/jpeg", "t.jpg", true).await;
+    image::RgbImage::new(1200, 300).save(&path).unwrap();
+    let thumb = get(&h.engine, &id, "thumbnail", None).await.unwrap();
+    assert_eq!(Path::new(&thumb), path);
+    assert_eq!(image::image_dimensions(path).unwrap(), (800, 200));
+}
+
+#[tokio::test]
+async fn a_small_preview_needs_only_its_header() {
+    let h = Harness::new();
+    let (id, path) = cached_image(&h, "image/png", "t.png", true).await;
+    image::RgbaImage::new(32, 32).save(&path).unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    let pixels = bytes.windows(4).position(|s| s == b"IDAT").unwrap();
+    bytes.truncate(pixels + 4);
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(image::open(&path).is_err());
+    let thumb = get(&h.engine, &id, "thumbnail", None).await.unwrap();
+    assert_eq!(Path::new(&thumb), path);
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn png_and_webp_thumbnails_keep_alpha() {
+    for (mime, ext) in [("image/png", "png"), ("image/webp", "webp")] {
+        let h = Harness::new();
+        let (id, path) = cached_image(&h, mime, ext, false).await;
+        image::RgbaImage::from_pixel(1000, 250, image::Rgba([1, 2, 3, 77]))
+            .save(&path)
+            .unwrap();
+        let thumb = get(&h.engine, &id, "thumbnail", None).await.unwrap();
+        let pixels = image::open(thumb).unwrap().into_rgba8();
+        assert_eq!(pixels.dimensions(), (800, 200));
+        assert_eq!(pixels.get_pixel(0, 0)[3], 77);
+    }
+}
+
+#[tokio::test]
+async fn gif_and_video_fallbacks_keep_the_original_path() {
+    for (mime, ext, data) in [
+        ("image/gif", "gif", b"GIF89a".as_slice()),
+        ("video/mp4", "mp4", b"\0\0\0\x18ftypmp42"),
+    ] {
+        let h = Harness::new();
+        let (id, path) = cached_image(&h, mime, ext, false).await;
+        std::fs::write(&path, data).unwrap();
+        let thumb = get(&h.engine, &id, "thumbnail", None).await.unwrap();
+        assert_eq!(Path::new(&thumb), path);
+        assert_eq!(std::fs::read(path).unwrap(), data);
+    }
+}
+
 #[tokio::test]
 async fn a_file_request_is_unaffected_by_the_kind_field() {
     let harness = Harness::new();
@@ -366,6 +489,51 @@ async fn an_expired_preview_falls_back_to_the_full_file_instead_of_erroring() {
         std::fs::read(&path).expect("read the fallback file"),
         b"fake-media:tg:photo-12:image/jpeg"
     );
+}
+
+#[tokio::test]
+async fn video_poster_is_bounded_by_its_own_format() {
+    let h = Harness::new();
+    let account = login(&h.engine).await;
+    let mut video = media("video", "video/mp4");
+    video.thumbnail = Some(Box::new(media("poster", "image/jpeg")));
+    let row = receive_media(&h, &account.id.0, "video", video).await;
+    let poster = get(&h.engine, &row.media_id, "thumbnail", None)
+        .await
+        .unwrap();
+    image::RgbImage::new(1200, 600).save(&poster).unwrap();
+    let thumb = get(&h.engine, &row.media_id, "thumbnail", None)
+        .await
+        .unwrap();
+    assert_eq!(image::image_dimensions(thumb).unwrap(), (800, 400));
+}
+
+#[tokio::test]
+async fn expired_preview_is_bounded_from_the_cached_full_photo() {
+    let h = Harness::new();
+    let account = login(&h.engine).await;
+    let mut photo = media("photo", "image/jpeg");
+    photo.thumbnail = Some(Box::new(media("expired", "image/jpeg")));
+    let row = receive_media(&h, &account.id.0, "photo", photo).await;
+    let full = get(&h.engine, &row.media_id, "file", None).await.unwrap();
+    image::RgbImage::new(1600, 800).save(&full).unwrap();
+    h.connector()
+        .fail_media_containing(
+            "expired",
+            Some(ConnectorError::Network {
+                message: "expired preview".into(),
+            }),
+        )
+        .await;
+    let thumb = get(&h.engine, &row.media_id, "thumbnail", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        Path::new(&thumb),
+        h.media_dir().join(format!("{}.t.jpg", row.media_id))
+    );
+    assert_eq!(image::image_dimensions(thumb).unwrap(), (800, 400));
+    assert_eq!(image::image_dimensions(full).unwrap(), (1600, 800));
 }
 
 // === Task 10: cache cap and mtime LRU ===
@@ -938,6 +1106,7 @@ async fn an_avatar_is_never_archived() {
     let store = &harness.engine.context().store;
     let avatar_id = store
         .insert_media(NewMedia {
+            catalogue_sticker_id: None,
             account_id: account.id.0.clone(),
             remote_ref: "tg:avatar-1".to_string(),
             mime: Some("image/jpeg".to_string()),
@@ -958,6 +1127,7 @@ async fn an_avatar_is_never_archived() {
         .expect("the chat exists");
     store
         .upsert_chat(alloy_store::ChatUpsert {
+            stickers_as_photos: false,
             account_id: account.id.0.clone(),
             remote_chat_id: CHAT.to_string(),
             kind: chat.kind,

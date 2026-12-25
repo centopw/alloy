@@ -205,6 +205,11 @@
     );
   }
 
+  /** Brief opacity-only fade when switching rooms; never touches layout or scroll anchoring. */
+  let chatEntering = $state(false);
+  let enterTimer: ReturnType<typeof setTimeout> | undefined;
+  let enterRaf: number | undefined;
+
   // Only `roomId` may retrigger this: the store reads/writes its own state while opening.
   $effect(() => {
     const id = roomId;
@@ -213,6 +218,17 @@
       mentionIds = [];
       cancelAnnouncements();
       clearArrivals();
+      clearTimeout(enterTimer);
+      if (enterRaf !== undefined) cancelAnimationFrame(enterRaf);
+      chatEntering = false;
+      enterRaf = requestAnimationFrame(() => {
+        enterRaf = undefined;
+        chatEntering = true;
+        enterTimer = setTimeout(() => {
+          chatEntering = false;
+          enterTimer = undefined;
+        }, 200);
+      });
       // One Timeline serves every room: forget the previous room's rows so the next rows count as an opening.
       anchors = null;
       sticky = false;
@@ -221,6 +237,13 @@
     });
     return () =>
       untrack(() => {
+        clearTimeout(enterTimer);
+        enterTimer = undefined;
+        if (enterRaf !== undefined) {
+          cancelAnimationFrame(enterRaf);
+          enterRaf = undefined;
+        }
+        chatEntering = false;
         cancelAnnouncements();
         clearArrivals();
         void timelineStore.close();
@@ -257,7 +280,12 @@
   }
 
   /** Any wheel, touch or pointer press on the list: the user is in charge of the scroll position from here. */
+  let userScrollIntent = false;
+  /** When that last happened: a rewrap in flight stands down as soon as the reader takes over. */
+  let lastUserInputAt = 0;
   function onUserScroll() {
+    userScrollIntent = true;
+    lastUserInputAt = performance.now();
     sticky = false;
   }
   $effect.pre(() => {
@@ -378,6 +406,17 @@
   // Distance between the visible bottom edge and the end of the content, kept from the last scroll.
   let bottomGap = 0;
   let lastViewportHeight = 0;
+  /**
+   * The row under the top edge of the viewport and how far its top sits above or below that edge,
+   * kept from the last scroll. A rewrap moves every row, so the offset alone says nothing about
+   * what the reader was looking at; the row id and this gap do.
+   */
+  let readingAnchor: { id: string; delta: number } | null = null;
+  /** Frames the reading position keeps following a width change while the list re-measures rows. */
+  const REWRAP_SETTLE_FRAMES = 12;
+  let rewrapFrame: number | undefined;
+  /** Set while the rows are settling after a rewrap, when the height restore must stand back. */
+  let rewrapping = false;
 
   // The on-screen keyboard resizes the viewport from below. Hold the bottom gap so the view the user
   // was in stays put: pinned to the newest message when at the bottom, unchanged when scrolled up.
@@ -386,8 +425,94 @@
     const previous = lastViewportHeight;
     lastViewportHeight = height;
     if (!vlist || previous === 0 || height === 0 || height === previous) return;
+    // A rewrap changes the content height on its own; the reading-position restore owns the scroll
+    // then, because holding the gap to the end would drift the reader off the message they are on.
+    if (rewrapping) return;
     const list = vlist;
     void tick().then(() => list.scrollTo(offsetForBottomGap(list.getScrollSize(), height, bottomGap)));
+  });
+
+  /**
+   * Room details opening or closing, the sidebar collapsing and a window resize all change the width
+   * of the list, which rewraps every bubble: the content grows (or shrinks) with no scroll event and
+   * no viewport height change to react to. Put the reader back where they were and follow the rows
+   * while the virtual list re-measures them.
+   */
+  function holdReadingPosition(): void {
+    const list = vlist;
+    if (!list) return;
+    const pinned = atBottom;
+    const anchor = pinned ? null : readingAnchor;
+    const anchorIndex = anchor ? rows.findIndex((row) => row.internal_id === anchor.id) : -1;
+    const keep = anchor && anchorIndex >= 0 ? { index: anchorIndex, delta: anchor.delta } : null;
+    const startedAt = performance.now();
+    let lastTarget = -1;
+    let settledFrames = 0;
+    let frames = 0;
+    const step = () => {
+      rewrapFrame = undefined;
+      if (!vlist) {
+        rewrapping = false;
+        return;
+      }
+      // A press or wheel after the width change hands the scroll back to the reader. Our own scrolls
+      // during the settle do not, which is why this tracks input rather than the settled at-bottom.
+      if (lastUserInputAt > startedAt) {
+        rewrapping = false;
+        return;
+      }
+      // The newest row sits at the end of the list's own layout, which re-measures over the frames
+      // that follow the rewrap; a target that no longer matches the scroll offset is re-applied.
+      // The row's screen top is `itemOffset - scrollOffset`, and `delta` is exactly that gap from
+      // the last scroll, so putting the row back means adding it: subtracting it mirrors the row
+      // across the top edge (a row 67px above it lands 67px below).
+      const target = pinned
+        ? Math.max(0, list.getScrollSize() - list.getViewportSize())
+        : keep
+          ? Math.max(0, list.getItemOffset(keep.index) + keep.delta)
+          : null;
+      if (target === null) {
+        rewrapping = false;
+        return;
+      }
+      if (target !== lastTarget) {
+        lastTarget = target;
+        settledFrames = 0;
+      }
+      if (Math.abs(list.getScrollOffset() - target) > 1) {
+        list.scrollTo(target);
+      } else {
+        settledFrames += 1;
+      }
+      frames += 1;
+      if (settledFrames >= 2 || frames >= REWRAP_SETTLE_FRAMES) {
+        rewrapping = false;
+        return;
+      }
+      rewrapFrame = requestAnimationFrame(step);
+    };
+    if (rewrapFrame !== undefined) cancelAnimationFrame(rewrapFrame);
+    rewrapping = true;
+    step();
+  }
+
+  // Width changes have no event of their own; the list's own box does.
+  $effect(() => {
+    const element = viewportEl;
+    if (!element) return;
+    let width = element.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (element.clientWidth === width) return;
+      width = element.clientWidth;
+      holdReadingPosition();
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      if (rewrapFrame !== undefined) cancelAnimationFrame(rewrapFrame);
+      rewrapFrame = undefined;
+      rewrapping = false;
+    };
   });
 
   // Reopening a cached room puts the reader back where they were; the store holds the offset.
@@ -397,8 +522,8 @@
     untrack(() => {
       void tick().then(() =>
         requestAnimationFrame(() => {
-          vlist?.scrollTo(target);
-          timelineStore.pendingScroll = null;
+          if (timelineStore.pendingScroll === target && roomId === timelineStore.roomId) vlist?.scrollTo(target);
+          if (timelineStore.pendingScroll === target) timelineStore.pendingScroll = null;
         })
       );
     });
@@ -406,12 +531,22 @@
 
   function onScroll(offset: number) {
     if (!vlist) return;
-    timelineStore.rememberScroll(offset);
     const distance = vlist.getScrollSize() - (offset + vlist.getViewportSize());
     bottomGap = Math.max(0, distance);
     const wasAtBottom = atBottom;
     atBottom = distance < 80;
     atTop = offset < 8;
+    // Remember the row under the top edge, so a width change can put it back where it was.
+    const index = vlist.findItemIndex(offset);
+    const row = rows[index];
+    readingAnchor = row
+      ? { id: row.internal_id, delta: offset - vlist.getItemOffset(index) }
+      : null;
+    if (atBottom) timelineStore.clearScrollIntent();
+    if (userScrollIntent && distance >= 80) {
+      timelineStore.rememberScroll(offset);
+      userScrollIntent = false;
+    }
     if (atBottom && (unseen > 0 || mentionIds.length > 0)) {
       unseen = 0;
       mentionIds = [];
@@ -423,6 +558,7 @@
   function toBottom() {
     if (rows.length === 0) return;
     sticky = true;
+    timelineStore.clearScrollIntent();
     unseen = 0;
     mentionIds = [];
     // A11Y-22: no animation when the OS or the app asks for reduced motion.
@@ -602,7 +738,7 @@
 <section class="timeline" aria-label={t('chat-timeline-label', { title, kind: isDirect ? t('chat-kind-direct') : t('chat-kind-group') })}>
   <PinnedBar {roomId} {kindLabel} />
   <!-- A layout and scroll-input wrapper only: the accessible structure lives on the `feed` inside. -->
-  <div class="viewport" class:with-background={showBackground} role="presentation" bind:this={viewportEl} bind:clientHeight={viewportHeight} onpointerdown={onViewportPointerDown} onwheel={onUserScroll} ontouchstart={onUserScroll} onfocusin={onViewportFocus} use:contextmenu={backgroundItems}>
+  <div class="viewport" class:entering={chatEntering} class:with-background={showBackground} role="presentation" bind:this={viewportEl} bind:clientHeight={viewportHeight} onpointerdown={onViewportPointerDown} onwheel={onUserScroll} ontouchstart={onUserScroll} onfocusin={onViewportFocus} use:contextmenu={backgroundItems}>
     {#if showBackground}
       <!-- Only the message area carries the picture: the pinned bar, the typing indicator, the
            composer and the empty state keep the plain pane. The scrim under the rows is what keeps
@@ -621,7 +757,9 @@
       <p class="status">{t('timeline-no-messages-yet-say-hello')}</p>
     {:else}
       <!-- A11Y-05: the virtualized scroll container is the conversation's named `feed` and its single
-           tab stop; the arrow keys move the message cursor inside it (see `onFeedKeyDown`). -->
+           tab stop; the arrow keys move the message cursor inside it (see `onFeedKeyDown`).
+           `overflow-anchor: none`: the app keeps the reading position itself (keyboard resize above,
+           rewrap below), so the browser's own anchoring must not move the scroll underneath it. -->
       <VList
         bind:this={vlist}
         data={rows}
@@ -635,7 +773,7 @@
         aria-busy={timelineStore.loading || timelineStore.paginating}
         onkeydown={onFeedKeyDown}
         data-conversation-feed
-        style="position: relative; z-index: 1; height: 100%; width: 100%; overscroll-behavior: contain;"
+        style="position: relative; z-index: 1; height: 100%; width: 100%; overscroll-behavior: contain; overflow-anchor: none;"
       >
         {#snippet children(item: TimelineItemDto, index: number)}
           <div class="cell">
@@ -692,11 +830,11 @@
     /* The chat pane is the glass card; the timeline stays clear so messages sit on it. */
     background: var(--alloy-chat-background, none), transparent;
   }
-  /* The conversation's single tab stop: the focused feed gets a ring of its own before the cursor
-     moves into a message. */
+  /* The conversation's single tab stop: a quiet 1px inset hairline shows keyboard focus without
+     framing the whole chat in copper (meets 3:1 against the card background in light and dark). */
   .viewport :global([data-conversation-feed]:focus-visible) {
-    outline: 2px solid var(--alloy-color-accent-primary);
-    outline-offset: -2px;
+    outline: 1px solid var(--alloy-focus-ring-quiet);
+    outline-offset: -1px;
   }
   /* Announced, never seen: the live region must stay in the DOM but out of the visual flow. */
   .announcer {
@@ -715,6 +853,24 @@
     isolation: isolate;
     flex: 1;
     min-height: 0;
+  }
+  /* Opacity-only room-switch fade (180ms Fluent ease), opt-in under no-preference reduced motion
+     so it never alters layout or disturbs VList scroll anchoring. */
+  @media (prefers-reduced-motion: no-preference) {
+    .viewport.entering {
+      animation: alloy-chat-open var(--alloy-motion-duration-normal) var(--alloy-motion-easing-fluent);
+    }
+  }
+  :global(:root[data-reduced-motion='true']) .viewport.entering {
+    animation: none;
+  }
+  @keyframes alloy-chat-open {
+    from {
+      opacity: 0.72;
+    }
+    to {
+      opacity: 1;
+    }
   }
   /* The chat's own picture, drawn with `cover` behind the messages only. It never takes a press:
      the context menu and the row hover belong to the conversation, not the photograph. */
@@ -746,19 +902,16 @@
   :global(:root[data-message-layout='irc']) .chat-background::after {
     background: color-mix(in srgb, var(--alloy-color-surface-canvas) 90%, transparent);
   }
-  /* The day divider and a system line are the only muted texts the bubble layout leaves on the
-     picture; a canvas plate restores their measured 6.01:1 (light) / 6.08:1 (dark). */
+  /* The day divider and a system line keep a solid card plate over a custom wallpaper. */
   .viewport.with-background :global(.divider span) {
-    padding: 0 var(--alloy-spacing-scale-2);
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-surface-canvas);
+    background: var(--alloy-card-surface);
   }
   .viewport.with-background :global(.system) {
     width: fit-content;
     margin-inline: auto;
-    padding: 0 var(--alloy-spacing-scale-3);
+    padding: var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-3);
     border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-surface-canvas);
+    background: var(--alloy-card-surface);
   }
   /* Rows sit on the shared gutter: the row highlight is inset, so the cell pads by the difference. */
   .cell {

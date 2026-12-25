@@ -5,10 +5,27 @@
   import { client } from '$lib/ipc';
   import { prefs } from '$lib/stores/prefs.svelte';
   import Icon from '$lib/icons/Icon.svelte';
-  import { File, Image, ImagePlus, Pencil, Play, Plus, Reply, Send, Smile, Type, X } from '$lib/icons';
-  // Functional composer icons not yet re-exported from `$lib/icons` (unowned in this swarm).
-  import { List, ListIndentDecrease, ListIndentIncrease, ListOrdered, Maximize2 } from '@lucide/svelte';
+  import {
+    File,
+    Image,
+    ImagePlus,
+    List,
+    ListIndentDecrease,
+    ListIndentIncrease,
+    ListOrdered,
+    Maximize2,
+    Pencil,
+    Play,
+    Plus,
+    Paperclip,
+    Reply,
+    Send,
+    Smile,
+    Type,
+    X
+  } from '$lib/icons';
   import { pushBack } from '$lib/platform/backstack';
+  import { releaseMedia } from '$lib/platform/releaseMedia';
   import { handleModalTabKey } from '$lib/platform/focusTrap';
   import { shortcutLabel } from '$lib/platform/shortcuts';
   import {
@@ -33,6 +50,7 @@
   import { viewport } from '$lib/stores/viewport.svelte';
   import { contextMenu, type MenuItem } from '$lib/stores/contextmenu.svelte';
   import { emojiPicker } from '$lib/stores/emojiPicker.svelte';
+  import { stickerPanel } from '$lib/stores/stickerPanel.svelte';
   import { tick, untrack } from 'svelte';
   import type { RoomMemberDto } from '$lib/generated/index.js';
   import { membersStore, memberLabel } from '$lib/stores/members.svelte';
@@ -49,7 +67,7 @@
   import AttachmentPreview from './AttachmentPreview.svelte';
   import FormatToolbar from './FormatToolbar.svelte';
   import { wrapKindForKey, wrapSelection, type WrapKind, type WrapResult } from '$lib/content/markdownWrap';
-  import { continueList, indentListLines, toggleListLines, type ListKind } from '$lib/content/listEdit';
+  import { continueList, indentLines, toggleListLines, type ListKind } from '$lib/content/listEdit';
   import { Button, Modal, TextField } from '../common';
 
   import { t } from '$lib/i18n';
@@ -181,39 +199,92 @@
     void applyEdit(r);
   }
 
-  function onIndentList(direction: 'indent' | 'outdent') {
+  function onIndent(direction: 'indent' | 'outdent') {
     if (!field) return;
-    const r = indentListLines(text, field.selectionStart, field.selectionEnd, direction);
+    const r = indentLines(text, field.selectionStart, field.selectionEnd, direction);
     if (r) void applyEdit(r);
     else field.focus();
   }
 
+  let dock: DOMRect | undefined;
+  let animations: Animation[] = [];
+  let closing = false;
+  let collapseSelection = { start: 0, end: 0 };
+
+  function cancelMotion() {
+    for (const animation of animations) animation.cancel();
+    animations = [];
+    closing = false;
+  }
+
+  function animateEditor(opening: boolean) {
+    if (!surface?.animate || !dock || !field) return;
+    const tokens = getComputedStyle(document.documentElement);
+    const duration = parseFloat(tokens.getPropertyValue(
+      opening ? '--alloy-motion-duration-slow' : '--alloy-motion-duration-normal'
+    ));
+    if (!duration) return;
+    const easing = tokens.getPropertyValue(
+      opening ? '--alloy-motion-easing-enter' : '--alloy-motion-easing-ease-in-out'
+    ).trim() || 'linear';
+    const box = surface.getBoundingClientRect();
+    const radius = getComputedStyle(surface).borderBottomLeftRadius || '0px';
+    const edges = [dock.top - box.top, box.right - dock.right, box.bottom - dock.bottom, dock.left - box.left];
+    const inset = `inset(${edges.join('px ')}px round ${radius})`;
+    const full = `inset(0 round ${radius})`;
+    const options = { duration, easing };
+    const clip = surface.animate({ clipPath: opening ? [inset, full] : [full, inset] }, options);
+    animations = [clip];
+    for (const child of surface.querySelectorAll('.expanded-toolbar, textarea')) {
+      animations.push(child.animate({ opacity: opening ? [0.6, 1] : [1, 0.6] }, options));
+    }
+    // Interrupted clips and fades reject their finished promises.
+    for (const animation of animations) void animation.finished.catch(() => {});
+    return clip;
+  }
+
   function openExpanded() {
-    if (recording || expanded) return;
+    if (recording || (expanded && !closing)) return;
+    cancelMotion();
+    formatOpen = false;
+    if (!expanded) dock = field?.parentElement?.getBoundingClientRect();
     const start = field?.selectionStart ?? text.length;
     const end = field?.selectionEnd ?? text.length;
-    formatOpen = false;
     expanded = true;
     void tick().then(() => {
-      if (!field) return;
+      if (!field || !expanded || closing) return;
       field.style.height = '';
       field.focus();
       field.setSelectionRange(start, end);
+      animateEditor(true);
     });
   }
 
   function collapseEditor() {
-    if (!expanded) return;
-    const start = field?.selectionStart ?? text.length;
-    const end = field?.selectionEnd ?? text.length;
+    if (!expanded || closing) return;
+    cancelMotion();
+    collapseSelection = { start: field?.selectionStart ?? text.length, end: field?.selectionEnd ?? text.length };
+    const clip = animateEditor(false);
+    if (!clip) return finishCollapse();
+    closing = true;
+    void clip.finished.then(() => {
+      if (animations[0] === clip) finishCollapse();
+    }, () => {}); // A new toggle cancelled this collapse.
+  }
+
+  function finishCollapse() {
     expanded = false;
     void tick().then(() => {
       if (!field) return;
       resize();
       field.focus();
-      field.setSelectionRange(start, end);
+      field.setSelectionRange(collapseSelection.start, collapseSelection.end);
     });
   }
+
+  $effect(() => {
+    if (expanded) return cancelMotion;
+  });
 
   // On phones the expanded editor is a full-screen sheet, so system Back collapses it.
   $effect(() => {
@@ -296,6 +367,7 @@
   // Leaving a room saves its draft at once.
   $effect(() => {
     const id = roomId;
+    cancelTypingLocal();
     text = '';
     multiline = false;
     expanded = false;
@@ -312,6 +384,7 @@
     untrack(() => void membersStore.loadMembers(roomId).catch(() => {}));
     untrack(() => void restoreDraft(id));
     return () => {
+      cancelTypingLocal(true);
       if (untrack(() => editing)) return;
       const typed = untrack(() => text);
       const replyTo = untrack(() => replying?.event_id ?? null);
@@ -338,17 +411,30 @@
   // off nothing is sent, and any local typing timer or flag is dropped without a network call.
   const typingEnabled = $derived(capabilities?.typing === true && prefs.sendTyping);
 
-  function setTyping(on: boolean) {
-    if (!typingEnabled) return;
-    if (typing === on) return;
+  let typingRoom = '';
+  let typingRetryCount = 0;
+  function setTyping(on: boolean, targetRoom = roomId) {
+    if (!typingEnabled && on) return;
+    if (typing === on && on) return;
     typing = on;
-    void client.invoke({ action: 'SetTyping', params: { room_id: roomId, typing: on } }).catch(() => {});
+    typingRoom = targetRoom;
+    if (!on) { typingRetryCount = 0; }
+    void client.invoke({ action: 'SetTyping', params: { room_id: targetRoom, typing: on } }).catch(() => {
+      if (on && typingRoom === targetRoom && typingRetryCount++ < 2) {
+        clearTimeout(typingTimer);
+        typingTimer = setTimeout(() => setTyping(true, targetRoom), 500);
+      }
+    });
   }
 
-  function cancelTypingLocal() {
+  function cancelTypingLocal(send = false) {
     clearTimeout(typingTimer);
     typingTimer = undefined;
+    const oldRoom = typingRoom;
+    const wasTyping = typing;
     typing = false;
+    typingRetryCount = 0;
+    if (send && wasTyping) void setTyping(false, oldRoom);
   }
 
   $effect(() => {
@@ -359,9 +445,9 @@
     resize();
     if (!typingEnabled) return;
     if (!text.trim()) return setTyping(false);
-    setTyping(true);
+    if (!typing) setTyping(true);
     clearTimeout(typingTimer);
-    typingTimer = setTimeout(() => setTyping(false), 4000);
+    typingTimer = setTimeout(() => setTyping(false, typingRoom), 4000);
   }
 
   // Opens, moves or closes the suggestion popup for the `@` token ending at the caret.
@@ -707,7 +793,10 @@
     void tick().then(() => field?.focus());
   }
 
+  let leaveOnTab = false;
   function onKeydown(e: KeyboardEvent) {
+    const leave = leaveOnTab;
+    leaveOnTab = false;
     // Staged attachments take Enter (phones keep Enter for newlines and use the Send button).
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && staged.length > 0 && !pickerOpen && !viewport.isPhone) {
       e.preventDefault();
@@ -717,7 +806,7 @@
     // Ctrl/Cmd+Shift+E toggles the expanded editor.
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && !e.isComposing && e.key.toLowerCase() === 'e') {
       e.preventDefault();
-      if (expanded) collapseEditor();
+      if (expanded && !closing) collapseEditor();
       else openExpanded();
       return;
     }
@@ -770,9 +859,8 @@
         return;
       }
     }
-    // Tab / Shift+Tab indents or outdents list lines; outside lists (and Shift+Tab at level 0) Tab moves focus normally.
-    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && field) {
-      const edit = indentListLines(text, field.selectionStart, field.selectionEnd, e.shiftKey ? 'outdent' : 'indent');
+    if (e.key === 'Tab' && text && !leave && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && field) {
+      const edit = indentLines(text, field.selectionStart, field.selectionEnd, e.shiftKey ? 'outdent' : 'indent');
       if (edit) {
         e.preventDefault();
         void applyEdit(edit);
@@ -797,8 +885,10 @@
       }
     } else if (e.key === 'Escape') {
       if (emojiPicker.isOpen) emojiPicker.close();
+      else if (stickerPanel.isOpen) stickerPanel.close();
       else if (expanded) collapseEditor();
       else if (replying || editing) cancelActiveCompose();
+      else if (!e.isComposing && !contextMenu.isOpen && !linkOpen && !previewOpen) leaveOnTab = true;
     }
   }
 
@@ -809,14 +899,15 @@
       return;
     }
     if (e.key === 'Escape') {
-      if (emojiPicker.isOpen || contextMenu.isOpen || linkOpen || previewOpen || pickerOpen) return;
+      if (emojiPicker.isOpen || stickerPanel.isOpen || contextMenu.isOpen || linkOpen || previewOpen || pickerOpen) return;
       e.preventDefault();
       collapseEditor();
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') {
       e.preventDefault();
-      collapseEditor();
+      if (closing) openExpanded();
+      else collapseEditor();
     }
   }
 
@@ -860,25 +951,23 @@
     });
   }
 
-  let emojiButton: HTMLButtonElement | undefined = $state();
-  let expandedEmojiButton: HTMLButtonElement | undefined = $state();
+  // Keep the docked Emoji/Stickers panel wired to the active composer across room switches.
+  $effect(() => {
+    stickerPanel.setOnEmoji(addEmoji);
+    return () => {
+      stickerPanel.setOnEmoji(null);
+    };
+  });
 
-  function toggleEmoji(e?: MouseEvent) {
-    if (emojiPicker.isOpen) {
-      emojiPicker.close();
-      return;
-    }
-    const target = (e?.currentTarget as HTMLElement | null) ?? (expanded ? expandedEmojiButton : emojiButton);
-    const anchor = target?.getBoundingClientRect();
-    if (!anchor) return;
-    emojiPicker.open({ anchor, onpick: addEmoji });
+  function toggleEmoji() {
+    stickerPanel.toggle({ tab: 'emoji', onEmoji: addEmoji });
   }
 
   function emojiMenu(): MenuItem[] {
     return [
       {
         id: 'emoji',
-        label: emojiPicker.isOpen ? t('composer-hide-emoji-picker') : t('composer-show-emoji-picker'),
+        label: stickerPanel.isOpen ? t('composer-hide-emoji-picker') : t('composer-show-emoji-picker'),
         icon: Smile,
         onselect: toggleEmoji,
       },
@@ -930,13 +1019,10 @@
 <div
   class="composer"
   class:expanded
-  class:attached={composing}
-  class:glued={composing && staged.length === 0}
-  class:multiline={multiline && !recording && !expanded}
   class:dropped={dropActive}
 >
   {#if expanded}
-    <!-- Holds the dock height in flow so the chat card above does not jump while expanded. -->
+    <!-- Holds the composer row height in flow so the timeline above does not jump while expanded. -->
     <div class="dock-spacer" aria-hidden="true"></div>
     <div class="expanded-scrim" role="presentation" onclick={collapseEditor}></div>
   {/if}
@@ -1005,7 +1091,7 @@
             data-tooltip={t('composer-list-indent')}
             data-shortcut="Tab"
             onpointerdown={(e) => e.preventDefault()}
-            onclick={() => onIndentList('indent')}
+            onclick={() => onIndent('indent')}
           >
             <Icon icon={ListIndentIncrease} size={16} />
           </button>
@@ -1016,7 +1102,7 @@
             data-tooltip={t('composer-list-outdent')}
             data-shortcut="Shift+Tab"
             onpointerdown={(e) => e.preventDefault()}
-            onclick={() => onIndentList('outdent')}
+            onclick={() => onIndent('outdent')}
           >
             <Icon icon={ListIndentDecrease} size={16} />
           </button>
@@ -1028,12 +1114,11 @@
           <span class="tool-sep" aria-hidden="true"></span>
 
           <button
-            bind:this={expandedEmojiButton}
             type="button"
             class="tool-btn"
-            aria-label={t('composer-insert-emoji')}
-            aria-expanded={emojiPicker.isOpen}
-            data-tooltip={t('composer-insert-emoji')}
+            aria-label={t('composer-emoji-and-stickers')}
+            aria-expanded={stickerPanel.isOpen}
+            data-tooltip={t('composer-emoji-and-stickers')}
             onpointerdown={(e) => e.preventDefault()}
             use:contextmenu={emojiMenu}
             onclick={toggleEmoji}
@@ -1096,12 +1181,12 @@
             <button
               type="button"
               class="picture-preview"
-              aria-label={t('attachment-preview-picture-alt', { name: item.name })}
               onclick={() => (previewOpen = true)}
             >
               {#if item.preview && item.kind === 'video'}
                 <!-- svelte-ignore a11y_media_has_caption -->
                 <video
+                  use:releaseMedia
                   src={`${item.preview}#t=0.1`}
                   muted
                   playsinline
@@ -1145,11 +1230,13 @@
           onclick={openAttachMenu}
           use:contextmenu={attachItems}
         >
-          <Icon icon={Plus} size={20} />
+          <Icon icon={Paperclip} size={20} />
         </button>
       {/if}
 
+      <span hidden id="{pickerId}-tab">{expanded ? t('composer-expanded-tab-hint') : t('composer-tab-hint')}</span>
       <textarea
+        aria-describedby="{pickerId}-tab"
         bind:this={field}
         bind:value={text}
         rows="1"
@@ -1166,6 +1253,7 @@
         onselect={syncSelection}
         onpointerup={syncSelection}
         onblur={() => {
+          leaveOnTab = false;
           mention = null;
           selected = false;
         }}
@@ -1199,22 +1287,23 @@
           <Icon icon={Maximize2} size={16} />
         </button>
         <button
-          bind:this={emojiButton}
           type="button"
           class="round"
-          aria-label={t('composer-insert-emoji')}
-          aria-expanded={emojiPicker.isOpen}
-          title={t('composer-insert-emoji')}
+          aria-label={t('composer-emoji-and-stickers')}
+          aria-expanded={stickerPanel.isOpen}
+          title={t('composer-emoji-and-stickers')}
           use:contextmenu={emojiMenu}
           onclick={toggleEmoji}
         >
           <Icon icon={Smile} size={20} />
         </button>
         {#if !viewport.isPhone || canSend || !canRecord}
+          <!-- The visible Send text names the button on desktop; on phones the icon keeps its
+               name through an sr-only span, so the accessible name never overrides visible text
+               (WCAG 2.5.3 label in name). -->
           <button
             type="button"
             class="send"
-            aria-label={t('composer-send-message')}
             title={t('common-send')}
             use:contextmenu={sendMenu}
             disabled={!canSend}
@@ -1222,6 +1311,11 @@
             onclick={() => void submit()}
           >
             <Icon icon={Send} size={20} />
+            {#if viewport.isPhone}
+              <span class="sr-only">{t('composer-send-message')}</span>
+            {:else}
+              <span class="send-label">{t('common-send')}</span>
+            {/if}
           </button>
         {/if}
         {#if canRecord || recording}
@@ -1279,25 +1373,29 @@
 </Modal>
 
 <style>
+  /* The composer is its own card, outside and below the conversation card, exactly as wide as it:
+     it takes the dock's width and the conversation card's surface, radius and rim so the two read as
+     one column. */
   .composer {
     position: relative;
-    padding: 0 var(--conversation-rail, var(--alloy-layout-gutter));
+    flex: none;
+    padding: 0;
     background: transparent;
-    /* Quiet inset field blended into the window chrome (same 4% tint + hairline recipe as the
-       sidebar search field); the banner and the field both read these tokens. */
-    --composer-surface: color-mix(in srgb, var(--alloy-color-text-primary) 4%, transparent);
-    --composer-border-color: var(--alloy-color-border-hairline);
+    transition:
+      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
+      box-shadow var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
   }
-  @media (hover: hover) {
-    .composer:not(.expanded):has(.field:hover):not(:has(.field:focus-within)) {
-      --composer-surface: color-mix(in srgb, var(--alloy-color-text-primary) 6%, transparent);
-    }
+  /* Card, not a panel: the same 20px radius and surface as the conversation above it, with no rim
+     and no shadow (ADR 0025 §1). Depth comes from the surface alone; only the keyboard focus ring
+     draws, and that is a ring, never elevation. */
+  .composer:not(.expanded) {
+    border: 0;
+    border-radius: var(--alloy-card-radius);
+    background: var(--alloy-card-surface);
+    box-shadow: none;
   }
-  /* Quiet focus indicator: 1px accent border (no glow; >= 5.5:1 against light and dark chrome)
-     paired with a slightly stronger inset fill. */
-  .composer:not(.expanded):has(.field:focus-within) {
-    --composer-surface: color-mix(in srgb, var(--alloy-color-text-primary) 7%, transparent);
-    --composer-border-color: var(--alloy-color-accent-primary);
+  .composer:not(.expanded):focus-within {
+    box-shadow: 0 0 0 2px var(--alloy-focus-ring-quiet);
   }
   .composer.expanded {
     position: static;
@@ -1315,25 +1413,22 @@
     bottom: var(--alloy-composer-expand-bottom, 0px);
     left: var(--alloy-composer-expand-left, 0px);
     z-index: var(--alloy-z-drawer, 30);
-    border-radius: 0 0 var(--alloy-radii-lg) var(--alloy-radii-lg);
+    border-radius: 0 0 var(--alloy-card-radius) var(--alloy-card-radius);
     background: color-mix(in srgb, var(--alloy-color-scrim) 36%, transparent);
   }
   .composer.expanded .composer-surface {
     position: absolute;
+    top: var(--alloy-composer-expand-top, 0px);
     left: var(--alloy-composer-expand-left, 0px);
     right: var(--alloy-composer-expand-right, 0px);
     bottom: var(--alloy-composer-expand-bottom, 0px);
-    height: min(
-      76%,
-      calc(100% - var(--alloy-composer-expand-top, 0px) - var(--alloy-composer-expand-bottom, 0px))
-    );
-    min-height: 280px;
     z-index: var(--alloy-z-drawer, 30);
     display: flex;
     flex-direction: column;
     background: var(--alloy-color-surface-panel);
-    border: 1px solid var(--alloy-color-border-floating);
-    border-radius: var(--alloy-radii-xl);
+    border: 1px solid var(--alloy-chat-rim);
+    border-top: 0;
+    border-radius: 0 0 var(--alloy-card-radius) var(--alloy-card-radius);
     box-shadow: var(--alloy-elevation-lg);
     overflow: hidden;
   }
@@ -1394,6 +1489,7 @@
     margin-left: auto;
     width: 36px;
     height: 36px;
+    padding: 0;
   }
   @media (hover: hover) {
     .toolbar-circle:hover,
@@ -1430,10 +1526,9 @@
     justify-content: flex-end;
     gap: var(--alloy-spacing-scale-2);
   }
-  /* Dropping a file lights the field so the destination is obvious before the drop lands. */
-  .composer.dropped .field {
-    border-color: var(--alloy-color-accent-primary);
-    background: var(--alloy-glass-sheen), var(--alloy-glass-control-hover);
+  /* Dropping a file lights the composer row so the destination is obvious before the drop lands. */
+  .composer.dropped {
+    background: var(--alloy-color-surface-hover);
   }
   .staged-hint {
     color: var(--alloy-color-text-muted);
@@ -1444,7 +1539,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--alloy-spacing-scale-2);
-    margin-bottom: var(--alloy-spacing-scale-2);
+    margin: 0 0 var(--alloy-spacing-scale-2);
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
     background: var(--alloy-glass-fill-strong);
     border: 1px solid var(--alloy-glass-rim);
@@ -1510,78 +1605,51 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* The banner and the field are one control: the banner carries the container's top edge, the field
-     its bottom edge, and the focus colour is applied to both by the wrapper's border variable. */
+  /* Flat strip above the field on the conversation surface: shared `.alloy-quote` look, no own box. */
   .banner {
     display: flex;
     align-items: center;
-    gap: var(--alloy-spacing-scale-2);
-    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
-    background: var(--composer-surface);
-    border: 1px solid var(--composer-border-color);
-    border-radius: var(--alloy-radii-2xl) var(--alloy-radii-2xl) 0 0;
+    gap: var(--alloy-spacing-scale-1);
+    padding: 0 0 var(--alloy-spacing-scale-1);
   }
   .composer.expanded .banner {
     margin: 0;
+    gap: var(--alloy-spacing-scale-2);
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-4);
     border: 0;
     border-bottom: 1px solid var(--alloy-chat-rim);
     border-radius: 0;
     background: var(--alloy-color-surface-subtle);
   }
-  /* Staged attachments sit between the banner and the field, so there the banner is its own strip. */
-  .composer:not(.expanded).attached:not(.glued) .banner {
-    margin-bottom: var(--alloy-spacing-scale-2);
-    border-bottom-color: var(--composer-border-color);
-    border-radius: var(--alloy-radii-2xl);
-  }
-  /* The seam between the two halves is a hairline, never the focus colour. */
-  .composer:not(.expanded).glued .banner {
-    border-bottom: 1px solid var(--alloy-chat-rim);
-  }
-  /* The field's top radius widens with the many-line mode; the banner keeps the same corner. */
-  .composer:not(.expanded).glued.multiline .banner {
-    border-top-left-radius: var(--alloy-radii-xl);
-    border-top-right-radius: var(--alloy-radii-xl);
-  }
   .banner-icon {
-    display: inline-flex;
+    display: inline-grid;
+    place-items: center;
+    width: 32px;
     flex: none;
     color: var(--alloy-color-accent-primary);
+  }
+  .composer.expanded .banner-icon {
+    width: auto;
   }
   /* Shares `.alloy-quote` from `layout.css` with in-bubble quotes; only fills the banner flex row. */
   .banner-quote {
     flex: 1 1 auto;
     width: auto;
   }
-  /* One field holds the whole composer: attachment, text, emoji and send sit on the field's centre
-     line, 4px apart, at a 32px target on desktop and 44px on a phone (the mobile guardrail). */
+  /* The card's one row: attachment on the left, a borderless field, then the trailing actions.
+     The 44px minimum height and 32px desktop / 44px phone targets sit inside the card's 8px inset. */
   .field {
     position: relative;
     display: flex;
     align-items: center;
     gap: var(--alloy-spacing-scale-1);
     min-height: 44px;
-    padding: var(--alloy-spacing-scale-1);
-    background: var(--composer-surface);
-    border: 1px solid var(--composer-border-color);
-    border-radius: var(--alloy-radii-full);
-    box-shadow: none;
-    transition:
-      border-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
-      background var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
+    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2)
+      var(--alloy-spacing-scale-3);
   }
-  /* Multi-line text trades the pill for a rounded rectangle and pins controls to the bottom line. */
+  /* Multi-line text pins controls to the bottom line without shifting the row's padding. */
   .field.multiline {
     align-items: flex-end;
-    padding: var(--alloy-spacing-scale-2);
-    border-radius: var(--alloy-radii-xl);
-  }
-  /* Glued to the banner: the shared left and right edges continue, so the seam is the only line. */
-  .composer:not(.expanded).glued .field {
-    border-top: 0;
-    border-top-left-radius: 0;
-    border-top-right-radius: 0;
   }
   .composer.expanded .field {
     flex: 1 1 0;
@@ -1634,8 +1702,8 @@
     min-height: 0;
     overflow-y: auto;
     padding-block: var(--alloy-spacing-scale-4);
-    /* Keeps long drafts at a comfortable reading measure while letting the whole canvas accept clicks. */
-    padding-inline: max(var(--alloy-spacing-scale-5), calc((100% - 72ch) / 2));
+    /* Align text with the toolbar's close button and use the full editor width. */
+    padding-inline: var(--alloy-spacing-scale-4);
     font-size: var(--alloy-typography-size-base);
     line-height: var(--alloy-typography-line-height-relaxed);
   }
@@ -1663,39 +1731,46 @@
     background: var(--alloy-color-accent-subtle);
     color: var(--alloy-color-accent-primary);
   }
+  /* The one filled primary action: labelled on desktop, icon-only on phones. */
   .send {
-    border: 0;
-    border-radius: var(--alloy-radii-full);
-    width: 32px;
-    height: 32px;
-    display: inline-grid;
-    place-items: center;
-    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--alloy-spacing-scale-2);
     flex: none;
-    background: var(--alloy-color-accent-fill);
-    color: var(--alloy-color-text-on-accent);
-    transition:
-      filter var(--alloy-motion-duration-fast) ease,
-      scale var(--alloy-motion-duration-fast) ease;
+    height: 40px;
+    padding: 0 var(--alloy-spacing-scale-4);
+    border: 0;
+    border-radius: var(--alloy-radii-md);
+    background: var(--alloy-primary-fill);
+    color: var(--alloy-primary-text);
+    font: inherit;
+    font-size: var(--alloy-typography-size-sm);
+    font-weight: var(--alloy-typography-weight-semibold);
+    cursor: pointer;
+  }
+  .send-label {
+    line-height: 1;
+  }
+  .round, .tool-btn, .toolbar-circle, .send {
+    transition-property: color, background-color, transform;
+    transition-duration: var(--alloy-motion-duration-fast);
+    transition-timing-function: var(--alloy-motion-easing-ease-in-out);
   }
   .send:hover:not(:disabled) {
     filter: brightness(1.08);
   }
   .send:active:not(:disabled) {
-    scale: 0.94;
+    transform: scale(0.94);
   }
   .send:disabled {
-    background: transparent;
+    background: var(--alloy-color-surface-subtle);
     color: var(--alloy-color-text-secondary);
     cursor: default;
   }
-  .banner .round {
-    width: 28px;
-    height: 28px;
-  }
   @media (hover: hover) {
     .round:hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-hover);
       color: var(--alloy-color-text-primary);
     }
   }
@@ -1704,12 +1779,47 @@
     outline-offset: 2px;
   }
   @media (max-width: 899px) {
+    /* The card keeps the same rail as the conversation card above it, plus safe-area room. */
     .composer {
-      padding: var(--alloy-spacing-scale-2) var(--conversation-rail, var(--alloy-layout-gutter))
-        calc(var(--alloy-spacing-scale-2) + var(--alloy-safe-area-bottom));
+      padding: 0 var(--conversation-rail, var(--alloy-layout-gutter)) var(--alloy-safe-area-bottom);
+    }
+    .composer:not(.expanded) .banner {
+      padding: var(--alloy-spacing-scale-2) 0 0;
+    }
+    .composer:not(.expanded) .staged {
+      margin: var(--alloy-spacing-scale-2) 0 0;
+    }
+
+    .composer:not(.expanded) .banner-icon {
+      width: 44px;
     }
     .composer.expanded {
       padding: 0;
+    }
+    /* The phone card is edge to edge and carries five 44px targets, so the field takes the first
+       row on its own and the actions sit in one row under it: the text keeps the full width
+       instead of shrinking to a few characters between the controls. */
+    .composer:not(.expanded) .field {
+      flex-wrap: wrap;
+      row-gap: var(--alloy-spacing-scale-1);
+      padding: var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
+    }
+    .composer:not(.expanded) .field textarea {
+      order: 1;
+      flex: 1 1 100%;
+      min-height: 32px;
+      padding: var(--alloy-spacing-scale-1) 0;
+    }
+    .composer:not(.expanded) .field > .round:first-of-type {
+      order: 2;
+    }
+    .composer:not(.expanded) .field > .round {
+      order: 3;
+    }
+    .composer:not(.expanded) .field > .voice-slot,
+    .composer:not(.expanded) .field > .send {
+      order: 4;
+      margin-left: auto;
     }
     .composer.expanded .expanded-scrim {
       display: none;
@@ -1723,7 +1833,7 @@
       border: 0;
       border-radius: 0;
       box-shadow: none;
-      padding-top: var(--alloy-safe-area-top);
+      padding-top: max(var(--alloy-safe-area-top), calc(var(--alloy-titlebar-lights-inset) / 2));
       padding-bottom: var(--alloy-safe-area-bottom);
     }
     .expanded-toolbar {
@@ -1744,10 +1854,6 @@
        hold them and the text keeps its 16px token. */
     .round,
     .send {
-      width: 44px;
-      height: 44px;
-    }
-    .banner .round {
       width: 44px;
       height: 44px;
     }

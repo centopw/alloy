@@ -29,8 +29,8 @@
         "primary": "#0891b2",
         "secondary": "#22d3ee",
         "subtle": "#083344",
-        "hover": "#0e7490",
-        "fill": "#0e7490"
+        "hover": "#0c627a",
+        "fill": "#0c627a"
       },
       "status": {
         "online": "#34d399",

@@ -24,6 +24,7 @@ interface CachedTimeline {
   /** Why paging stopped, when it stopped short of the start of what exists. */
   historyLimit: HistoryLimit | null;
   scrollTop: number;
+  scrolledByUser: boolean;
 }
 
 /** Delivery status of one row, narrowed from the protocol union. */
@@ -148,39 +149,6 @@ export function lastOwnEventId(items: readonly TimelineItemDto[]): string | null
 }
 
 /**
- * A `Reset` replaces the window the engine sends, not necessarily everything the cache holds: the
- * cache can carry older history the reset does not cover. Keep cached items older than the reset
- * window, take the reset as authoritative for what it contains, and keep local echoes it has not
- * seen yet. Deduplicated by internal id, so reopening never doubles a row.
- */
-export function mergeTimelineReset(
-  cached: readonly TimelineItemDto[],
-  reset: readonly TimelineItemDto[]
-): TimelineItemDto[] {
-  // A day divider carries no event id either, so the kind is what tells it apart from an unsent
-  // message. Dividers belong to the window that generated them and the reset brings its own; an
-  // echo has to keep its place at the end.
-  const isVirtual = (i: TimelineItemDto) => i.content.kind === 'DayDivider';
-  const resetIds = new Set(reset.map((i) => i.event_id).filter((id): id is string => !!id));
-  // A reset normally opens with the day divider for its window, and virtual items carry no real
-  // timestamp. Measuring the window from that divider would make every cached message look newer
-  // than it and drop the history the cache exists to keep, so the window starts at the first event.
-  const firstResetTs = reset.find((i) => i.event_id)?.timestamp_millis ?? Number.POSITIVE_INFINITY;
-  const older = cached.filter(
-    (i) => i.event_id && !resetIds.has(i.event_id) && i.timestamp_millis < firstResetTs
-  );
-  const echoes = cached.filter((i) => !i.event_id && !isVirtual(i));
-  const seen = new Set<string>();
-  const out: TimelineItemDto[] = [];
-  for (const item of [...older, ...reset, ...echoes]) {
-    if (seen.has(item.internal_id)) continue;
-    seen.add(item.internal_id);
-    out.push(item);
-  }
-  return out;
-}
-
-/**
  * The pinned messages of a room, newest first: what `GetPinnedMessages` returned, corrected by the
  * loaded timeline rows. A loaded row is fresher than the fetched copy (edits, reactions), a loaded
  * row pinned after the fetch joins the list, and one unpinned since leaves it.
@@ -280,12 +248,11 @@ class TimelineStore {
   private receiptPending: string | null = null;
   /** Where the last open room was scrolled to; plain state, it changes on every scroll frame. */
   private scrollTop = 0;
+  private scrolledByUser = false;
   /** Scroll offset to apply once the reopened room's rows are rendered. */
   pendingScroll = $state<number | null>(null);
   /** Cached timelines by room, least recently used first. */
   private cache = new Map<string, CachedTimeline>();
-  /** The next diff for the open room is its first `Reset`, which merges rather than clears. */
-  private awaitingReset = false;
 
   /** Open a room (closing the previous one). Pass null to just close. */
   async open(roomId: string | null) {
@@ -304,26 +271,30 @@ class TimelineStore {
       this.reachedStart = cached.reachedStart;
       this.historyLimit = cached.historyLimit;
       this.scrollTop = cached.scrollTop;
-      this.pendingScroll = cached.scrollTop;
+      this.scrolledByUser = cached.scrolledByUser;
+      this.pendingScroll = this.scrolledByUser ? cached.scrollTop : null;
       this.loading = false;
     } else {
       this.items = [];
       this.reachedStart = false;
       this.historyLimit = null;
       this.scrollTop = 0;
+      this.scrolledByUser = false;
       this.pendingScroll = null;
       this.loading = true;
     }
-    this.awaitingReset = true;
+    const oldestEventId = cached?.items.find((item) => item.event_id)?.event_id ?? null;
     const batcher = new FrameBatcher<TimelineDiffEvent>((events) => {
       for (const e of events) {
         if (e.payload.room_id !== roomId) continue;
         const diff = e.payload.diff;
         if (diff.type === 'Reset') {
-          this.items = this.awaitingReset
-            ? mergeTimelineReset(this.items, diff.content.values)
-            : diff.content.values;
-          this.awaitingReset = false;
+          // Every later index refers to exactly this window, including day dividers.
+          this.items = diff.content.values;
+          if (oldestEventId && !this.items.some((item) => item.event_id === oldestEventId)) {
+            this.reachedStart = false;
+            this.historyLimit = null;
+          }
         } else {
           applyDiff(this.items, diff);
         }
@@ -343,7 +314,13 @@ class TimelineStore {
     );
     try {
       const res = expect(
-        await client.invoke({ action: 'SubscribeTimeline', params: { room_id: roomId } }),
+        await client.invoke({
+          action: 'SubscribeTimeline',
+          params: {
+            room_id: roomId,
+            oldest_event_id: oldestEventId,
+          },
+        }),
         'TimelineSubscribed'
       );
       sub.attach(res.payload.subscription_id);
@@ -367,7 +344,6 @@ class TimelineStore {
     this.items = [];
     this.lastReaders = undefined;
     this.roomId = null;
-    this.awaitingReset = false;
     this.scrollTop = 0;
     this.reachedStart = false;
     this.historyLimit = null;
@@ -426,7 +402,13 @@ class TimelineStore {
 
   /** The timeline reports its scroll offset, so reopening the room can put the reader back. */
   rememberScroll(offset: number) {
+    this.scrolledByUser = true;
     this.scrollTop = offset;
+  }
+
+  clearScrollIntent() {
+    this.scrolledByUser = false;
+    this.scrollTop = 0;
   }
 
   /** Drops every cached room (sign-out); their timelines are closed in the engine. */
@@ -447,6 +429,7 @@ class TimelineStore {
       reachedStart: this.reachedStart,
       historyLimit: this.historyLimit,
       scrollTop,
+      scrolledByUser: this.scrolledByUser,
     });
     while (this.cache.size > TIMELINE_CACHE_LIMIT) {
       const oldest = this.cache.keys().next().value as string;
@@ -626,22 +609,25 @@ class TimelineStore {
    * The position is only remembered once the engine confirms it: a failed call is left retryable and
    * reported, instead of being swallowed while the event id was already marked as done.
    */
-  async markRead() {
+  async markRead(eventId?: string) {
     const roomId = this.roomId;
     if (!roomId) return;
     // A hidden window has not read anything, whatever the scroll position says.
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
 
-    const eventId = this.newestEventId();
+    const selectedEventId = eventId;
+    eventId = selectedEventId ?? this.newestEventId() ?? undefined;
     if (!eventId) return;
     if (eventId === this.lastReceiptEvent || eventId === this.receiptPending) return;
 
     this.receiptPending = eventId;
     try {
       await client.invoke({ action: 'MarkRead', params: { room_id: roomId, event_id: eventId } });
-      this.lastReceiptEvent = eventId;
+      if (selectedEventId === undefined) {
+        this.lastReceiptEvent = eventId;
+        roomsStore.markRead(roomId);
+      }
       this.receiptError = null;
-      roomsStore.markRead(roomId);
     } catch (e) {
       // Keep the event retryable and say so: the unread badge is left alone rather than pretending.
       this.receiptError = errorMessage(e);

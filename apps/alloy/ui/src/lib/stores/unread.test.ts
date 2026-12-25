@@ -6,6 +6,7 @@ const room = (count: number, ts = 100): RoomSummary =>
   ({
     id: '!r:x',
     unread_notifications: { notification_count: count, highlight_count: 0 },
+    stickers_as_photos: false,
     latest_event: { sender: '@bob:x', timestamp_millis: ts, body: 'hi' },
   }) as unknown as RoomSummary;
 

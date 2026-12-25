@@ -1,0 +1,14 @@
+<!doctype html><meta charset=utf-8><body style="margin:0;background:#222">
+<div id=box style="display:flex;flex-wrap:wrap"></div>
+<script>
+let seq=0;
+const STICKERS=30;
+function addStickers(){for(let i=0;i<STICKERS;i++){const v=document.createElement('video');v.src='sticker.webm?i='+(seq++);v.autoplay=true;v.muted=true;v.loop=true;v.playsInline=true;v.preload='auto';v.style.cssText='width:120px;height:120px';box.appendChild(v);}}
+function addVideo(){const v=document.createElement('video');v.src='video.mp4?i='+(seq++);v.autoplay=true;v.muted=true;v.loop=true;v.playsInline=true;v.preload='auto';v.style.cssText='width:240px;height:180px';box.appendChild(v);v.play().catch(()=>{});}
+function addAudio(){const a=document.createElement('audio');a.src='audio.wav?i='+(seq++);a.autoplay=true;a.muted=true;a.loop=true;a.preload='auto';box.appendChild(a);a.play().catch(()=>{});}
+function addMixed(){addStickers();addVideo();addAudio();return box.children.length}
+// Same release steps as releaseMedia() in apps/alloy/ui/src/lib/platform/releaseMedia.ts.
+function releaseMedia(el){el.pause();el.removeAttribute('src');el.load();}
+function clearAll(){for(const el of box.querySelectorAll("video,audio")){releaseMedia(el);}box.replaceChildren();return 0}
+function playing(){return [...document.querySelectorAll('video,audio')].filter(el=>!el.paused&&el.readyState>=2).length}
+</script>

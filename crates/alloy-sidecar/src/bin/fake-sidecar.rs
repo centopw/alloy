@@ -33,11 +33,13 @@ use std::env;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use alloy_connector::fake::FakeConnector;
+use alloy_connector::fake::{FAKE_USER_ID, FakeConnector};
 use alloy_connector::{
-    BackfillAnchor, ConnectionState, Connector, ConnectorError, ConnectorEvent, Frame, LoginInput,
-    MediaRef, OutgoingMessage, PROTOCOL_VERSION, SessionBlob, decode_frame, encode_frame,
+    BackfillAnchor, ChatKind, ConnectionState, Connector, ConnectorError, ConnectorEvent, Frame,
+    LoginInput, MediaRef, MessageKind, OutgoingMessage, PROTOCOL_VERSION, RemoteChat,
+    RemoteMessage, SendAck, SessionBlob, decode_frame, encode_frame,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -62,6 +64,12 @@ const STDIN_MODE_ENV: &str = "ALLOY_FAKE_SIDECAR_STDIN_MODE";
 const HOLD_DIR_ENV: &str = "ALLOY_FAKE_SIDECAR_HOLD_DIR";
 const LINGER_EXIT_AFTER_ENV: &str = "ALLOY_FAKE_SIDECAR_LINGER_EXIT_AFTER";
 const LINGER_EXIT_MS_ENV: &str = "ALLOY_FAKE_SIDECAR_LINGER_EXIT_MS";
+const START_PARAMS_LOG_ENV: &str = "ALLOY_FAKE_SIDECAR_START_PARAMS_LOG";
+const REPAIR_CHAT_ENV: &str = "ALLOY_FAKE_SIDECAR_REPAIR_CHAT";
+const SEND_PARAMS_LOG_ENV: &str = "ALLOY_FAKE_SIDECAR_SEND_PARAMS_LOG";
+const STICKERS_AS_PHOTOS_CHAT_ENV: &str = "ALLOY_FAKE_SIDECAR_STICKERS_AS_PHOTOS_CHAT";
+
+static STICKER_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// How many `restore` calls to answer with an injected failure, with the kind to answer with and
 /// the file that counts them across restarts.
@@ -350,7 +358,75 @@ async fn dispatch(
             encode_result(connector.restore(params.session).await?)
         }
         "start" => {
+            if let Ok(path) = env::var(START_PARAMS_LOG_ENV)
+                && let Ok(mut log) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+            {
+                let _ = writeln!(log, "{params}");
+            }
             connector.start(events.clone()).await?;
+            if let Ok(spec) = env::var(REPAIR_CHAT_ENV)
+                && let Some((target_id, resolved_title)) = spec.split_once('=')
+                && params
+                    .get("stored_chats")
+                    .and_then(Value::as_array)
+                    .is_some_and(|chats| {
+                        chats.iter().any(|chat| {
+                            chat.get("remote_chat_id").and_then(Value::as_str) == Some(target_id)
+                        })
+                    })
+            {
+                events
+                    .send(ConnectorEvent::ChatUpserted {
+                        chat: RemoteChat {
+                            stickers_as_photos: false,
+                            remote_chat_id: target_id.to_string(),
+                            kind: ChatKind::Direct,
+                            title: resolved_title.to_string(),
+                            avatar: None,
+                            last_activity_at: 0,
+                            unread_count: 0,
+                            is_pinned: false,
+                            pin_order: None,
+                            is_archived: false,
+                            is_muted: false,
+                            parent_remote_chat_id: None,
+                            is_forum: false,
+                        },
+                    })
+                    .await
+                    .map_err(|_| ConnectorError::Network {
+                        message: "the host stopped reading events".to_string(),
+                    })?;
+            }
+            if let Ok(chat_id) = env::var(STICKERS_AS_PHOTOS_CHAT_ENV)
+                && !chat_id.trim().is_empty()
+            {
+                events
+                    .send(ConnectorEvent::ChatUpserted {
+                        chat: RemoteChat {
+                            remote_chat_id: chat_id,
+                            kind: ChatKind::Direct,
+                            title: "Plain Demo Chat".to_string(),
+                            avatar: None,
+                            last_activity_at: 0,
+                            unread_count: 0,
+                            is_pinned: false,
+                            pin_order: None,
+                            is_archived: false,
+                            is_muted: false,
+                            parent_remote_chat_id: None,
+                            is_forum: false,
+                            stickers_as_photos: true,
+                        },
+                    })
+                    .await
+                    .map_err(|_| ConnectorError::Network {
+                        message: "the host stopped reading events".to_string(),
+                    })?;
+            }
             if offline_attempt.is_some() || offline_retry_millis.is_some() {
                 // Injected only when the test asks for it: it exercises the host's path for an
                 // offline report that names its retry attempt and the delay it will wait.
@@ -397,8 +473,70 @@ async fn dispatch(
             )
         }
         "send" => {
+            if let Ok(path) = env::var(SEND_PARAMS_LOG_ENV)
+                && let Ok(mut log) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+            {
+                let _ = writeln!(log, "{params}");
+            }
             let params = read_params::<SendParams>(params)?;
-            encode_result(connector.send(params.message).await?)
+            if let Some(sticker) = params.message.sticker {
+                if params.message.txn_id.trim().is_empty() {
+                    return Err(ConnectorError::InvalidInput {
+                        message: "txn_id must not be empty".to_string(),
+                    });
+                }
+                // Verify the session is logged in and the chat exists on the fake connector.
+                let chats = connector.list_chats(None, 100).await?;
+                if !chats
+                    .items
+                    .iter()
+                    .any(|chat| chat.remote_chat_id == params.message.remote_chat_id)
+                {
+                    return Err(ConnectorError::InvalidInput {
+                        message: format!("unknown chat: {}", params.message.remote_chat_id),
+                    });
+                }
+                let seq = STICKER_SEQ.fetch_add(1, Ordering::Relaxed);
+                let remote_msg_id = format!("fake-sticker-msg-{seq}");
+                let sent_at = 1_700_000_000_000 + (seq as i64) * 1_000;
+                let echo = RemoteMessage {
+                    remote_chat_id: params.message.remote_chat_id,
+                    remote_msg_id: remote_msg_id.clone(),
+                    txn_id: Some(params.message.txn_id.clone()),
+                    sender_remote_id: FAKE_USER_ID.to_string(),
+                    sender: None,
+                    is_own: true,
+                    sent_at,
+                    edited_at: None,
+                    kind: MessageKind::Sticker,
+                    body: None,
+                    formatted: None,
+                    reply_to_remote_msg_id: params.message.reply_to,
+                    media: Some(MediaRef {
+                        remote_ref: format!("fake-sticker:{remote_msg_id}"),
+                        mime: "image/webp".to_string(),
+                        size_bytes: None,
+                        width: sticker.width,
+                        height: sticker.height,
+                        duration_ms: None,
+                        file_name: None,
+                        thumbnail: None,
+                        catalogue_sticker_id: sticker.catalogue_id,
+                    }),
+                    pinned: false,
+                };
+                let _ = events.send(ConnectorEvent::Message { message: echo }).await;
+                encode_result(SendAck {
+                    txn_id: params.message.txn_id,
+                    remote_msg_id,
+                    sent_at,
+                })
+            } else {
+                encode_result(connector.send(params.message).await?)
+            }
         }
         "edit" => {
             let params = read_params::<EditParams>(params)?;

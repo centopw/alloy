@@ -1,257 +1,207 @@
 ---
-name: Modern Technical Workspace
+name: Copper Fluent
 colors:
-  surface: '#111318'
-  surface-dim: '#111318'
-  surface-bright: '#37393f'
-  surface-container-lowest: '#0c0e13'
-  surface-container-low: '#1a1b21'
-  surface-container: '#1e1f25'
-  surface-container-high: '#282a2f'
-  surface-container-highest: '#33353a'
-  on-surface: '#e2e2e9'
-  on-surface-variant: '#c2c6d6'
-  inverse-surface: '#e2e2e9'
-  inverse-on-surface: '#2e3036'
-  outline: '#8c909f'
-  outline-variant: '#424754'
-  surface-tint: '#adc6ff'
-  primary: '#adc6ff'
-  on-primary: '#002e6a'
-  primary-container: '#4d8eff'
-  on-primary-container: '#00285d'
-  inverse-primary: '#005ac2'
-  secondary: '#4edea3'
-  on-secondary: '#003824'
-  secondary-container: '#00a572'
-  on-secondary-container: '#00311f'
-  tertiary: '#ffb95f'
-  on-tertiary: '#472a00'
-  tertiary-container: '#ca8100'
-  on-tertiary-container: '#3e2400'
-  error: '#ffb4ab'
-  on-error: '#690005'
-  error-container: '#93000a'
-  on-error-container: '#ffdad6'
-  primary-fixed: '#d8e2ff'
-  primary-fixed-dim: '#adc6ff'
-  on-primary-fixed: '#001a42'
-  on-primary-fixed-variant: '#004395'
-  secondary-fixed: '#6ffbbe'
-  secondary-fixed-dim: '#4edea3'
-  on-secondary-fixed: '#002113'
-  on-secondary-fixed-variant: '#005236'
-  tertiary-fixed: '#ffddb8'
-  tertiary-fixed-dim: '#ffb95f'
-  on-tertiary-fixed: '#2a1700'
-  on-tertiary-fixed-variant: '#653e00'
-  background: '#111318'
-  on-background: '#e2e2e9'
-  surface-variant: '#33353a'
+  shell-canvas: '#ECEEF2'
+  card-surface: '#FFFFFF'
+  surface-subtle: '#F2F4F7'
+  surface-hover: '#E3E7EE'
+  nav-active: '#DFE4EC'
+  segment-track: '#E7EBF1'
+  text-primary: '#17191C'
+  text-secondary: '#565C66'
+  ink: '#17191C'
+  on-ink: '#FFFFFF'
+  copper: '#E8A66A'
+  copper-soft: '#F6DEC6'
+  selected-surface: '#E8A66A'
+  selected-text: '#17191C'
+  primary-fill: '#17191C'
+  primary-fill-hover: '#2C3036'
+  primary-text: '#FFFFFF'
+  badge-soft: '#F6DEC6'
+  pastel-mint: '#C4EBD4'
+  pastel-sky: '#D2E7FB'
+  pastel-coral: '#FAD8CE'
+  danger: '#B42318'
+  danger-soft: '#FDECEC'
+  bubble-other: '#F2F4F7'
+  bubble-own: '#E8A66A'
+  focus-ring: '#8A501D'
 typography:
-  headline-xl:
-    fontFamily: Inter
-    fontSize: 24px
-    fontWeight: '600'
-    lineHeight: 32px
-    letterSpacing: -0.02em
-  headline-lg:
-    fontFamily: Inter
-    fontSize: 18px
-    fontWeight: '600'
-    lineHeight: 24px
-    letterSpacing: -0.015em
-  headline-sm:
-    fontFamily: Inter
-    fontSize: 15px
-    fontWeight: '600'
-    lineHeight: 20px
-    letterSpacing: -0.01em
-  body-lg:
-    fontFamily: Inter
-    fontSize: 15px
-    fontWeight: '400'
-    lineHeight: 22px
-    letterSpacing: -0.005em
-  body-md:
-    fontFamily: Inter
-    fontSize: 14px
-    fontWeight: '400'
-    lineHeight: 20px
-    letterSpacing: 0em
-  body-sm:
-    fontFamily: Inter
-    fontSize: 13px
-    fontWeight: '400'
-    lineHeight: 18px
-    letterSpacing: 0em
-  label-md:
-    fontFamily: Inter
-    fontSize: 12px
-    fontWeight: '500'
-    lineHeight: 16px
-    letterSpacing: 0.01em
-  label-sm:
-    fontFamily: Inter
-    fontSize: 11px
-    fontWeight: '600'
-    lineHeight: 14px
-    letterSpacing: 0.03em
-  code-sm:
-    fontFamily: JetBrains Mono
-    fontSize: 12px
-    fontWeight: '400'
-    lineHeight: 16px
-    letterSpacing: 0em
+  display: { fontFamily: Inter, fontSize: 25px, fontWeight: '600', lineHeight: 32px, letterSpacing: -0.02em }
+  heading: { fontFamily: Inter, fontSize: 16px, fontWeight: '600', lineHeight: 24px, letterSpacing: -0.01em }
+  title: { fontFamily: Inter, fontSize: 15px, fontWeight: '600', lineHeight: 20px, letterSpacing: -0.01em }
+  body: { fontFamily: Inter, fontSize: 15px, fontWeight: '400', lineHeight: 22px, letterSpacing: 0em }
+  row: { fontFamily: Inter, fontSize: 13px, fontWeight: '400', lineHeight: 18px, letterSpacing: 0em }
+  preview: { fontFamily: Inter, fontSize: 12px, fontWeight: '400', lineHeight: 16px, letterSpacing: 0em }
+  meta: { fontFamily: Inter, fontSize: 12px, fontWeight: '500', lineHeight: 16px, letterSpacing: 0.01em }
+  code: { fontFamily: JetBrains Mono, fontSize: 12px, fontWeight: '400', lineHeight: 16px, letterSpacing: 0em }
 rounded:
-  sm: 0.125rem
-  DEFAULT: 0.25rem
-  md: 0.375rem
-  lg: 0.5rem
-  xl: 0.75rem
-  full: 9999px
+  card: 20px
+  bubble: 20px
+  bubble-tail: 6px
+  control: 12px
+  small: 6px
+  pill: 9999px
 spacing:
-  gutter: 0px
-  margin: 0px
-  space-2xs: 0.125rem
-  space-xs: 0.25rem
-  space-sm: 0.5rem
-  space-md: 0.75rem
-  space-lg: 1rem
-  space-xl: 1.5rem
-  space-2xl: 2rem
+  gutter: 12px
+  space-1: 4px
+  space-2: 8px
+  space-3: 12px
+  space-4: 16px
+  space-5: 20px
+  space-6: 24px
 ---
 
 ## Brand & Style
 
-This design system targets high-velocity software teams, distributed technical communities, and power communicators who demand absolute clarity, speed, and spatial efficiency. Drawing from the disciplined utility of Linear and the conversational fluidity of Telegram Desktop and Slack, the visual character is grounded, architectural, and utilitarian.
+Alloy is a calm client for personal Telegram and Messenger accounts, and the shell is a Fluent-like workspace: a neutral canvas with borderless white cards, one warm copper accent, and one filled primary action per screen.
 
-The aesthetic follows an understated, high-density dark mode approach:
-- **Tone:** Professional, precise, whisper-quiet, and engineering-centric.
-- **Visual Discipline:** Zero decorative noise, zero diffuse ambient glows, and zero non-functional gradients.
-- **Hierarchy:** Structural integrity relies on strictly nested structural panes, hairline boundary dividers (`1px`), subtle tint-shifted surface layers, and purposeful high-contrast accents.
-- **Interaction Feel:** Snappy, instantaneous transitions (under 120ms) with tactile, distinct hover and active states designed for keyboard-driven workflows.
+- **Tone and discipline:** Calm and fluent; two surfaces only — canvas and card — plus soft tints that carry meaning, with no gradients, grain, `backdrop-filter` or card borders.
+- **Hierarchy:** Cards separate the jobs; inside a card, spacing and type weight do the work, and hairlines survive only as row dividers. Interaction is 150–180ms, hover a fill, selection copper.
+
+Every colour derives from the theme palette: all twelve themes take the same shell with no schema change, dark themes inverting the canvas/card pair and deep-tinting the pastels.
 
 ## Colors
 
-The palette is engineered exclusively for prolonged dark-room productivity, offering calibrated contrast ratios that exceed WCAG 2.1 AA requirements while mitigating eye fatigue.
-
 ### Surface Architecture & Foundations
-- **Base Canvas (`#0e1015`):** The primary view layer for the central chat timeline, message stage, and root background.
-- **Secondary Surface (`#151821`):** Applied to lateral structural containers, including the global server/workspace rail, room channel navigators, and the right inspector panel.
-- **Elevated Floating Surface (`#1c202d`):** Dedicated to modals, contextual popovers, dropdown flyouts, and floating message action bars.
-- **Active & Selected Surface (`#252a3a`):** Interactive selections, highlighted channel rows, and focused items.
-- **Subtle Hover Surface (`#1a1e2b`):** Immediate mouseover feedback for interactive rows, toolbar buttons, and menu elements.
+- **Shell Canvas (`#ECEEF2`):** The window background behind every card. Dark `#111316`; Pure black stays `#000000`.
+- **Card Surface (`#FFFFFF`):** Chat list, conversation, composer, details and settings cards, and the chat surface itself. Dark `#1C1F24`.
+- **Soft Surface (`#F2F4F7`):** Received bubbles, search fields, the pinned row, inset plates. Dark `#252931`.
+- **Hover / Active Fill (`#E3E7EE` hover, `#DFE4EC` active):** Pointer feedback on rows and quiet controls; the rail item selected or toggled on. Dark `#2C313B` hover, `#252A33` active.
 
 ### Structural Strokes & Dividers
-- **Hairline Border (`#232734`):** The universal separator used for all panel partitions, dividers, table headers, and structural fences.
-- **Focus / Active Border (`#3b82f6`):** Applied during keyboard focus states, inline editor focuses, and selected state outlines.
+- **Row Divider (`rgba(23, 25, 28, 0.08)`):** The only line in the interface, and only inside a card between the rows of one group. Dark `rgba(255, 255, 255, 0.09)`.
+- **Divider on Copper (`rgba(23, 25, 28, 0.16)`):** Separates text from the status line inside a selected row or own message.
+- **Cards draw no border;** surface alone tells a card from the canvas.
+- **Focus Ring (`--alloy-color-accent-primary`: `#8A501D` light, `#E8A66A` dark):** a 2px ring, 2px offset; never removed, never colour-only.
 
 ### Functional Accents
-- **Brand Primary Accent (`#3b82f6`):** Vibrant cobalt blue reserved strictly for actionable affordances: active indicators, primary submit buttons, unread badges, mention highlights, and pinned focus states.
-- **Success (`#10b981`):** Active user presence indicators, operational connection states, and successful execution toasts.
-- **Warning / Alert (`#f59e0b`):** Warning banners, pending verification states, and rate-limit notices.
-- **Danger / Destructive (`#ef4444`):** Revoke actions, disconnect warnings, error states, and destructive channel operations.
+- **Copper (`#E8A66A`):** Selection and warmth — selected chat row, own messages in the Alloy themes, the rail's active indicator, soft unread badges, the brand mark. It carries Ink text (`#17191C`); copper is never body text and white never sits on it.
+- **Primary Fill (`#17191C` light, `#F3F4F6` dark):** Exactly one filled button per screen — Send, Add account, the first-run action — with `on-ink` text.
+- **Mint (`#C4EBD4`), Sky (`#D2E7FB`), Coral (`#FAD8CE`):** Flat pastel cards only in the details panel, start screen and settings page, each with its text pair and a `-control`; dark themes use deep tints (`#1B3328`, `#1A2D40`, `#38221D`) and light text.
+- **Danger (`#B42318`, soft `#FDECEC`):** Failed sends and destructive confirmations; a failed message turns its own bubble pale red with the quiet status line inside it, never a red box beside it. Success (`#1D6847`) marks connected and delivered states with words.
 
 ### Typography Hierarchy
-- **Text Primary (`#f1f5f9`):** Message body strings, input text, dialog titles, and primary headers.
-- **Text Secondary (`#94a3b8`):** Channel titles, section metadata, active timestamps, and secondary button text.
-- **Text Muted (`#64748b`):** Inactive timestamps, system events, keyboard shortcut tooltips, and ghosted placeholders.
+- **Text Primary (`#17191C` light, `#F3F4F6` dark):** Row names, message bodies, card titles, input text.
+- **Text Secondary (`#565C66` light, `#A1A9B5` dark):** Previews, subtitles, rail labels, timestamps.
+- **Muted / Draft (`#8F4212` light, `#F0B27A` dark):** Draft markers and quiet meta; a draft keeps the word "Draft:".
 
 ## Typography
 
-The type scale is built around `Inter`, prioritizing neutral clarity, tall x-height, and legible glyph distinctions at dense interface scales. Code elements leverage `JetBrains Mono` for cryptographic identifiers, markdown blocks, and log traces.
+Inter for the interface, JetBrains Mono for identifiers, code and labels; both bundled locally. Sizes run through the `--alloy-font-size-*` chrome tokens so the text-size preference scales them.
 
 ### Functional Applications
-- **`headline-xl` (24px/600):** Top-level modal titles, empty workspace display states, full-screen room settings.
-- **`headline-lg` (18px/600):** Room timeline headers, inspector drawer headers, major popover headings.
-- **`headline-sm` (15px/600):** Author names in grouped messages, card titles, section category titles.
-- **`body-lg` (15px/400):** Primary message body text in standard timeline layouts, optimized for sustained reading.
-- **`body-md` (14px/400):** Compact chat mode, input composer text, inspector key-value descriptions.
-- **`body-sm` (13px/400):** Channel item lists, user bio previews, thread reply counts, rich embed sub-descriptions.
-- **`label-md` (12px/500):** Timestamps, filter tags, reactions counts, composer mode switches.
-- **`label-sm` (11px/600, uppercase):** Section dividers (e.g., "TEXT CHANNELS", "DIRECT MESSAGES"), keyboard key badge indicators, unread count pills.
-- **`code-sm` (12px/400):** Inline markdown backticks, chat and message ids, and network user handles.
+- **`display` (25px/600):** Page title in a card header — "Chats", "Settings", a room name on the phone.
+- **`heading` (16px/600) / `title` (15px/600):** Card headings, panel titles, and the open room's name.
+- **`body` (15px/400):** Message text and composer text.
+- **`row` (13px/400):** Chat names, list rows, settings values.
+- **`preview` (12px/400):** Last-message previews, secondary panel text, rail labels.
+- **`meta` (12px/500):** Timestamps, counts, status lines; caps labels use `--alloy-letter-spacing-caps`.
+- **`code` (12px/400 JetBrains Mono):** Inline code, message ids, network handles.
 
 ## Layout & Spacing
 
-This layout uses a continuous multi-pane workspace without external gutters or outer canvas margins. The application viewport relies on edge-to-edge docked columns separated by precise `1px` borders.
+The window is a canvas with cards on it: a 12px gutter at the edge and between every card. No docked panes, no hairlines between regions.
 
 ### Column Architecture (Desktop Layout)
-1. **Workspace Icon Rail (Far Left):** Fixed width of `68px`. Holds primary server hubs, personal status, user avatar, and global settings toggles.
-2. **Channel & Room Sidebar:** Fixed width of `240px` (resizable between `200px` and `320px`). Hosts room lists, filter tags, active voice channels, and direct chats.
-3. **Primary Chat Timeline (Center):** Fluid stretch container (minimum `480px`). Contains room header, scrollable virtualization message list, and sticky bottom composer.
-4. **Collapsible Inspector / Thread Drawer (Far Right):** Collapsible panel (`320px` to `420px`). Hosts room details, pinned items, media galleries, or contextual reply threads.
+1. **Navigation Rail (Far Left):** 88px, on the canvas, no card. Brand mark, views, networks and tag toggles; theme and Settings at the bottom.
+2. **Chat List Card:** 280–440px, default 348, user-resizable: view title, chat count and sort, search, removable scope chips, rows.
+3. **Conversation Card:** Fluid, minimum 480px: header, pinned row, timeline.
+4. **Composer Card:** Below the conversation at exactly its width; with forum topics it docks under the whole card.
+5. **Details Card:** 320–420px when open (default 380, user-resizable), the third card in the row.
+6. **Settings:** Covers the area right of the rail while the rail stays active; one column of cards, maximum 720px.
 
 ### Adaptive Behavior
-- **Desktop (>= 1280px):** 4-pane layout fully expanded (Rail + Channels + Timeline + Inspector).
-- **Tablet / Narrow Window (768px – 1279px):** Inspector defaults to an off-canvas overlay panel; channels sidebar can collapse into an icon drawer (`60px`).
-- **Mobile (< 768px):** Single-column stacked state. Rail switches to bottom navigation; channels and timeline operate on a drill-down navigation stack.
+- **Desktop (≥900px):** Rail + chat list + conversation, plus the details card when open.
+- **Narrow (<900px):** No rail; the view switch, then one scrolling chip row of networks, tags and Group.
+- **Phone:** Single pane with the existing drill-down, the bottom bar's destinations, 44px targets, safe-area insets; the composer stays at the bottom of the chat pane.
+- **Reduced motion:** 0ms.
 
 ### Internal Spacing Cadence
-- **`space-2xs` (2px):** Micro gaps between nested status dots and labels.
-- **`space-xs` (4px):** Gaps between message reaction pills, tag padding, list item vertical spacing.
-- **`space-sm` (8px):** Spacing between grouped avatar and message text; padding inside compact buttons and inputs.
-- **`space-md` (12px):** Standard padding for sidebar room rows, popover list items, and reaction bars.
-- **`space-lg` (16px):** Timeline outer horizontal gutters, message composer interior padding, panel header padding.
-- **`space-xl` (24px):** Inspector container padding, modal container interior margin.
+- **12px:** Between cards and at the window edge.
+- **16–20px:** Inside a card: header padding, row padding, settings rows.
+- **8px:** Between a row's avatar and its text, between chips, inside quiet buttons.
+- **4px:** Between a name and its preview, between a message's text and its status line.
 
 ## Elevation & Depth
 
-Visual hierarchy does not use soft colored glows, warm skeuomorphism, or high-contrast drop shadows. Depth is achieved via **tonal layering**, **hairline boundaries**, and **deliberate backdrop filtration**.
-
 ### Elevation Tiers
-- **Tier 0 (Root Timeline / `#0e1015`):** Lowest layer. Non-elevated, clean matte canvas.
-- **Tier 1 (Peripheral Structural Rails / `#151821`):** Bordered with a right or left `1px solid #232734` boundary. Creates architectural containment without cast shadows.
-- **Tier 2 (Sticky Headers & Inline Elements / `#0e1015` with 85% opacity):** Timestamps dividers, pinned timeline summaries, and top navbars utilize `backdrop-filter: blur(12px)` and a bottom border of `1px solid #232734`.
-- **Tier 3 (Floating Overlays & Context Menus / `#1c202d`):** Dropdowns, emoji pickers, floating action bars, and autocomplete drawers feature a `1px solid #2e3446` border and a crisp shadow: `0 8px 24px -4px rgba(0, 0, 0, 0.6)`.
-- **Tier 4 (System Modals):** Centered dialogs sitting on `#1c202d` with a `1px solid #333a4d` frame, surrounded by a scrim overlay of `#05070a` at `70% opacity` with `backdrop-filter: blur(8px)`.
+- **Tier 0 (Canvas):** The only background.
+- **Tier 1 (Cards):** 20px radius, no border, no shadow.
+- **Tier 2 (Inset plates):** Received bubbles, search, the pinned row, segmented tracks. 12px on controls, 20px on bubbles.
+- **Tier 3 (Floating layers):** Menus, dialogs, popovers, the command palette, tooltips: opaque card surface, a hairline border, the only drop shadow, portalled to the document body.
 
 ## Shapes
 
-The design system adopts a crisp, modern geometric shape logic (soft level `1`). Elements balance structural sharpness with slight corner rounding to prevent visual fatigue while preserving dense information alignment.
+One soft, fluent shape language: large radii on cards, small radii on controls, full pills for avatars and badges; a nested radius is at most its parent's minus the padding between them.
 
 ### Corner Radii Guidelines
-- **Zero Radius (`0px`):** All major docked panel interfaces (rail, sidebar, inspector boundaries), split-view dividers, and window frame edges.
-- **Soft Component Radius (`4px` - default):** Reaction pills, filter chips, keyboard shortcut badges (`kbd`), context menu options, and timeline embed attachments.
-- **Medium Radius (`6px`):** Form inputs, message composer wrapper, modal dialog shells, toast alerts, and buttons.
-- **Circular (`9999px`):** User presence status dots, count notification pills, and avatar roundels (except workspace icons, which use `8px` smooth squircle transitions).
+- **20px (`--alloy-card-radius`, `--alloy-bubble-radius`):** Every card, text bubbles, bare pictures and albums, and floating shells.
+- **12px (`--alloy-radii-md`/`lg`, `--alloy-bubble-radius-nested`):** Buttons, fields, search, chips, chat rows including the selected one, rail items, settings rows, cards nested in a bubble.
+- **6px (`--alloy-radii-sm`):** Bubble tail, tooltips, inline code, keyboard keys.
+- **Pill (`--alloy-radii-full`):** Avatars — people, chats and groups alike are circles — badges, rail indicator, segmented thumbs.
+- **0:** The phone's flush pane junction.
 
 ## Components
 
-### Workspace Icon Rail (Far-Left)
-- **Dimensions & Layout:** Exactly `68px` wide, vertically stacked, centered items with `12px` vertical gap.
-- **Workspace Buttons:** `44x44px` squircle (`8px` radius). Background `#1c202d` with a `1px solid #232734` border. Hover state morphs background to `#252a3a` and brightens border to `#3b82f6`.
-- **Active State Indicator:** An absolute left-aligned bar (`3px` wide, `24px` high, `#3b82f6`, rounded right edge) sliding vertically to match the active workspace.
+### Navigation Rail
+- **Dimensions:** 88px wide, full height, on the canvas, no card or divider; items stack 2px apart within a group and 12px between groups.
+- **Item:** 20px icon above a 12px label, 46px tall, 12px radius; hover and focus paint the active-navigation surface, and the selected view carries a 3px copper indicator on its leading edge.
+- **Groups:** Views (single choice) above networks and tag toggles; badges are chips, not solid dots.
+- **Bottom:** Theme toggle and Settings; Settings keeps the active treatment while open.
+- **Phones:** No rail; a view switch and one chip row (networks, tags, Group) above the chat list.
 
 ### Channels & Room List
-- **Section Headers:** `label-sm` in `#64748b`, uppercase, with `8px` vertical padding, expandable toggle arrow icon.
-- **Room Rows:** Height `32px`, horizontal padding `8px`, border radius `4px`. Text in `#94a3b8` (`body-sm`).
-- **Row Interaction:** Hover applies background `#1a1e2b` and text `#f1f5f9`. Active state sets background `#252a3a`, text `#f1f5f9`, font-weight `500`.
-- **Unread & Mentions:** Bold title text `#f1f5f9`, small unread dot (`6px`, `#3b82f6`) or badge pill with mention count (`#3b82f6` background, `#ffffff` text, `label-sm`).
+- **Card:** 20px radius, 20px padding. The header holds the view title (`display`), the chat count and one sort button (Newest, Unread, Name).
+- **Header state:** The active view names the list, and active networks and tags show as removable scope chips under the search ("Telegram ×"), so a filtered list explains itself. Tag grouping and the account scope sit in the sort and pane menu; phones show one chip row of networks and tags.
+- **Row:** 40px avatar, name in `row` at 600 weight, preview in text-secondary, time and unread badge on the right; the selected row is a solid copper fill with ink text and one target, and muted rooms keep the name in text-secondary with a muted bell.
 
 ### Message Timeline & Message Groups
-- **Grouped Stream Layout:** Avatar displayed only on initial message of a continuous cluster; subsequent messages inside a 5-minute window indent to match the `40px` avatar margin.
-- **Hover State:** Entire message group highlights with `#151821` at full width; reveals a floating micro-action toolbar (Add Reaction, Reply in Thread, More) anchored top-right with background `#1c202d` and `1px solid #232734`.
-- **Mentions & Targets:** Messages mentioning the current user render with an inset left border `2px solid #3b82f6` and background tint `rgba(59, 130, 246, 0.08)`.
+- **Header:** 44px avatar, room name (`display`), network dot with member count, notifications and details toggles.
+- **Pinned row:** A soft inset plate with the pin icon, author, a clamped excerpt and a close control.
+- **Bubbles:** Received on the soft surface, own solid copper with ink text in the Alloy themes, both 20px with a 6px sender-side tail; a 32px circle avatar sits on the sender side, and time and ticks sit inside the bubble bottom-right in `meta`.
+- **Replies:** The quote is the bubble's first band, not a second surface: a 3px sender-colour spine, a 6px radius, an 8% tint, the sender's name over a clamped excerpt, and a click that jumps to the original. `modern` and `irc` keep it above the text.
+- **Failed:** The bubble turns `status-failed-bg` with a soft `status-error` rim and the quiet status line inside it: alert icon, "Failed to send" · Retry (retryable only) · Discard (transaction only).
+- **Motion:** New messages fade in only when reduced motion is off.
 
 ### Message Composer
-- **Container:** Grounded at timeline base with horizontal margin `16px`, bottom margin `16px`. Wrapped in a `1px solid #232734` frame with background `#151821` and `rounded-md` (`6px`).
-- **Focus State:** Border shifts to `1px solid #3b82f6` with zero outer glow.
-- **Structure:** Multi-line auto-expanding editor (`body-md`), bottom accessory bar containing formatting tools (bold, code, attachments, emoji trigger) and a dedicated send button (`28x28px`, background `#3b82f6`, icon white).
+- **Card:** Its own card below the conversation, exactly its width, 20px radius, 20px padding; with forum topics it docks under the combined card.
+- **Field:** Soft surface, 12px radius, no border; focus draws the accent ring on the field, not a glow. The placeholder names the room ("Message Dev Circle").
+- **Controls:** Attach left, send right as the screen's filled primary button, disabled with a quiet fill until there is something to send.
+- **Attachment strip:** Staged pictures and videos keep thumbnails above the field in the same card, whose four corners stay.
+
+### Settings Page
+- **Placement:** Covers everything right of the rail, which stays visible and active; choosing a view, network or tag closes it and applies that filter, and the open chat stays mounted behind it. Phones use the whole screen.
+- **Cards:** Appearance (theme, density, text size as segmented controls) in a plain card, and connected accounts as a sky pastel card with the one filled primary action, Add account, and Log out per account; the server's Sync now lives in Devices & Sync.
+- **Rows:** Name and description left, control right — segmented tracks or quiet buttons, never full-width bars.
+- **Behavior:** Changes apply immediately; Esc or the rail's chat entry returns to the chat.
+
+### Room Details Card
+- **Placement:** The details column's wrapper is transparent and stacks separate cards; on phones a full-screen sheet from the conversation header.
+- **Content:** Mint identity card (large avatar, name, network and member count, topic, mute switch, close), sky shared-media card with its thumbnail grid, coral shared-files card, then a plain members card; a direct chat has none, an empty section no tinted card.
+- **Editing:** Read-first as in decision 0014; tags, search, pinned messages, links and chat background sit in the matching card.
+
+### Start Screen
+- **Layout:** Centered cards on the canvas: mint "N chats waiting for you" (up to four unread chats), coral drafts, sky accounts with their state; empty cards are hidden.
+- **Action:** The mint card's single filled button opens the first unread (recent chats when nothing is unread); Manage in the accounts card opens settings.
 
 ### Rich Embed Cards & Code Blocks
-- **Card Shell:** Background `#151821`, border `1px solid #232734`, border-radius `4px`, left border indicator `3px solid #3b82f6` (or specific service color). Max width `540px`.
-- **Code Blocks:** Full-width or inline rounded rects with background `#0a0c10` and hairline border `#1e2230`. Top strip displaying language tag in `label-sm` muted text with copy button.
+- **Card Shell:** Soft surface, 12px radius, no border; media fills the top with the card's radius.
+- **File rows:** A file-type glyph, name and size, and a download control; on copper bubbles they sit on a raised plate.
+- **Code Blocks:** A full-width soft plate with a `meta` language tag and a copy button; inline code is a 6px chip.
 
 ### Filter Tags & Reaction Chips
-- **Reactions:** Background `#151821`, border `1px solid #232734`, height `24px`, padding `2px 6px`, radius `4px`. Contains emoji + count (`label-md`). Hover: border `#3b82f6`. Active (user reacted): background `rgba(59, 130, 246, 0.15)`, border `#3b82f6`, text `#3b82f6`.
+- **Chips:** Soft surface or transparent with a hairline, 12px radius, 28px tall, `preview` text; the active chip uses the active-navigation fill with ink text.
+- **Reactions:** Pills under the bubble, soft surface with a count; reacted-by-you uses the copper-soft tint with ink text.
 
 ### Buttons
-- **Primary:** Background `#3b82f6`, text `#ffffff`, height `32px`, padding `0 12px`, radius `4px`, font weight `500`. Hover: `#2563eb`. Active: `#1d4ed8`.
-- **Secondary:** Background `#1c202d`, text `#f1f5f9`, border `1px solid #232734`. Hover: background `#252a3a`, border `#333a4d`.
-- **Ghost:** Background transparent, text `#94a3b8`. Hover: background `#1a1e2b`, text `#f1f5f9`.
+- **Primary:** Near-black with white text on light themes, near-white with ink text on dark; 36px tall, 13px/600 label. Exactly one per screen.
+- **Secondary:** Field surface, no border, primary text; hover paints the hover surface.
+- **Quiet:** Transparent with primary text; hover fills the field surface; used for Retry and Sync now where it is not the page's primary action.
+- **Focus:** A 2px `--alloy-color-accent-primary` ring with a 2px offset on every button, never removed.
 
 ### Modal Dialogs
-- **Backdrop:** `#05070a` with 70% opacity, `backdrop-filter: blur(8px)`.
-- **Card Shell:** Width `480px` to `560px`, background `#1c202d`, border `1px solid #2e3446`, radius `6px`, padding `24px`. Title in `headline-lg`. Explicit hairline divider above the footer actions.
+- **Backdrop:** A flat neutral scrim at 40%, no blur.
+- **Card Shell:** 20px radius, card surface, 24px padding, a hairline above the footer actions; 420–560px wide.
+- **Behavior:** Esc and outside click close, focus is trapped and returned, and the primary action is the only filled button.

@@ -1139,6 +1139,7 @@ mod tests {
 
     fn chat_upsert(account_id: &str, remote_chat_id: &str, parent: Option<&str>) -> ChatUpsert {
         ChatUpsert {
+            stickers_as_photos: false,
             account_id: account_id.to_string(),
             remote_chat_id: remote_chat_id.to_string(),
             kind: StoreChatKind::Group,

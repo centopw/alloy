@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use alloy_connector::{Connector, ConnectorError};
 use alloy_protocol::{Network, NetworkInfoDto, NetworkSettingKind};
-use alloy_sidecar::{SidecarConfig, SidecarConnector};
+use alloy_sidecar::{SidecarConfig, SidecarConnector, StoredChat};
 use alloy_storage::{SecretStore, StorageError};
 use alloy_telegram::{ConfigError, TelegramConfig, TelegramConnector};
 use serde::{Deserialize, Serialize};
@@ -626,6 +626,16 @@ pub trait ConnectorFactory: Send + Sync {
         network: Network,
         account_dir: PathBuf,
     ) -> Result<Arc<dyn Connector>, ConnectorError>;
+
+    /// Restores a connector with chat metadata omitted from the network's initial inbox.
+    async fn create_with_stored_chats(
+        &self,
+        network: Network,
+        account_dir: PathBuf,
+        _stored_chats: Vec<StoredChat>,
+    ) -> Result<Arc<dyn Connector>, ConnectorError> {
+        self.create(network, account_dir).await
+    }
 }
 
 /// The production factory: in-process Telegram and, when installed, the Messenger sidecar.
@@ -724,17 +734,28 @@ impl ConnectorFactory for DefaultConnectorFactory {
         network: Network,
         account_dir: PathBuf,
     ) -> Result<Arc<dyn Connector>, ConnectorError> {
+        self.create_with_stored_chats(network, account_dir, Vec::new())
+            .await
+    }
+
+    async fn create_with_stored_chats(
+        &self,
+        network: Network,
+        account_dir: PathBuf,
+        stored_chats: Vec<StoredChat>,
+    ) -> Result<Arc<dyn Connector>, ConnectorError> {
         match network {
             Network::Telegram => {
                 let config = self.telegram_config().await?;
                 Ok(Arc::new(TelegramConnector::new(config)))
             }
             Network::Messenger => {
-                let config = self.messenger_config(account_dir).ok_or_else(|| {
+                let mut config = self.messenger_config(account_dir).ok_or_else(|| {
                     ConnectorError::NotSupported {
                         feature: convert::network_label(network).to_string(),
                     }
                 })?;
+                config.stored_chats = stored_chats;
                 let connector = SidecarConnector::spawn(config).await?;
                 Ok(Arc::new(connector))
             }

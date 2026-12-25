@@ -1,10 +1,11 @@
 <script lang="ts">
   import type { Component, Snippet } from 'svelte';
+  import type { HTMLButtonAttributes } from 'svelte/elements';
   import { Icon } from '$lib/icons';
 
   export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'link';
 
-  interface Props {
+  interface Props extends Omit<HTMLButtonAttributes, 'type' | 'disabled' | 'class' | 'children'> {
     variant?: ButtonVariant;
     size?: 'sm' | 'md' | 'lg';
     disabled?: boolean;
@@ -14,7 +15,6 @@
     ariaLabel?: string;
     tooltip?: string;
     shortcut?: string;
-    onclick?: (event: MouseEvent) => void;
     children?: Snippet;
     class?: string;
   }
@@ -31,7 +31,8 @@
     shortcut,
     onclick,
     children,
-    class: className = ''
+    class: className = '',
+    ...rest
   }: Props = $props();
 
   const iconSizes: Record<string, 16 | 20 | 24> = {
@@ -42,12 +43,13 @@
 </script>
 
 <button
+  {...rest}
   {type}
   disabled={disabled || loading}
-  aria-busy={loading || undefined}
-  aria-label={ariaLabel}
-  data-tooltip={tooltip}
-  data-shortcut={shortcut}
+  aria-busy={loading ? true : (rest['aria-busy'] ?? undefined)}
+  aria-label={ariaLabel ?? rest['aria-label']}
+  data-tooltip={tooltip ?? rest['data-tooltip']}
+  data-shortcut={shortcut ?? rest['data-shortcut']}
   {onclick}
   class="alloy-button variant-{variant} size-{size} {className}"
   class:icon-only={!!icon && !children}
@@ -66,19 +68,22 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px; /* token-audit: control rhythm between the 4px and 8px layout steps */
+    gap: var(--alloy-spacing-scale-2);
     height: var(--alloy-layout-control-height);
-    padding: 0 14px; /* token-audit: control inset, sized by the button not the layout grid */
-    border: 1px solid transparent;
+    padding: 0 var(--alloy-spacing-scale-4);
+    border: 0;
     border-radius: var(--alloy-radii-md);
     font-family: inherit;
-    font-size: var(--alloy-typography-size-base, 14px);
-    font-weight: var(--alloy-typography-weight-medium, 500);
+    font-size: var(--alloy-typography-size-sm);
+    font-weight: var(--alloy-typography-weight-semibold);
     line-height: inherit;
     white-space: nowrap;
     user-select: none;
     cursor: pointer;
-    transition: background-color var(--alloy-motion-duration-fast, 150ms) ease, border-color var(--alloy-motion-duration-fast, 150ms) ease, transform var(--alloy-motion-duration-instant, 75ms) ease;
+    transition:
+      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      transform var(--alloy-motion-duration-instant) var(--alloy-motion-easing-fluent);
   }
   .alloy-button:disabled {
     cursor: not-allowed;
@@ -89,12 +94,13 @@
   }
   .size-sm {
     height: var(--alloy-layout-control-height-sm);
-    padding: 0 10px; /* token-audit: control inset, sized by the button not the layout grid */
-    font-size: var(--alloy-typography-size-sm, 12px);
+    padding: 0 var(--alloy-spacing-scale-3);
+    font-size: var(--alloy-typography-size-xs);
   }
   .size-lg {
-    padding: 0 18px; /* token-audit: control inset, sized by the button not the layout grid */
-    font-size: var(--alloy-typography-size-lg, 16px);
+    height: 40px;
+    padding: 0 var(--alloy-spacing-scale-5);
+    font-size: var(--alloy-typography-size-base);
   }
   /* Icon-only buttons are square at their height. */
   .alloy-button.icon-only {
@@ -104,27 +110,26 @@
   .alloy-button.icon-only.size-sm {
     width: var(--alloy-layout-control-height-sm);
   }
+  .alloy-button.icon-only.size-lg {
+    width: 40px;
+  }
   .variant-primary {
-    background-color: var(--alloy-color-accent-fill);
-    color: var(--alloy-color-text-on-accent);
-    border-color: transparent;
+    background-color: var(--alloy-primary-fill);
+    color: var(--alloy-primary-text);
   }
   .variant-secondary {
-    background-color: var(--alloy-color-surface-elevated);
+    background-color: var(--alloy-field-surface);
     color: var(--alloy-color-text-primary);
-    border-color: var(--alloy-color-border-prominent);
   }
   .variant-ghost {
     background-color: transparent;
     color: var(--alloy-color-text-primary);
-    border-color: transparent;
   }
   .variant-danger {
     /* The dedicated fill keeps the white label at 4.5:1; status.error itself is tuned for
-       error TEXT on every surface (A11Y-09), while text.on_accent is Ink for Copper (ADR 0023). */
+       error TEXT on every surface (A11Y-09). */
     background-color: var(--alloy-danger-fill, var(--alloy-color-status-error));
     color: var(--alloy-danger-text);
-    border-color: transparent;
   }
   .variant-link {
     display: inline;
@@ -149,16 +154,16 @@
   }
   @media (hover: hover) {
     .variant-primary:not(:disabled):hover {
-      background-color: var(--alloy-color-accent-hover);
+      background-color: var(--alloy-primary-fill-hover);
     }
     .variant-secondary:not(:disabled):hover {
       background-color: var(--alloy-color-surface-hover);
     }
     .variant-ghost:not(:disabled):hover {
-      background-color: var(--alloy-color-surface-hover);
+      background-color: var(--alloy-field-surface);
     }
     .variant-danger:not(:disabled):hover {
-      filter: brightness(0.9);
+      filter: brightness(0.92);
     }
     .variant-link:not(:disabled):hover {
       text-decoration: underline;

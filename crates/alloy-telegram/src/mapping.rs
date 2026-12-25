@@ -512,10 +512,13 @@ fn thumbnail_ref(
     // PhotoSize has no MIME field. Telegram uses WebP for sticker previews.
     let (mime, file_name) = match pointer.kind {
         PointerKind::Photo => ("image/jpeg", format!("photo-{}-thumb.jpg", pointer.id)),
-        PointerKind::Document => ("image/webp", format!("sticker-{}-thumb.webp", pointer.id)),
+        PointerKind::Document | PointerKind::Sticker => {
+            ("image/webp", format!("sticker-{}-thumb.webp", pointer.id))
+        }
         PointerKind::Avatar => return None,
     };
     Some(Box::new(MediaRef {
+        catalogue_sticker_id: None,
         remote_ref: encode_pointer(&preview),
         mime: mime.to_string(),
         size_bytes: preview.size,
@@ -542,9 +545,11 @@ fn photo_ref(media: &tl::types::MessageMediaPhoto, chat_id: &str, msg_id: i32) -
         dc_id: Some(photo.dc_id),
         thumb,
         size: size.map(|bytes| bytes as u64),
+        set: None,
     };
     let thumbnail = thumbnail_ref(&pointer, &photo.sizes, size);
     Some(MediaRef {
+        catalogue_sticker_id: None,
         remote_ref: encode_pointer(&pointer),
         mime: "image/jpeg".to_string(),
         size_bytes: size.map(|bytes| bytes as u64),
@@ -556,19 +561,32 @@ fn photo_ref(media: &tl::types::MessageMediaPhoto, chat_id: &str, msg_id: i32) -
     })
 }
 
-fn document_ref(
-    media: &tl::types::MessageMediaDocument,
-    chat_id: &str,
-    msg_id: i32,
-) -> Option<(MessageKind, MediaRef)> {
-    let tl::enums::Document::Document(document) = media.document.as_ref()? else {
-        return None;
-    };
+/// Metadata extracted once from a Telegram document's attributes and fields.
+pub(crate) struct DocumentMeta {
+    pub is_sticker: bool,
+    pub is_mask: bool,
+    pub sticker_alt: Option<String>,
+    pub sticker_set: Option<StickerSetPointer>,
+    pub is_audio: bool,
+    pub is_voice: bool,
+    pub is_video: bool,
+    pub duration_ms: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub file_name: Option<String>,
+    pub mime: String,
+    pub size: Option<u64>,
+}
 
-    let mut sticker = false;
-    let mut audio = false;
-    let mut voice = media.voice;
-    let mut video = media.video;
+/// Scans a Telegram document once for the attributes shared by received messages and pack stickers.
+pub(crate) fn scan_document(document: &tl::types::Document) -> DocumentMeta {
+    let mut is_sticker = false;
+    let mut is_mask = false;
+    let mut sticker_alt = None;
+    let mut sticker_set = None;
+    let mut is_audio = false;
+    let mut is_voice = false;
+    let mut is_video = false;
     let mut duration_ms = None;
     let mut width = None;
     let mut height = None;
@@ -576,16 +594,26 @@ fn document_ref(
 
     for attribute in &document.attributes {
         match attribute {
-            tl::enums::DocumentAttribute::Sticker(_) => sticker = true,
+            tl::enums::DocumentAttribute::Sticker(attribute) => {
+                is_sticker = true;
+                is_mask = attribute.mask;
+                sticker_alt = Some(attribute.alt.clone());
+                if let tl::enums::InputStickerSet::Id(set) = &attribute.stickerset {
+                    sticker_set = Some(StickerSetPointer {
+                        id: set.id,
+                        access_hash: set.access_hash,
+                    });
+                }
+            }
             tl::enums::DocumentAttribute::Audio(attribute) => {
-                audio = true;
-                voice = voice || attribute.voice;
+                is_audio = true;
+                is_voice = is_voice || attribute.voice;
                 duration_ms = u64::try_from(attribute.duration)
                     .ok()
                     .map(|seconds| seconds * 1_000);
             }
             tl::enums::DocumentAttribute::Video(attribute) => {
-                video = true;
+                is_video = true;
                 if attribute.duration > 0.0 {
                     duration_ms = Some((attribute.duration * 1_000.0).round() as u64);
                 }
@@ -597,7 +625,7 @@ fn document_ref(
                 height = u32::try_from(attribute.h).ok();
             }
             tl::enums::DocumentAttribute::Filename(attribute) => {
-                file_name = Some(attribute.file_name.clone())
+                file_name = Some(attribute.file_name.clone());
             }
             _ => {}
         }
@@ -608,19 +636,99 @@ fn document_ref(
     } else {
         document.mime_type.clone()
     };
-    let kind = if sticker {
+    let size = u64::try_from(document.size).ok();
+
+    DocumentMeta {
+        is_sticker,
+        is_mask,
+        sticker_alt,
+        sticker_set,
+        is_audio,
+        is_voice,
+        is_video,
+        duration_ms,
+        width,
+        height,
+        file_name,
+        mime,
+        size,
+    }
+}
+
+/// Builds a [`MediaRef`] from a scanned Telegram document and its encoded pointer.
+pub(crate) fn document_media_ref(
+    document: &tl::types::Document,
+    meta: &DocumentMeta,
+    pointer: &MediaPointer,
+    include_thumbnail: bool,
+) -> MediaRef {
+    MediaRef {
+        catalogue_sticker_id: None,
+        remote_ref: encode_pointer(pointer),
+        file_name: meta.file_name.clone(),
+        mime: meta.mime.clone(),
+        size_bytes: meta.size,
+        width: meta.width,
+        height: meta.height,
+        duration_ms: meta.duration_ms,
+        // A sticker preview can be larger than the compressed animation.
+        thumbnail: if include_thumbnail {
+            document
+                .thumbs
+                .as_deref()
+                .and_then(|sizes| thumbnail_ref(pointer, sizes, None))
+        } else {
+            None
+        },
+    }
+}
+
+/// Builds a message-less [`MediaPointer`] for a sticker inside a Telegram pack, favourites, or
+/// recents list.
+pub(crate) fn pack_sticker_pointer(
+    document: &tl::types::Document,
+    meta: &DocumentMeta,
+    fallback_set: Option<StickerSetPointer>,
+) -> MediaPointer {
+    MediaPointer {
+        kind: PointerKind::Sticker,
+        chat: String::new(),
+        msg: 0,
+        id: document.id,
+        access_hash: document.access_hash,
+        file_reference: BASE64.encode(&document.file_reference),
+        dc_id: Some(document.dc_id),
+        thumb: String::new(),
+        size: meta.size,
+        set: meta.sticker_set.or(fallback_set),
+    }
+}
+
+fn document_ref(
+    media: &tl::types::MessageMediaDocument,
+    chat_id: &str,
+    msg_id: i32,
+) -> Option<(MessageKind, MediaRef)> {
+    let tl::enums::Document::Document(document) = media.document.as_ref()? else {
+        return None;
+    };
+
+    let meta = scan_document(document);
+    let voice = media.voice || meta.is_voice;
+    let video = media.video || meta.is_video;
+
+    let kind = if meta.is_sticker {
         MessageKind::Sticker
     } else if voice {
         MessageKind::Voice
-    } else if video || mime.starts_with("video/") {
+    } else if video || meta.mime.starts_with("video/") {
         MessageKind::Video
-    } else if audio || mime.starts_with("audio/") {
+    } else if meta.is_audio || meta.mime.starts_with("audio/") {
         MessageKind::Audio
     } else {
         MessageKind::File
     };
 
-    let size = u64::try_from(document.size).ok();
     let pointer = MediaPointer {
         kind: PointerKind::Document,
         chat: media_peer_chat(chat_id).to_string(),
@@ -630,26 +738,10 @@ fn document_ref(
         file_reference: BASE64.encode(&document.file_reference),
         dc_id: Some(document.dc_id),
         thumb: String::new(),
-        size,
+        size: meta.size,
+        set: meta.sticker_set,
     };
-    let reference = MediaRef {
-        remote_ref: encode_pointer(&pointer),
-        file_name,
-        mime,
-        size_bytes: size,
-        width,
-        height,
-        duration_ms,
-        // A sticker preview can be larger than the compressed animation.
-        thumbnail: if sticker {
-            document
-                .thumbs
-                .as_deref()
-                .and_then(|sizes| thumbnail_ref(&pointer, sizes, None))
-        } else {
-            None
-        },
-    };
+    let reference = document_media_ref(document, &meta, &pointer, meta.is_sticker);
     Some((kind, reference))
 }
 
@@ -876,6 +968,7 @@ pub(crate) fn chat_from_dialog(
     let is_archived = dialog.folder_id == Some(1);
     let pinned = dialog.pinned && !is_archived;
     Some(RemoteChat {
+        stickers_as_photos: false,
         remote_chat_id: entry.id.clone(),
         kind: entry.chat_kind,
         title: entry.title.clone(),
@@ -904,6 +997,7 @@ pub(crate) fn chat_from_topic(
     let muted_until = settings.mute_until.unwrap_or_default();
     let now_seconds = now_ms() / 1_000;
     RemoteChat {
+        stickers_as_photos: false,
         remote_chat_id: encode_topic(forum_id, topic.id),
         kind: ChatKind::Group,
         title: topic.title.clone(),
@@ -1020,8 +1114,10 @@ fn avatar_ref(chat: &str, photo_id: i64) -> MediaRef {
         dc_id: None,
         thumb: String::new(),
         size: None,
+        set: None,
     };
     MediaRef {
+        catalogue_sticker_id: None,
         remote_ref: encode_pointer(&pointer),
         mime: "image/jpeg".to_string(),
         size_bytes: None,
@@ -1041,6 +1137,8 @@ pub(crate) enum PointerKind {
     Photo,
     /// A document message (video, audio, voice, sticker, file).
     Document,
+    /// A sticker from a Telegram sticker set.
+    Sticker,
     /// A chat or user profile picture.
     Avatar,
 }
@@ -1069,6 +1167,15 @@ pub(crate) struct MediaPointer {
     pub thumb: String,
     /// Size in bytes when the network reported it.
     pub size: Option<u64>,
+    /// Sticker set identity for pack stickers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<StickerSetPointer>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct StickerSetPointer {
+    pub id: i64,
+    pub access_hash: i64,
 }
 
 /// Renders a media pointer as the opaque `remote_ref` the host stores.
@@ -1108,42 +1215,101 @@ impl Downloadable for MediaLocation {
     }
 }
 
+/// Refreshes a document or sticker pointer from a fresh TL document, preserving the requested
+/// rendition and byte count.
+pub(crate) fn refreshed_document_pointer(
+    document: &tl::types::Document,
+    pointer: &MediaPointer,
+) -> Option<MediaPointer> {
+    (document.id == pointer.id).then(|| MediaPointer {
+        file_reference: BASE64.encode(&document.file_reference),
+        ..pointer.clone()
+    })
+}
+
+/// Refreshes a sticker pointer from a `messages.getStickerSet` response.
+pub(crate) fn refreshed_sticker_pointer(
+    set: &tl::enums::messages::StickerSet,
+    pointer: &MediaPointer,
+) -> Option<MediaPointer> {
+    let tl::enums::messages::StickerSet::Set(full) = set else {
+        return None;
+    };
+    full.documents.iter().find_map(|doc| {
+        let tl::enums::Document::Document(document) = doc else {
+            return None;
+        };
+        refreshed_document_pointer(document, pointer)
+    })
+}
+
 /// Refresh only the file reference, preserving the requested rendition and byte count.
 /// An edited message may now point to a different file.
 pub(crate) fn refreshed_pointer(
     media: &tl::enums::MessageMedia,
     pointer: &MediaPointer,
 ) -> Option<MediaPointer> {
-    let (id, file_reference) = match (pointer.kind, media) {
+    match (pointer.kind, media) {
         (PointerKind::Photo, tl::enums::MessageMedia::Photo(media)) => {
             let tl::enums::Photo::Photo(photo) = media.photo.as_ref()? else {
                 return None;
             };
-            (photo.id, &photo.file_reference)
+            (photo.id == pointer.id).then(|| MediaPointer {
+                file_reference: BASE64.encode(&photo.file_reference),
+                ..pointer.clone()
+            })
         }
-        (PointerKind::Document, tl::enums::MessageMedia::Document(media)) => {
+        (
+            PointerKind::Document | PointerKind::Sticker,
+            tl::enums::MessageMedia::Document(media),
+        ) => {
             let tl::enums::Document::Document(document) = media.document.as_ref()? else {
                 return None;
             };
-            (document.id, &document.file_reference)
+            refreshed_document_pointer(document, pointer)
         }
-        _ => return None,
-    };
-    (id == pointer.id).then(|| MediaPointer {
-        file_reference: BASE64.encode(file_reference),
-        ..pointer.clone()
-    })
+        _ => None,
+    }
+}
+
+/// Decodes a document or sticker [`MediaPointer`] into a Telegram [`tl::enums::InputDocument`].
+pub(crate) fn pointer_input_document(
+    pointer: &MediaPointer,
+) -> Result<tl::enums::InputDocument, ConnectorError> {
+    if !matches!(pointer.kind, PointerKind::Document | PointerKind::Sticker) {
+        return Err(ConnectorError::InvalidInput {
+            message: "sticker reference does not point to a document".to_string(),
+        });
+    }
+    let file_reference =
+        BASE64
+            .decode(&pointer.file_reference)
+            .map_err(|error| ConnectorError::InvalidInput {
+                message: format!("invalid media reference: {error}"),
+            })?;
+    Ok(tl::types::InputDocument {
+        id: pointer.id,
+        access_hash: pointer.access_hash,
+        file_reference,
+    }
+    .into())
 }
 
 /// The location of a stored [`MediaPointer`], without touching the network.
+///
+/// Only [`PointerKind::Avatar`] requires a resolved `peer`; photos, documents and pack stickers
+/// build their file location directly from the pointer.
 pub(crate) fn pointer_location(
     pointer: &MediaPointer,
-    peer: PeerRef,
+    peer: Option<PeerRef>,
 ) -> Result<MediaLocation, ConnectorError> {
     if pointer.kind == PointerKind::Avatar {
+        let peer = peer.ok_or_else(|| ConnectorError::InvalidInput {
+            message: "avatar reference requires a peer".to_string(),
+        })?;
         return Ok(MediaLocation {
             location: tl::types::InputPeerPhotoFileLocation {
-                big: true,
+                big: false,
                 peer: peer.into(),
                 photo_id: pointer.id,
             }
@@ -1242,6 +1408,27 @@ impl AudioTag {
     }
 }
 
+fn uploaded_document(
+    file: tl::enums::InputFile,
+    mime: &str,
+    attributes: Vec<tl::enums::DocumentAttribute>,
+) -> tl::enums::InputMedia {
+    tl::types::InputMediaUploadedDocument {
+        nosound_video: false,
+        force_file: false,
+        spoiler: false,
+        file,
+        thumb: None,
+        mime_type: mime.to_string(),
+        attributes,
+        stickers: None,
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds: None,
+    }
+    .into()
+}
+
 /// The media of an uploaded file for a raw `messages.sendMedia`, mirroring what grammers' photo
 /// and document builders send: a photo for photo mimes, otherwise a document with its file name,
 /// plus the audio attribute that tells Telegram whether the clip is a track or a voice note.
@@ -1282,20 +1469,33 @@ pub(crate) fn input_media(
             .into(),
         );
     }
-    tl::types::InputMediaUploadedDocument {
-        nosound_video: false,
-        force_file: false,
-        spoiler: false,
-        file,
-        thumb: None,
-        mime_type: mime.to_string(),
-        attributes,
-        stickers: None,
-        video_cover: None,
-        video_timestamp: None,
-        ttl_seconds: None,
-    }
-    .into()
+    uploaded_document(file, mime, attributes)
+}
+
+/// The media of an uploaded static WebP sticker for a raw `messages.sendMedia`.
+pub(crate) fn sticker_input_media(
+    file: tl::enums::InputFile,
+    emoji: &str,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> tl::enums::InputMedia {
+    let w = width
+        .filter(|&value| value > 0)
+        .map_or(512, |value| i32::try_from(value).unwrap_or(i32::MAX));
+    let h = height
+        .filter(|&value| value > 0)
+        .map_or(512, |value| i32::try_from(value).unwrap_or(i32::MAX));
+    let attributes = vec![
+        tl::types::DocumentAttributeSticker {
+            mask: false,
+            alt: emoji.to_string(),
+            stickerset: tl::enums::InputStickerSet::Empty,
+            mask_coords: None,
+        }
+        .into(),
+        tl::types::DocumentAttributeImageSize { w, h }.into(),
+    ];
+    uploaded_document(file, "image/webp", attributes)
 }
 
 /// Duration of an Ogg file, read from the granule position of its last page.
@@ -1817,7 +2017,7 @@ mod tests {
 
         // The same pointer reaches Telegram as a request for the small rendition only.
         let peer = peer_ref("u7", 1).expect("user peer resolves");
-        let location = pointer_location(&pointer, peer).expect("location");
+        let location = pointer_location(&pointer, Some(peer)).expect("location");
         match location.location {
             tl::enums::InputFileLocation::InputPhotoFileLocation(found) => {
                 assert_eq!(found.thumb_size, "m");
@@ -1839,6 +2039,18 @@ mod tests {
 
         // Avatars are already small; no preview pointer is built for them.
         assert_eq!(avatar_ref("u7", 5).thumbnail, None);
+    }
+
+    #[test]
+    fn avatar_location_requests_the_small_photo() {
+        let pointer = decode_pointer(&avatar_ref("u7", 5).remote_ref).unwrap();
+        let location = pointer_location(&pointer, Some(peer_ref("u7", 1).unwrap())).unwrap();
+        let tl::enums::InputFileLocation::InputPeerPhotoFileLocation(photo) = location.location
+        else {
+            panic!("expected a peer photo");
+        };
+        assert!(!photo.big);
+        assert_eq!(photo.photo_id, 5);
     }
 
     #[test]
@@ -1931,7 +2143,8 @@ mod tests {
                 let mut expired = pointer.clone();
                 expired.file_reference.clear();
                 assert_eq!(refreshed_pointer(&source, &expired).unwrap(), pointer);
-                let location = pointer_location(&pointer, peer_ref("u7", 1).unwrap()).unwrap();
+                let location =
+                    pointer_location(&pointer, Some(peer_ref("u7", 1).unwrap())).unwrap();
                 assert_eq!(location.size, Some(bytes));
                 let tl::enums::InputFileLocation::InputDocumentFileLocation(found) =
                     location.location
@@ -2188,5 +2401,111 @@ mod tests {
             &document.attributes[1],
             tl::enums::DocumentAttribute::Audio(audio) if audio.duration == 3 && audio.voice
         ));
+    }
+
+    #[test]
+    fn old_pointer_without_set_decodes() {
+        let old_json = r#"{"kind":"document","chat":"u7","msg":11,"id":777,"access_hash":8001,"file_reference":"BAUG","dc_id":2,"thumb":"","size":55000}"#;
+
+        let pointer = decode_pointer(old_json).expect("old pointer without `set` decodes");
+
+        assert_eq!(pointer.kind, PointerKind::Document);
+        assert_eq!(pointer.chat, "u7");
+        assert_eq!(pointer.msg, 11);
+        assert_eq!(pointer.id, 777);
+        assert_eq!(pointer.access_hash, 8001);
+        assert_eq!(pointer.file_reference, "BAUG");
+        assert_eq!(pointer.dc_id, Some(2));
+        assert_eq!(pointer.thumb, "");
+        assert_eq!(pointer.size, Some(55_000));
+        assert_eq!(pointer.set, None);
+    }
+
+    #[test]
+    fn sticker_pointer_round_trips() {
+        let pointer = MediaPointer {
+            kind: PointerKind::Sticker,
+            chat: String::new(),
+            msg: 0,
+            id: 9_901,
+            access_hash: 42_002,
+            file_reference: BASE64.encode([9, 8, 7]),
+            dc_id: Some(4),
+            thumb: "m".to_string(),
+            size: Some(12_345),
+            set: Some(StickerSetPointer {
+                id: 500,
+                access_hash: 600,
+            }),
+        };
+
+        let encoded = encode_pointer(&pointer);
+        let decoded = decode_pointer(&encoded).expect("sticker pointer decodes");
+        assert_eq!(decoded, pointer);
+
+        // Pack sticker locations need no resolved peer.
+        let location = pointer_location(&decoded, None).expect("sticker location needs no peer");
+        assert_eq!(location.dc_id, Some(4));
+        assert_eq!(location.size, Some(12_345));
+        let tl::enums::InputFileLocation::InputDocumentFileLocation(found) = location.location
+        else {
+            panic!("expected InputDocumentFileLocation");
+        };
+        assert_eq!(found.id, 9_901);
+        assert_eq!(found.access_hash, 42_002);
+        assert_eq!(found.file_reference, vec![9, 8, 7]);
+        assert_eq!(found.thumb_size, "m");
+
+        let input_doc = pointer_input_document(&decoded).expect("input document");
+        let tl::enums::InputDocument::Document(doc) = input_doc else {
+            panic!("expected InputDocument::Document");
+        };
+        assert_eq!(doc.id, 9_901);
+        assert_eq!(doc.access_hash, 42_002);
+        assert_eq!(doc.file_reference, vec![9, 8, 7]);
+
+        // Refreshing from `messages.getStickerSet` updates `file_reference` and preserves `thumb`.
+        let mut expired = decoded.clone();
+        expired.file_reference = BASE64.encode([0, 0, 0]);
+        let set_response = tl::enums::messages::StickerSet::Set(tl::types::messages::StickerSet {
+            set: tl::enums::StickerSet::Set(tl::types::StickerSet {
+                archived: false,
+                official: false,
+                masks: false,
+                emojis: false,
+                text_color: false,
+                channel_emoji_status: false,
+                creator: false,
+                installed_date: None,
+                id: 500,
+                access_hash: 600,
+                title: "Demo".to_string(),
+                short_name: "demo".to_string(),
+                thumbs: None,
+                thumb_dc_id: None,
+                thumb_version: None,
+                thumb_document_id: None,
+                count: 1,
+                hash: 1,
+            }),
+            packs: Vec::new(),
+            keywords: Vec::new(),
+            documents: vec![tl::enums::Document::Document(tl::types::Document {
+                id: 9_901,
+                access_hash: 42_002,
+                file_reference: vec![9, 8, 7],
+                date: 1_700_000_000,
+                mime_type: "image/webp".to_string(),
+                size: 12_345,
+                thumbs: None,
+                video_thumbs: None,
+                dc_id: 4,
+                attributes: Vec::new(),
+            })],
+        });
+        let refreshed =
+            refreshed_sticker_pointer(&set_response, &expired).expect("refreshes from set");
+        assert_eq!(refreshed, decoded);
+        assert_eq!(refreshed.thumb, "m");
     }
 }

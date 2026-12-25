@@ -6,6 +6,8 @@ import PairingAccept from './PairingAccept.svelte';
 import { isCompletePairingCode, normalizePairingCode } from './pairing';
 import type { DeviceView, PairingState, PairingView } from './types';
 import SettingsDialog from '../SettingsDialog.svelte';
+import { roomsStore } from '$lib/stores/rooms.svelte';
+import { viewport } from '$lib/stores/viewport.svelte';
 
 import { t } from '$lib/i18n';
 
@@ -28,6 +30,7 @@ afterEach(() => {
     destroy();
   }
   document.body.replaceChildren();
+  viewport.width = 1280;
 });
 
 function pairing(state: PairingState): PairingView {
@@ -56,6 +59,62 @@ const STATE_TEXT: Record<PairingState, string> = {
 const STATES = Object.keys(STATE_TEXT) as PairingState[];
 
 describe('settings navigation', () => {
+  it('opens the linked section straight from a deep link, not the section list', async () => {
+    const target = render(SettingsDialog, {
+      open: true,
+      initialSection: 'security-privacy' as const,
+      onclose: () => {},
+    });
+
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog).toBeTruthy();
+    expect(target.querySelector('[role="dialog"]')).toBeNull();
+    expect(dialog!.querySelector('#settings-section-title')?.textContent).toContain(
+      'Security & Privacy'
+    );
+  }, 20_000);
+
+  it('is a full-screen modal on phones, but a page beside the rail from 900px', () => {
+    viewport.width = 899;
+    render(SettingsDialog, { open: true, onclose: () => {} });
+    let dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.getAttribute('aria-modal')).toBe('true');
+
+    teardown.forEach((destroy) => destroy());
+    teardown.length = 0;
+    document.body.replaceChildren();
+
+    viewport.width = 900;
+    render(SettingsDialog, { open: true, onclose: () => {} });
+    dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.getAttribute('aria-modal')).toBeNull();
+  });
+
+  it('closes on Escape at both widths and keeps the page open when an account goes away', () => {
+    const onclose = vi.fn();
+    viewport.width = 900;
+    render(SettingsDialog, { open: true, onclose });
+    flushSync();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(onclose).toHaveBeenCalledTimes(1);
+
+    roomsStore.setAccounts([]);
+    flushSync();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+    onclose.mockClear();
+    teardown.forEach((destroy) => destroy());
+    teardown.length = 0;
+    document.body.replaceChildren();
+
+    viewport.width = 899;
+    render(SettingsDialog, { open: true, onclose });
+    flushSync();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(onclose).toHaveBeenCalledTimes(1);
+  });
   it('reaches Devices & Sync from the settings dialog', async () => {
     const target = render(SettingsDialog, { open: true, onclose: () => {} });
 
@@ -78,7 +137,7 @@ describe('settings navigation', () => {
     expect(dialog!.textContent).toContain(t('sync-server'));
     expect(dialog!.textContent).toContain(t('sync-devices'));
     expect(dialog!.textContent).toContain(t('sync-recovery'));
-  });
+  }, 20_000);
 });
 
 describe('DevicesSync pairing state machine', () => {

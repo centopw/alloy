@@ -1,13 +1,13 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
-  import { Avatar, Badge } from '../common';
-  import ConfirmDialog from '../common/ConfirmDialog.svelte';
+  import Avatar from '../common/Avatar.svelte';
+  import Badge from '../common/Badge.svelte';
+  import Button from '../common/Button.svelte';
   import TagChip from '../tags/TagChip.svelte';
-  import TagEditDialog from '../tags/TagEditDialog.svelte';
+  import TagDialogs from '../tags/TagDialogs.svelte';
   import Icon from '$lib/icons/Icon.svelte';
   import NetworkIcon from '$lib/icons/NetworkIcon.svelte';
-  import AlloyMark from '$lib/icons/AlloyMark.svelte';
-  import { Archive, ArchiveRestore, ArrowUpDown, Bell, BellOff, CheckCheck, ChevronDown, ChevronUp, Copy, Ellipsis, Info, Mail, Palette, PanelLeft, Pencil, Pin, PinOff, Plus, RefreshCw, Search, Settings, SlidersHorizontal, StickyNote, Tag, Trash2 } from '$lib/icons';
+  import { Archive, ArchiveRestore, ArrowUpDown, Bell, BellOff, CheckCheck, Copy, Ellipsis, Info, Mail, PanelLeft, Pin, PinOff, Plus, RefreshCw, Search, Settings, SlidersHorizontal, StickyNote, Tag, X } from '$lib/icons';
   import { contextmenu } from '$lib/platform/contextmenu';
   import { pullToRefresh } from '$lib/platform/pullToRefresh';
   import { shortcutLabel } from '$lib/platform/shortcuts';
@@ -15,7 +15,7 @@
   import { isRoomMuted, MUTE_FOREVER, networkName, ROOM_FILTERS, roomsStore, roomTitle, type RoomFilter } from '$lib/stores/rooms.svelte';
   import { session } from '$lib/stores/session.svelte';
   import { prefs } from '$lib/stores/prefs.svelte';
-  import { displayTags, TAG_COLOUR_VARS, TAG_COLOURS } from '$lib/stores/tags';
+  import { displayTags, TAG_COLOUR_VARS } from '$lib/stores/tags';
   import { tags } from '$lib/stores/tags.svelte';
   import { connectivity } from '$lib/stores/connectivity.svelte';
   import { refreshStore } from '$lib/stores/refresh.svelte';
@@ -26,6 +26,8 @@
   import type { Network, TagColour } from '$lib/generated';
   import { ui } from '$lib/stores/ui.svelte';
   import { viewport } from '$lib/stores/viewport.svelte';
+  import { themeStore } from '$lib/theme/theme.svelte';
+  import type { Density } from '$lib/theme/theme.svelte';
   import { formatListTime } from '$lib/content/format';
   import { highlightRuns } from '$lib/content/searchHighlight';
   import { backgroundItems, copyItems, notifyItems, openMenuFrom } from './roomMenus';
@@ -37,18 +39,103 @@
   import { muteRoom, unmuteRoom } from '$lib/stores/muteTimer.svelte';
   import { globalSearch, isSearchable } from '$lib/stores/globalSearch.svelte';
   import { forumTotals, indexForumTopics } from './forumTopics';
+  import { tagCounts as countRoomsPerTag, tagMenuItems } from './tagMenu';
   import { muteEndLabel } from '$lib/content/mute';
 
   import { t } from '$lib/i18n';
   interface Props {
     compact?: boolean;
+    resizing?: boolean;
     onselect?: (roomId: string) => void;
     onsettings?: (section?: 'tags' | 'account') => void;
     onexpand?: () => void;
     onsearch?: () => void;
   }
-  let { compact = false, onselect, onsettings, onexpand, onsearch }: Props = $props();
+  let { compact = false, resizing = false, onselect, onsettings, onexpand, onsearch }: Props = $props();
   const uid = $props.id();
+
+  let sidebarEl: HTMLElement | undefined = $state();
+  // Compact and expanded modes render different markup (rail avatars vs rows + search/tags).
+  // Fade the old content out over duration-fast, swap at opacity 0, then fade the new content in.
+  let renderedCompact = $state(untrack(() => compact));
+  let transitionPhase = $state<'idle' | 'out' | 'swap' | 'in'>('idle');
+  let swapTimer: ReturnType<typeof setTimeout> | null = null;
+  let settleTimer: ReturnType<typeof setTimeout> | null = null;
+  let transitionSeq = 0;
+
+  function clearTransitionTimers() {
+    transitionSeq += 1;
+    if (swapTimer !== null) {
+      clearTimeout(swapTimer);
+      swapTimer = null;
+    }
+    if (settleTimer !== null) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+    }
+  }
+
+  /** Reads `--alloy-motion-duration-fast` in ms; returns 0 under reduced motion or without tokens. */
+  function fastMotionMs(el: HTMLElement | undefined): number {
+    if (typeof window === 'undefined' || !el) return 0;
+    if (document.documentElement.dataset.reducedMotion === 'true') return 0;
+    if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return 0;
+    }
+    const raw = getComputedStyle(el).getPropertyValue('--alloy-motion-duration-fast').trim();
+    if (!raw) return 0;
+    const value = Number.parseFloat(raw);
+    if (!Number.isFinite(value) || value <= 0) return 0;
+    return raw.endsWith('ms') ? value : raw.endsWith('s') ? value * 1000 : value;
+  }
+
+  $effect(() => {
+    const target = compact;
+    const draggingSplit = resizing;
+    untrack(() => {
+      if (draggingSplit) {
+        clearTransitionTimers();
+        renderedCompact = target;
+        transitionPhase = 'idle';
+        return;
+      }
+      if (target === renderedCompact) {
+        if (transitionPhase === 'out' || transitionPhase === 'swap') {
+          clearTransitionTimers();
+          transitionPhase = 'idle';
+        }
+        return;
+      }
+      clearTransitionTimers();
+      const duration = fastMotionMs(sidebarEl);
+      if (duration <= 0) {
+        renderedCompact = target;
+        transitionPhase = 'idle';
+        return;
+      }
+      const seq = transitionSeq;
+      transitionPhase = 'out';
+      swapTimer = setTimeout(() => {
+        swapTimer = null;
+        if (seq !== transitionSeq) return;
+        renderedCompact = target;
+        // Commit the swapped markup at opacity 0, flush layout, then transition cleanly to opacity 1.
+        transitionPhase = 'swap';
+        void tick().then(() => {
+          if (seq !== transitionSeq) return;
+          void sidebarEl?.offsetWidth;
+          transitionPhase = 'in';
+          settleTimer = setTimeout(() => {
+            settleTimer = null;
+            if (seq !== transitionSeq) return;
+            transitionPhase = 'idle';
+          }, duration);
+        });
+      }, duration);
+    });
+  });
+
+  $effect(() => () => clearTransitionTimers());
 
   type RoomItem = (typeof roomsStore.rooms)[number];
 
@@ -71,8 +158,7 @@
 
   let vlist: VListHandle | undefined = $state();
   let groupsEl: HTMLDivElement | undefined = $state();
-  let renameTagId = $state<string | null>(null);
-  let pendingTagDelete = $state<{ id: string; name: string; count: number } | null>(null);
+  let tagDialogs = $state<ReturnType<typeof TagDialogs>>();
   // Derived, not a plain const: `t` reads the locale state, so a live locale switch relabels the
   // switcher and the sort menu instead of leaving them in the language they were built in.
   const SORT_LABELS = $derived<Record<RoomSort, string>>({
@@ -232,6 +318,14 @@
         disabled: refreshStore.busy,
         onselect: () => void refreshStore.run(),
       },
+      {
+        id: 'options',
+        label: t('sidebar-filter-and-sort'),
+        icon: SlidersHorizontal,
+        submenu: {
+          items: () => filterMenuItems(),
+        },
+      },
       { separator: true },
       { id: 'add-account', label: t('account-add'), icon: Plus, onselect: () => session.openAddAccount() },
       { id: 'settings', label: t('common-settings'), icon: Settings, onselect: () => onsettings?.() },
@@ -271,6 +365,22 @@
           },
         }),
       ),
+      ...(roomsStore.accounts.length > 1
+        ? [
+            { separator: true } as MenuItem,
+            ...roomsStore.accounts.map(
+              (account): MenuItem => ({
+                id: `account-${account.id}`,
+                label: account.display_name ?? t('chat-network-account'),
+                selected: roomsStore.accountFilter === account.id,
+                onselect: () => {
+                  roomsStore.networkFilter = null;
+                  roomsStore.accountFilter = account.id;
+                },
+              }),
+            ),
+          ]
+        : []),
       { separator: true },
       {
         id: 'sort',
@@ -279,6 +389,13 @@
         submenu: {
           items: () => sortItems(),
         },
+      },
+      {
+        id: 'group-tags',
+        label: t('sidebar-group'),
+        icon: Tag,
+        selected: prefs.roomSort === 'tag',
+        onselect: () => setSort(sortForGroupToggle(prefs.roomSort, sortBeforeGroup)),
       },
       { separator: true },
       {
@@ -291,65 +408,13 @@
     ];
   }
 
-  function colourLabel(colour: TagColour): string {
-    return colour.charAt(0).toUpperCase() + colour.slice(1);
-  }
-
-  /** Tag chip menu. A tag that only rooms carry (not in the catalogue) can just be added first. */
+  /** The shared tag menu, with the shared dialogs and this list's Settings navigation. */
   function tagItems(id: string): MenuItem[] {
-    const def = tags.defs.find((d) => d.id === id);
-    if (!def) {
-      return [{ id: 'add-tag', label: t('sidebar-add-to-my-tags'), icon: Pin, onselect: () => void tags.create(id, 'grey') }];
-    }
-    const index = tags.defs.indexOf(def);
-    const count = tagCounts.get(id) ?? 0;
-    return [
-      {
-        id: 'only',
-        label: t('sidebar-show-only-this-tag'),
-        icon: Tag,
-        selected: roomsStore.tagFilter === id,
-        onselect: () => (roomsStore.tagFilter = roomsStore.tagFilter === id ? null : id),
-      },
-      { id: 'rename', label: t('sidebar-rename-tag'), icon: Pencil, onselect: () => (renameTagId = id) },
-      {
-        id: 'colour',
-        label: t('tag-edit-dialog-colour'),
-        icon: Palette,
-        submenu: {
-          items: () =>
-            TAG_COLOURS.map(
-              (c): MenuItem => ({
-                id: `colour-${c}`,
-                label: colourLabel(c),
-                selected: tags.defs.find((d) => d.id === id)?.colour === c,
-                onselect: () => void tags.update(id, { colour: c }),
-              }),
-            ),
-        },
-      },
-      { id: 'up', label: t('sidebar-move-up'), icon: ChevronUp, disabled: index === 0, onselect: () => void tags.move(id, -1) },
-      {
-        id: 'down',
-        label: t('sidebar-move-down'),
-        icon: ChevronDown,
-        disabled: index === tags.defs.length - 1,
-        onselect: () => void tags.move(id, 1),
-      },
-      { separator: true },
-      { id: 'manage', label: t('sidebar-manage-tags'), icon: Settings, onselect: () => onsettings?.('tags') },
-      {
-        id: 'delete',
-        label: t('sidebar-delete-tag'),
-        icon: Trash2,
-        danger: true,
-        onselect: () => (pendingTagDelete = { id, name: def.name, count }),
-      },
-    ];
-  }
-
-  async function confirmDeleteTag() {
-    if (pendingTagDelete) await tags.remove(pendingTagDelete.id);
+    return tagMenuItems(id, tagCounts, {
+      onrename: (tagId) => tagDialogs?.rename(tagId),
+      onmanage: () => onsettings?.('tags'),
+      ondelete: (target) => tagDialogs?.remove(target),
+    });
   }
 
   const filterLabel = $derived(ROOM_FILTERS.find((f) => f.value === roomsStore.filter)?.label ?? t('room-filter-all'));
@@ -366,21 +431,84 @@
   });
   /** True whenever any non-default room or network filter is active. */
   const hasActiveFilter = $derived(activeFilter !== null || activeNetworkLabel !== null);
-  /** Summary of the active filter(s) for the filter control's label and the reset strip. */
-  const activeFilterSummary = $derived.by(() => {
-    if (activeFilter !== null && activeNetworkLabel !== null) {
-      return t('sidebar-filter-pair', { first: filterLabel, second: activeNetworkLabel });
-    }
-    if (activeFilter !== null) return filterLabel;
-    if (activeNetworkLabel !== null) return activeNetworkLabel;
-    return t('room-filter-all');
-  });
-
   function resetFilters() {
     roomsStore.filter = 'all';
     roomsStore.networkFilter = null;
     roomsStore.accountFilter = null;
   }
+
+  /** Name of the view the list shows: the rail's view, or Chats for All. */
+  const viewTitle = $derived(roomsStore.filter === 'all' ? t('sidebar-chats') : filterLabel);
+  /** What the heading counts: the chats the view, the filters and the search leave on screen. */
+  const visibleChatCount = $derived(roomsStore.visible.length);
+
+  interface ActiveChip {
+    key: string;
+    label: string;
+    colour: TagColour | null;
+    clear: () => void;
+  }
+
+  /** Removable chips for the network/account and tag filter in force; the view lives in the rail. */
+  const activeChips = $derived.by((): ActiveChip[] => {
+    const chips: ActiveChip[] = [];
+    if (roomsStore.networkFilter !== null) {
+      const net = roomsStore.networkFilter;
+      chips.push({
+        key: `network:${net}`,
+        label: networkName(net),
+        colour: null,
+        clear: () => (roomsStore.networkFilter = null),
+      });
+    } else if (roomsStore.accountFilter !== null) {
+      const id = roomsStore.accountFilter;
+      chips.push({
+        key: `account:${id}`,
+        label: roomsStore.accounts.find((a) => a.id === id)?.display_name ?? t('chat-network-account'),
+        colour: null,
+        clear: () => (roomsStore.accountFilter = null),
+      });
+    }
+    if (roomsStore.tagFilter !== null) {
+      const id = roomsStore.tagFilter;
+      const def = tagById.get(id);
+      chips.push({
+        key: `tag:${id}`,
+        label: def?.name ?? id,
+        colour: def?.colour ?? 'grey',
+        clear: () => (roomsStore.tagFilter = null),
+      });
+    }
+    return chips;
+  });
+
+  /**
+   * The phone's merged chip strip already shows and toggles the network and tag filter, so that row
+   * only carries what the strip has no chip for: an account filter picked from the desktop menu.
+   */
+  const removableChips = $derived(
+    viewport.isPhone ? activeChips.filter((chip) => chip.key.startsWith('account:')) : activeChips
+  );
+
+  /** A view, network, account or tag narrows the list: the empty state then offers Clear filters. */
+  const narrowed = $derived(hasActiveFilter || roomsStore.tagFilter !== null);
+
+  /** Clears every list narrowing, including the tag filter the old reset strip never owned. */
+  function clearFilters() {
+    resetFilters();
+    roomsStore.tagFilter = null;
+  }
+
+  /** Networks the user actually has an account on: the phone chip row only names real ones. */
+  const phoneNetworks = $derived.by((): Network[] => {
+    const present = new Set(roomsStore.accounts.map((a) => a.network));
+    return (['telegram', 'messenger'] as const).filter((net) => present.has(net));
+  });
+  const showPhoneNetworks = $derived(phoneNetworks.length > 1);
+
+  /** Row height must equal the virtual list's itemSize, so both follow the density setting. */
+  const ROW_HEIGHTS: Record<Density, number> = { compact: 56, normal: 64, cozy: 72 };
+  const rowHeight = $derived(ROW_HEIGHTS[themeStore.density] ?? 64);
   // The same count the shell badge shows: a forum counts once for its topics (`unreadChatCount`).
   const unreadRoomsCount = $derived(roomsStore.unreadChatCount);
   const multipleAccounts = $derived(roomsStore.accounts.length > 1);
@@ -406,22 +534,7 @@
   $effect(() => globalSearch.schedule(roomsStore.query));
   // One linear pass over all rooms for forum topics and tag counts instead of scanning per forum or per tag.
   const forumTopicsByParent = $derived(indexForumTopics(roomsStore.rooms, { excludeArchived: true }));
-  const tagCounts = $derived.by(() => {
-    const counts = new Map<string, number>();
-    for (const room of roomsStore.rooms) {
-      if (room.tags.length === 0) continue;
-      if (room.tags.length === 1) {
-        const id = room.tags[0];
-        counts.set(id, (counts.get(id) ?? 0) + 1);
-      } else {
-        const seen = new Set(room.tags);
-        for (const id of seen) {
-          counts.set(id, (counts.get(id) ?? 0) + 1);
-        }
-      }
-    }
-    return counts;
-  });
+  const tagCounts = $derived(countRoomsPerTag(roomsStore.rooms));
   const tagDefs = $derived(displayTags(tags.defs, roomsStore.rooms));
   const tagById = $derived(new Map(tagDefs.map((d) => [d.id, d] as const)));
   const tagChips = $derived(tagDefs.map((def) => ({ def, count: tagCounts.get(def.id) ?? 0 })));
@@ -630,17 +743,13 @@
     if (filter !== null && !tagById.has(filter)) roomsStore.tagFilter = null;
   });
 
-  // The compact rail hides search, the filter strip and tag chips, so entering compact mode clears
-  // any active query or filter instead of leaving a silently narrowed list (or trapping the user in
-  // archive) with no visible way to clear it.
+  // The compact rail hides the search field, so entering compact mode clears the query rather than
+  // leaving a silently narrowed list. Filters stay: the navigation rail shows and clears them even
+  // while the room list is collapsed (BUILD.md, Copper Fluent).
   $effect(() => {
     if (!compact) return;
     untrack(() => {
       if (roomsStore.query !== '') roomsStore.query = '';
-      if (roomsStore.tagFilter !== null) roomsStore.tagFilter = null;
-      if (roomsStore.filter !== 'all') roomsStore.filter = 'all';
-      if (roomsStore.networkFilter !== null) roomsStore.networkFilter = null;
-      if (roomsStore.accountFilter !== null) roomsStore.accountFilter = null;
     });
   });
 
@@ -665,13 +774,6 @@
     if (showPinned) parts.push(t('sidebar-pinned'));
     return parts.join(', ');
   }
-
-  const renameTag = $derived(tags.defs.find((d) => d.id === renameTagId) ?? null);
-  const tagDeleteMessage = $derived(
-    pendingTagDelete
-      ? `Remove tag ${pendingTagDelete.name} from ${pendingTagDelete.count} ${pendingTagDelete.count === 1 ? 'chat' : 'chats'}?`
-      : '',
-  );
 </script>
 
 <!-- The pane's quiet overflow control beside the traffic lights. -->
@@ -717,7 +819,7 @@
     class:drop-before={dropBefore}
     class:drop-after={dropAfter}
   >
-    {#if compact}
+    {#if renderedCompact}
       <!-- Kept outside the button and wired with aria-labelledby so TooltipLayer still shows the
            chat name tooltip even for read, unpinned chats (where textContent would otherwise match
            data-tooltip) while keeping a single shared button element without label-in-name drift. -->
@@ -728,14 +830,14 @@
     <button
       type="button"
       class="row"
-      class:compact-row={compact}
+      class:compact-row={renderedCompact}
       class:active
       class:unread={(unread > 0 || markedUnread) && !muted}
       class:muted
       data-room-id={r.id}
       aria-current={active ? 'true' : undefined}
-      aria-labelledby={compact ? compactLabelId : undefined}
-      data-tooltip={compact ? roomTitle(r) : undefined}
+      aria-labelledby={renderedCompact ? compactLabelId : undefined}
+      data-tooltip={renderedCompact ? roomTitle(r) : undefined}
       aria-keyshortcuts={reorderable ? 'Shift+F10 Alt+ArrowUp Alt+ArrowDown' : 'Shift+F10'}
       tabindex={viewport.isPhone ? undefined : r.id === rovingStopId ? 0 : -1}
       draggable={reorderable ? 'true' : undefined}
@@ -749,14 +851,14 @@
       ondragleave={(e) => onRowDragLeave(e, r)}
       ondrop={(e) => onRowDrop(e, r)}
     >
-      {#if compact}
+      {#if renderedCompact}
         <span class="pinned avatar" aria-hidden="true">
           <RoomAvatar
             roomId={r.id}
             displayName={roomTitle(r)}
             source={r.avatar}
             size={40}
-            shape={r.is_direct ? 'circle' : 'rounded'}
+            shape="circle"
           />
           {#if multipleAccounts}
             <span class="net" data-network={r.network}><NetworkIcon network={r.network} label={networkName(r.network)} /></span>
@@ -773,19 +875,27 @@
         </span>
       {:else}
         <span class="pinned avatar">
-          <RoomAvatar roomId={r.id} displayName={roomTitle(r)} source={r.avatar} size={32} shape={r.is_direct ? 'circle' : 'rounded'} />
-          {#if multipleAccounts}
-            <span class="net" data-network={r.network}><NetworkIcon network={r.network} label={networkName(r.network)} /></span>
-          {/if}
+          <RoomAvatar roomId={r.id} displayName={roomTitle(r)} source={r.avatar} size={40} shape="circle" />
         </span>
         <span class="text">
           <span class="title">{roomTitle(r)}</span>
           {#if draft}
-            <span class="preview"><span class="draft">{t('sidebar-draft')}</span> {draft}</span>
+            <span class="preview">
+              {#if multipleAccounts}<span class="line-net"><NetworkIcon network={r.network} label={networkName(r.network)} size={14} /></span>{/if}
+              <span class="preview-text"><span class="draft">{t('sidebar-draft')}</span> {draft}</span>
+            </span>
           {:else if opts.preview !== undefined}
-            {#if opts.preview}<span class="preview">{opts.preview}</span>{/if}
+            {#if opts.preview}
+              <span class="preview">
+                {#if multipleAccounts}<span class="line-net"><NetworkIcon network={r.network} label={networkName(r.network)} size={14} /></span>{/if}
+                <span class="preview-text">{opts.preview}</span>
+              </span>
+            {/if}
           {:else if prefs.roomListPreviews && r.latest_event}
-            <span class="preview">{r.latest_event.body}</span>
+            <span class="preview">
+              {#if multipleAccounts}<span class="line-net"><NetworkIcon network={r.network} label={networkName(r.network)} size={14} /></span>{/if}
+              <span class="preview-text">{r.latest_event.body}</span>
+            </span>
           {/if}
         </span>
         {#if showPinned}
@@ -820,7 +930,7 @@
         </span>
       {/if}
     </button>
-    {#if !compact && !viewport.isPhone}
+    {#if !renderedCompact && !viewport.isPhone}
       <button
         type="button"
         class="more"
@@ -879,7 +989,7 @@
     bind:this={vlist}
     data={virtualItems}
     getKey={(item: SidebarListItem) => item.key}
-    itemSize={compact ? 54 : 50}
+    itemSize={renderedCompact ? 54 : rowHeight}
     bufferSize={250}
     ssrCount={15}
     keepMounted={rovingStopIndex}
@@ -888,7 +998,7 @@
   >
     {#snippet children(item: SidebarListItem)}
       {#if item.kind === 'tag-header'}
-        {#if !compact}
+        {#if !renderedCompact}
           <div class="vlist-header" role="presentation">
             <h4>
               <span>{item.name}</span>
@@ -909,10 +1019,16 @@
   </VList>
 {/snippet}
 
-<section class="sidebar" class:compact aria-label={t('sidebar-rooms')}>
+<section
+  bind:this={sidebarEl}
+  class="sidebar"
+  class:compact={renderedCompact}
+  data-transition={transitionPhase === 'idle' ? undefined : transitionPhase}
+  aria-label={t('sidebar-rooms')}
+>
   <!-- Top bar beside (or below, in the compact rail) the traffic lights. -->
   <header class="head" data-tauri-drag-region use:contextmenu={paneItems}>
-    {#if compact}
+    {#if renderedCompact}
       <button
         type="button"
         class="icon rail-expand"
@@ -933,26 +1049,36 @@
         <Icon icon={Search} size={16} />
       </button>
     {:else}
-      {#if viewport.isPhone}
-        <!-- Phones keep the view's h1 for landmarks; the brand mark leads the search row below. -->
-        <h1 class="visually-hidden">{t('sidebar-chats')}</h1>
-      {/if}
-      {@render paneMore()}
+      <!-- The view names the list and counts what it holds; sort sits beside the count and the
+           pane's overflow menu keeps every other control (filters, accounts, grouping) reachable. -->
+      <div class="title-row">
+        <h1 class="view-title">{viewTitle}</h1>
+        <span class="chat-count">{t('sidebar-chat-count', { count: visibleChatCount })}</span>
+        <button
+          type="button"
+          class="icon sort-open"
+          aria-label={t('sidebar-sort')}
+          data-tooltip={t('sidebar-sort')}
+          aria-haspopup="menu"
+          use:contextmenu={sortItems}
+          onclick={(e) => openMenuFrom(e.currentTarget as HTMLElement, sortItems(), t('sidebar-sort'))}
+        >
+          <Icon icon={ArrowUpDown} size={16} />
+        </button>
+        {@render paneMore()}
+      </div>
     {/if}
   </header>
 
-  {#if !compact}
+  {#if !renderedCompact}
     {#if refreshStore.busy}
       <p class="refreshing" role="status">{t('sidebar-refreshing-hellip')}</p>
     {:else if refreshStore.error && !connectivity.offline}
       <p class="error" role="alert">{refreshStore.error}</p>
     {/if}
 
-    <!-- Alloy mark, search field, and the single filter/network/sort menu control. -->
+    <!-- The rail carries the Alloy mark; the list card only needs the one search field. -->
     <div class="search-row">
-      <span class="brand-mark" aria-hidden="true">
-        <AlloyMark size={20} />
-      </span>
       <div class="search">
         <Icon icon={Search} size={16} />
         <!-- Short placeholder: at 200px the long one clipped to "Search e". Full name stays on the input. -->
@@ -964,56 +1090,95 @@
         />
         {#if !viewport.isPhone}<kbd>{shortcutLabel('K')}</kbd>{/if}
       </div>
-      <button
-        type="button"
-        class="filter-open"
-        class:on={hasActiveFilter}
-        aria-pressed={hasActiveFilter}
-        aria-haspopup="menu"
-        aria-label={hasActiveFilter ? t('sidebar-room-list-options-filter', { filter: activeFilterSummary }) : t('sidebar-room-list-options')}
-        data-tooltip={t('sidebar-filter-and-sort')}
-        use:contextmenu={filterMenuItems}
-        onclick={(e) => openMenuFrom(e.currentTarget as HTMLElement, filterMenuItems(), t('sidebar-room-list-options'))}
-      >
-        <Icon icon={SlidersHorizontal} size={16} />
-        {#if hasActiveFilter}
-          <span class="filter-dot" aria-hidden="true"></span>
-        {/if}
-      </button>
     </div>
 
-    {#if hasActiveFilter}
-      <!-- The active room/network filter and the one press that clears it; shown only while filtering. -->
-      <div class="filter-context">
-        <span class="filter-context-label">{activeFilterSummary}</span>
-        <button type="button" class="filter-reset" onclick={resetFilters}>
-          {t('room-filter-all')}
-        </button>
+    {#if viewport.isPhone}
+      <!-- Phones have no rail: the views are one sideways-scrolling segmented row, and the
+           networks and tags follow as chips. -->
+      <div class="view-segments" role="toolbar" aria-label={t('rail-views')}>
+        {#each ROOM_FILTERS as view (view.value)}
+          <button
+            type="button"
+            class="segment"
+            aria-current={roomsStore.filter === view.value ? 'page' : undefined}
+            onclick={() => (roomsStore.filter = view.value)}
+          >
+            {view.label}
+          </button>
+        {/each}
       </div>
+      {#if showPhoneNetworks || tagChips.length > 0}
+        <!-- One sideways-scrolling strip: the networks the user has, the tags, and Group. The set
+             of chips the phone offers, in one row under the view segments. -->
+        <div class="tag-filter" role="toolbar" aria-label={t('sidebar-phone-filters')}>
+          {#if showPhoneNetworks}
+            {#each phoneNetworks as net (net)}
+              <button
+                type="button"
+                class="filter-chip"
+                aria-pressed={roomsStore.networkFilter === net}
+                onclick={() => {
+                  roomsStore.networkFilter = roomsStore.networkFilter === net ? null : net;
+                  roomsStore.accountFilter = null;
+                }}
+              >
+                <!-- The chip's own label names the network; the glyph is decoration beside it. -->
+                <span aria-hidden="true"><NetworkIcon network={net} label={networkName(net)} size={14} /></span>
+                <span class="chip-label">{networkName(net)}</span>
+              </button>
+            {/each}
+          {/if}
+          {#each tagChips as chip (chip.def.id)}
+            <div class="tag-chip" use:contextmenu={() => tagItems(chip.def.id)}>
+              <TagChip
+                label={chip.def.name}
+                colour={chip.def.colour}
+                count={chip.count}
+                pressed={roomsStore.tagFilter === chip.def.id}
+                onclick={() => (roomsStore.tagFilter = roomsStore.tagFilter === chip.def.id ? null : chip.def.id)}
+              />
+            </div>
+          {/each}
+          {#if tagChips.length > 0}
+            <!-- Beside the chips, not only in the sort submenu: a menu toggle also loses the sort it
+                 covered (#116). -->
+            <TagChip
+              label={t('sidebar-group')}
+              title={prefs.roomSort === 'tag' ? t('sidebar-show-one-list') : t('sidebar-group-rooms-by-tag')}
+              pressed={prefs.roomSort === 'tag'}
+              onclick={() => setSort(sortForGroupToggle(prefs.roomSort, sortBeforeGroup))}
+            />
+          {/if}
+        </div>
+      {/if}
     {/if}
 
-    {#if tagChips.length > 0}
-      <!-- Tags scroll sideways instead of wrapping into rows above the list. -->
-      <div class="tag-filter" role="toolbar" aria-label={t('sidebar-filter-rooms-by-tag')}>
-        {#each tagChips as chip (chip.def.id)}
-          <div class="tag-chip" use:contextmenu={() => tagItems(chip.def.id)}>
-            <TagChip
-              label={chip.def.name}
-              colour={chip.def.colour}
-              count={chip.count}
-              pressed={roomsStore.tagFilter === chip.def.id}
-              onclick={() => (roomsStore.tagFilter = roomsStore.tagFilter === chip.def.id ? null : chip.def.id)}
-            />
-          </div>
+    {#if removableChips.length > 0}
+      <!-- Removable chips for the filter in force: one press clears it, and the label names it. On a
+           phone the merged chip strip above shows and clears networks and tags itself, so only the
+           account filter, which has no chip there, still needs this row. -->
+      <div class="filter-chips" role="toolbar" aria-label={t('sidebar-active-filters')}>
+        {#each removableChips as chip (chip.key)}
+          <button
+            type="button"
+            class="filter-chip"
+            data-tooltip={t('sidebar-remove-filter', { filter: chip.label })}
+            onclick={chip.clear}
+          >
+            {#if chip.colour}
+              <span
+                class="tag-dot"
+                aria-hidden="true"
+                style:background={TAG_COLOUR_VARS[chip.colour]}
+              ></span>
+            {/if}
+            <span class="chip-label">{chip.label}</span>
+            <!-- The X is the action: it removes this one filter, so the name says that rather than
+                 "clear filters", which would imply every filter at once. -->
+            <span class="chip-remove" aria-hidden="true"><Icon icon={X} size={16} /></span>
+            <span class="visually-hidden">{t('common-remove')}</span>
+          </button>
         {/each}
-        <!-- Beside the chips, not only in the sort submenu: a menu toggle also loses the sort it
-             covered (#116). -->
-        <TagChip
-          label={t('sidebar-group')}
-          title={prefs.roomSort === 'tag' ? t('sidebar-show-one-list') : t('sidebar-group-rooms-by-tag')}
-          pressed={prefs.roomSort === 'tag'}
-          onclick={() => setSort(sortForGroupToggle(prefs.roomSort, sortBeforeGroup))}
-        />
       </div>
     {/if}
 
@@ -1044,7 +1209,7 @@
       </section>
     {/if}
 
-    {#if searching && !compact}
+    {#if searching && !renderedCompact}
       <section class="group search-results" aria-label={t('sidebar-messages')}>
         <h3><span>{t('sidebar-messages')}</span><span class="section-count">{globalSearch.hits.length}</span></h3>
         {#if globalSearch.error}
@@ -1074,31 +1239,28 @@
       </section>
     {/if}
 
-    {#if nothing && !compact}
-      <p class="empty">
-        {#if !roomsStore.loaded}{t('sidebar-loading-conversations')}{:else if roomsStore.query}{t('sidebar-no-matches')}{:else}{t('sidebar-nothing-here-yet')}{/if}
-      </p>
+    {#if nothing && !renderedCompact}
+      {#if narrowed}
+        <div class="filter-empty" role="status">
+          <p class="empty">{t('sidebar-filter-empty')}</p>
+          <Button variant="secondary" size="sm" onclick={clearFilters}>
+            {t('sidebar-clear-filters')}
+          </Button>
+        </div>
+      {:else}
+        <p class="empty">
+          {#if !roomsStore.loaded}{t('sidebar-loading-conversations')}{:else if roomsStore.query}{t('sidebar-no-matches')}{:else}{t('sidebar-nothing-here-yet')}{/if}
+        </p>
+      {/if}
     {/if}
   </div>
 
-  {#if !compact}
+  {#if !renderedCompact}
     <UpdateNotice />
   {/if}
 </section>
 
-{#if renameTag}
-  <TagEditDialog open tag={renameTag} onclose={() => (renameTagId = null)} />
-{/if}
-
-<ConfirmDialog
-  open={pendingTagDelete !== null}
-  title={t('sidebar-delete-tag')}
-  message={tagDeleteMessage}
-  confirmLabel={t('sidebar-delete-tag')}
-  danger
-  onconfirm={confirmDeleteTag}
-  onclose={() => (pendingTagDelete = null)}
-/>
+<TagDialogs bind:this={tagDialogs} />
 
 <style>
   .sidebar {
@@ -1106,36 +1268,101 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
+    overflow: hidden;
     container-type: inline-size;
     height: 100%;
     background: transparent;
     color: var(--alloy-color-text-secondary);
+    /* The virtual list measures rows with the same value, so both follow the density setting. */
+    --sidebar-row-height: 64px;
+    /* One content rail for the list card: the heading, the search field, the phone's filter rows
+       and the row content all start and end here. */
+    --sidebar-inset: calc(var(--alloy-layout-row-inset) + var(--alloy-layout-row-pad-x));
   }
+  :global(:root[data-density='compact']) .sidebar {
+    --sidebar-row-height: 56px;
+  }
+  :global(:root[data-density='cozy']) .sidebar {
+    --sidebar-row-height: 72px;
+  }
+  /* Hold rendered width during the expand/collapse swap so text never squashes or wraps and
+     avatars stay anchored while the column clips overflow. */
+  .sidebar:not(.compact)[data-transition] {
+    min-width: var(--sidebar-width, 0);
+  }
+  .sidebar.compact[data-transition] {
+    width: var(--sidebar-rail-width, 72px);
+  }
+  .sidebar > :global(*) {
+    transition: opacity var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease-in-out);
+  }
+  .sidebar[data-transition='out'] > :global(*) {
+    opacity: 0;
+  }
+  .sidebar[data-transition='swap'] > :global(*) {
+    opacity: 0;
+    transition: none;
+  }
+  .sidebar[data-transition='in'] > :global(*) {
+    opacity: 1;
+    transition: opacity var(--alloy-motion-duration-fast) var(--alloy-motion-easing-enter);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .sidebar > :global(*) {
+      transition: none;
+    }
+  }
+  :global(:root[data-reduced-motion='true']) .sidebar > :global(*) {
+    transition: none;
+  }
+  /* The list card's title row: the view's name, what it holds, and the sort control. With the
+     navigation rail on screen the list card sits in the window, not under the traffic lights. */
   .head {
     display: flex;
     align-items: center;
-    gap: var(--alloy-spacing-scale-1);
+    gap: var(--alloy-spacing-scale-2);
     flex-shrink: 0;
-    height: 40px;
-    padding: 0 var(--alloy-spacing-scale-2);
+    min-height: var(--alloy-layout-header-height);
+    padding: var(--alloy-spacing-scale-3) var(--sidebar-inset) 0;
   }
-  /* Desktop: the head starts after the macOS traffic lights (see layout.css); a no-op elsewhere. */
-  @media (min-width: 900px) {
-    .head {
-      padding-left: max(var(--alloy-spacing-scale-2), var(--alloy-titlebar-lights-inset));
-    }
-    /* Compact rail: the 72px column sits under the macOS traffic lights, so the top controls clear
-       them vertically instead of sitting beside them. */
-    .sidebar.compact .head {
-      justify-content: center;
-      height: auto;
-      padding: max(var(--alloy-spacing-scale-2), calc(var(--alloy-titlebar-lights-inset) / 2))
-        var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
-    }
+  /* Compact rail: the 72px column sits under the macOS traffic lights, so its two controls clear
+     them vertically instead of sitting beside them. */
+  .sidebar.compact .head {
+    justify-content: center;
+    min-height: 0;
+    height: auto;
+    padding: calc(var(--alloy-spacing-scale-2) + var(--alloy-titlebar-lights-inset) / 2)
+      var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
   }
-  .pane-more {
-    flex: none;
+  .title-row {
+    display: flex;
+    align-items: center;
+    gap: var(--alloy-spacing-scale-2);
+    width: 100%;
+    min-width: 0;
+  }
+  .view-title {
+    margin: 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--alloy-typography-size-xxl);
+    font-weight: var(--alloy-typography-weight-bold);
+    line-height: var(--alloy-typography-line-height-tight);
+    letter-spacing: -0.02em;
+    color: var(--alloy-color-text-primary);
+  }
+  .chat-count {
     margin-left: auto;
+    flex: none;
+    white-space: nowrap;
+    font-size: var(--alloy-font-size-meta);
+    color: var(--alloy-color-text-muted);
+  }
+  .pane-more,
+  .sort-open {
+    flex: none;
   }
   /* Narrow: the shortcut chip and then the leading glyph go, and the right padding tightens, so a
      longer locale still fits beside the native search cancel slot instead of clipping mid-word. */
@@ -1168,16 +1395,7 @@
     gap: var(--alloy-spacing-scale-1);
     flex-shrink: 0;
     min-width: 0;
-    margin: 0 var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2);
-  }
-  /* Decorative Alloy symbol leading the search row; copper accent matches the start pane. */
-  .brand-mark {
-    display: flex;
-    align-items: center;
-    flex: none;
-    margin-right: var(--alloy-spacing-scale-1);
-    /* Quiet brand: the mark sits in the search row's muted ink, not the accent. */
-    color: var(--alloy-color-text-muted);
+    margin: 0 var(--sidebar-inset) var(--alloy-spacing-scale-2);
   }
   .search {
     display: flex;
@@ -1186,27 +1404,22 @@
     /* Zero basis with `min-width: 0` up the chain: the field shrinks instead of overflowing. */
     flex: 1 1 0;
     min-width: 0;
-    height: 32px;
+    height: var(--alloy-layout-control-height);
     margin: 0;
-    padding: 0 var(--alloy-spacing-scale-2);
-    border: 1px solid var(--alloy-color-border-hairline);
+    padding: 0 var(--alloy-spacing-scale-3);
+    border: 0;
     border-radius: var(--alloy-radii-md);
-    background: color-mix(in srgb, var(--alloy-color-text-primary) 4%, transparent);
+    background: var(--alloy-field-surface);
     color: var(--alloy-color-text-muted);
-    transition:
-      border-color var(--alloy-motion-duration-fast) ease,
-      background var(--alloy-motion-duration-fast) ease;
+    transition: background var(--alloy-motion-duration-fast) ease;
   }
   @media (hover: hover) {
     .search:hover {
-      border-color: var(--alloy-color-border-prominent);
-      background: color-mix(in srgb, var(--alloy-color-text-primary) 6%, transparent);
+      background: var(--alloy-color-surface-hover);
     }
   }
   .search:focus-within {
-    border-color: color-mix(in srgb, var(--alloy-color-accent-primary) 55%, transparent);
-    background: var(--alloy-color-surface-elevated);
-    outline: 2px solid color-mix(in srgb, var(--alloy-color-accent-primary) 18%, transparent);
+    outline: 2px solid var(--alloy-color-accent-primary);
     outline-offset: 0;
   }
   .search input {
@@ -1236,112 +1449,121 @@
     line-height: 1;
     color: var(--alloy-color-text-muted);
   }
-  /* The only filter surface: one control holding room filters, network scope, sort and bulk read.
-     Any non-default filter shows as an active pill with a subtle indicator dot and reset strip. */
-  .filter-open {
-    position: relative;
-    display: inline-grid;
-    flex: none;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border: 1px solid var(--alloy-color-border-hairline);
-    border-radius: var(--alloy-radii-md);
-    background: color-mix(in srgb, var(--alloy-color-text-primary) 4%, transparent);
-    color: var(--alloy-color-text-muted);
-    cursor: pointer;
-    transition:
-      background var(--alloy-motion-duration-fast) ease,
-      border-color var(--alloy-motion-duration-fast) ease,
-      color var(--alloy-motion-duration-fast) ease;
-  }
-  @media (hover: hover) {
-    .filter-open:hover {
-      border-color: var(--alloy-color-border-prominent);
-      background: color-mix(in srgb, var(--alloy-color-text-primary) 7%, transparent);
-      color: var(--alloy-color-text-primary);
-    }
-  }
-  .filter-open:active {
-    background: var(--alloy-color-surface-elevated);
-    color: var(--alloy-color-text-primary);
-  }
-  .filter-open.on {
-    border-color: var(--alloy-color-border-prominent);
-    background: var(--alloy-color-surface-elevated);
-    color: var(--alloy-color-text-primary);
-  }
-  .filter-open:focus-visible {
-    outline: 2px solid var(--alloy-color-accent-primary);
-    outline-offset: 1px;
-  }
-  .filter-dot {
-    position: absolute;
-    top: 4px;
-    right: 4px;
-    width: 5px;
-    height: 5px;
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-accent-fill);
-  }
-  .filter-context {
+  /* Phones have no rail: one sideways-scrolling segmented row switches the view. */
+  .view-segments {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--alloy-spacing-scale-2);
+    gap: 2px;
     flex-shrink: 0;
-    margin: 0 var(--alloy-spacing-scale-3) var(--alloy-spacing-scale-2);
-    font-size: var(--alloy-font-size-meta);
-    color: var(--alloy-color-text-muted);
-  }
-  .filter-context-label {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    margin: 0 var(--sidebar-inset) var(--alloy-spacing-scale-2);
+    padding: 3px;
+    border-radius: var(--alloy-radii-lg);
+    background: var(--alloy-segment-track);
+    overflow-x: auto;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x;
+  }
+  .view-segments::-webkit-scrollbar {
+    display: none;
+  }
+  .segment {
+    flex: none;
+    height: 34px;
+    padding: 0 var(--alloy-spacing-scale-3);
+    border: 0;
+    border-radius: var(--alloy-radii-md);
+    background: transparent;
+    font: inherit;
+    font-size: var(--alloy-typography-size-sm);
     font-weight: var(--alloy-typography-weight-medium);
     color: var(--alloy-color-text-secondary);
+    white-space: nowrap;
+    cursor: pointer;
   }
-  .filter-reset {
+  .segment[aria-current='page'] {
+    background: var(--alloy-segment-thumb);
+    font-weight: var(--alloy-typography-weight-semibold);
+    color: var(--alloy-color-text-primary);
+  }
+  .segment:focus-visible {
+    outline: 2px solid var(--alloy-color-accent-primary);
+    outline-offset: -2px;
+  }
+
+  /* Removable filter chips and the phone's network toggles share one quiet pill. */
+  .filter-chips {
+    display: flex;
+    gap: var(--alloy-spacing-scale-2);
+    flex-shrink: 0;
+    min-width: 0;
+    margin: 0 var(--sidebar-inset) var(--alloy-spacing-scale-2);
+    overflow-x: auto;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x;
+  }
+  .filter-chips::-webkit-scrollbar {
+    display: none;
+  }
+  .filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--alloy-spacing-scale-2);
     flex: none;
-    padding: 1px var(--alloy-spacing-scale-2);
-    border: 1px solid var(--alloy-color-border-hairline);
+    height: 32px;
+    padding: 0 var(--alloy-spacing-scale-3);
+    border: 0;
     border-radius: var(--alloy-radii-full);
-    background: transparent;
-    color: var(--alloy-color-text-muted);
+    background: var(--alloy-field-surface);
+    color: var(--alloy-color-text-primary);
     font: inherit;
     font-size: var(--alloy-font-size-meta);
+    white-space: nowrap;
     cursor: pointer;
-    transition:
-      background var(--alloy-motion-duration-fast) ease,
-      color var(--alloy-motion-duration-fast) ease;
   }
-  @media (hover: hover) {
-    .filter-reset:hover {
-      background: color-mix(in srgb, var(--alloy-color-text-primary) 6%, transparent);
-      color: var(--alloy-color-text-primary);
-    }
+  .filter-chip[aria-pressed='true'] {
+    background: var(--alloy-badge-soft);
   }
-  .filter-reset:focus-visible {
+  /* Phones: the merged network-and-tag strip keeps 44px touch targets. */
+  .tag-filter .filter-chip {
+    height: 44px;
+  }
+  .filter-chip:focus-visible {
     outline: 2px solid var(--alloy-color-accent-primary);
     outline-offset: 1px;
+  }
+  .chip-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .line-net {
+    display: inline-flex;
+    flex: none;
+    margin-right: 3px;
+    vertical-align: -2px;
+    color: var(--alloy-color-text-muted);
+  }
+  .filter-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--alloy-spacing-scale-3);
+    padding: var(--alloy-spacing-scale-6) var(--alloy-spacing-scale-4);
+    text-align: center;
   }
   .tag-chip {
     display: contents;
   }
-  /* 8px inline instead of TagChip's 12px: at 320px this keeps Group inside the strip. */
-  .tag-filter :global(.chip) {
-    padding: 0 var(--alloy-spacing-scale-2);
-  }
-  /* One compact strip that scrolls sideways: the same chips in the same order, without pushing the
-     list down by a row per wrapped tag. */
+  /* One compact strip that scrolls sideways: the phone's networks, tags and Group in the same
+     row, so the list keeps one filter row under the view segments instead of three. */
   .tag-filter {
     display: flex;
     flex-wrap: nowrap;
+    align-items: center;
     flex-shrink: 0;
-    gap: var(--alloy-spacing-scale-1);
-    margin: 0 var(--alloy-layout-row-inset) var(--alloy-spacing-scale-2);
+    gap: var(--alloy-spacing-scale-2);
+    margin: 0 var(--sidebar-inset) var(--alloy-spacing-scale-2);
     padding: 2px 0;
     overflow-x: auto;
     overflow-y: hidden;
@@ -1364,7 +1586,8 @@
     flex: 1;
     min-height: 0;
     overflow: hidden;
-    padding: 0 var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2);
+    /* Rows carry the inset on both sides; together they put the row content on --sidebar-inset. */
+    padding: 0 var(--alloy-layout-row-inset) var(--alloy-spacing-scale-2);
   }
   .rooms-group {
     display: flex;
@@ -1457,23 +1680,21 @@
   .row {
     position: relative;
     display: grid;
-    grid-template-columns: 32px minmax(0, 1fr) auto;
+    grid-template-columns: 40px minmax(0, 1fr) auto;
     align-items: center;
-    column-gap: var(--alloy-spacing-scale-2);
+    column-gap: var(--alloy-spacing-scale-3);
     width: 100%;
     min-width: 0;
-    min-height: 48px;
+    height: var(--sidebar-row-height);
     box-sizing: border-box;
-    padding: 0 var(--alloy-layout-row-inset);
-    border: 1px solid transparent;
-    border-radius: var(--alloy-radii-md);
+    padding: 0 var(--alloy-layout-row-pad-x);
+    border: 0;
+    border-radius: var(--alloy-radii-lg);
     background: transparent;
     color: var(--alloy-color-text-secondary);
     font: inherit;
     text-align: left;
-    transition:
-      background var(--alloy-motion-duration-fast) ease,
-      border-color var(--alloy-motion-duration-fast) ease;
+    transition: background var(--alloy-motion-duration-fast) ease;
   }
   button.row {
     cursor: pointer;
@@ -1483,10 +1704,11 @@
       background: color-mix(in srgb, var(--alloy-color-text-primary) 5%, transparent);
     }
   }
+  /* The selected chat is a solid copper pill with ink on it; nothing else in an unselected row
+     turns copper (only its unread badge and draft marker do). */
   button.row.active {
-    background: var(--alloy-color-surface-elevated);
-    border-color: var(--alloy-color-border-hairline);
-    color: var(--alloy-color-text-primary);
+    background: var(--alloy-selected-surface);
+    color: var(--alloy-selected-text);
   }
   /* Compact avatar rail item: centred avatar with corner unread badge and clear active highlight. */
   button.row.compact-row {
@@ -1548,10 +1770,10 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--alloy-font-size-row);
-    font-weight: var(--alloy-typography-weight-medium);
+    font-size: var(--alloy-font-size-title);
+    font-weight: var(--alloy-typography-weight-semibold);
     line-height: 18px;
-    letter-spacing: -0.005em;
+    letter-spacing: -0.01em;
     color: var(--alloy-color-text-primary);
   }
   /* Unread is hierarchy rather than a colour flip: a heavier title in full-contrast text and the
@@ -1560,8 +1782,32 @@
     font-weight: var(--alloy-typography-weight-semibold);
     color: var(--alloy-color-text-primary);
   }
-  button.row.active .title {
-    color: var(--alloy-color-text-primary);
+  /* Every mark and label in a selected row reads on the copper fill, never on the card behind it:
+     the pin, the mute bell, the network glyph and the marked-unread dot take the row's own ink. */
+  button.row.active .title,
+  button.row.active .pin-mark,
+  button.row.active .mark,
+  button.row.active .dot,
+  button.row.active .net {
+    color: var(--alloy-selected-text);
+  }
+  button.row.active .preview,
+  button.row.active .time,
+  button.row.active .line-net {
+    color: var(--alloy-selected-text-secondary);
+  }
+  /* The marked-unread dot is a fill, not a glyph: the shared `color` rule above cannot reach it,
+     so it kept the raw accent and sat accent on accent in the selected row. The compact rail keeps
+     its own dot on the accent-subtle item fill. */
+  button.row.active:not(.compact-row) .dot {
+    background: var(--alloy-selected-text);
+  }
+  /* The count and the Draft flag keep a filled pill, flipped to ink on the row's own fill so the
+     numeral stays legible instead of leaning on the card's soft badge colours. */
+  button.row.active .draft,
+  button.row.active :global(.alloy-badge) {
+    background: var(--alloy-selected-text);
+    color: var(--alloy-selected-surface);
   }
   /* The network a chat belongs to: a glyph on the avatar's corner, ringed in the list surface. */
   .avatar {
@@ -1581,9 +1827,10 @@
     box-shadow: 0 0 0 2px var(--alloy-color-surface-subtle);
     color: var(--alloy-color-text-secondary);
   }
+  /* No card-coloured disc in a selected row: the glyph sits on the row fill inside a ring of it. */
   button.row.active .net {
-    background: var(--alloy-color-surface-elevated);
-    box-shadow: 0 0 0 2px var(--alloy-color-surface-elevated);
+    background: var(--alloy-selected-surface);
+    box-shadow: 0 0 0 2px var(--alloy-selected-surface);
   }
   .net[data-network='telegram'] {
     color: var(--alloy-color-source-telegram);
@@ -1595,13 +1842,20 @@
     display: none;
   }
   .preview {
+    display: flex;
+    align-items: center;
     min-width: 0;
     overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
     font-size: var(--alloy-font-size-preview);
     line-height: 16px;
     color: var(--alloy-color-text-muted);
+  }
+  .preview-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .row.muted .preview,
   .row.muted .title {
@@ -1627,8 +1881,10 @@
     color: var(--alloy-color-text-muted);
     white-space: nowrap;
   }
+  /* Unread rows tint the stamp, but at the link token: the raw accent drops under 4.5:1 on the card
+     and on row hover in eight of the twelve themes. */
   .row.unread .time {
-    color: var(--alloy-color-accent-primary);
+    color: var(--alloy-color-text-link);
   }
   .mark {
     display: grid;
@@ -1834,15 +2090,6 @@
     .search input {
       min-height: var(--alloy-touch-target, 44px);
     }
-    .filter-open {
-      width: var(--alloy-touch-target, 44px);
-      height: var(--alloy-touch-target, 44px);
-    }
-    .filter-reset {
-      min-height: var(--alloy-touch-target, 44px);
-      padding: 0 var(--alloy-spacing-scale-3);
-      font-size: var(--alloy-font-size-row);
-    }
     .hit {
       min-height: var(--alloy-touch-target, 44px);
     }
@@ -1856,12 +2103,11 @@
   }
   @media (max-width: 899px) {
     .head {
-      height: 48px;
-      padding: 0 var(--alloy-layout-gutter);
-      border-bottom: 0;
+      min-height: 56px;
+      padding: var(--alloy-spacing-scale-2) var(--sidebar-inset) 0;
     }
     .search-row {
-      margin: 0 var(--alloy-layout-gutter) var(--alloy-spacing-scale-2);
+      margin: 0 var(--sidebar-inset) var(--alloy-spacing-scale-2);
     }
     .search {
       padding: 0 var(--alloy-layout-row-pad-x);
@@ -1869,11 +2115,10 @@
     .search input {
       font-size: var(--alloy-typography-size-lg);
     }
-    .filter-context,
     .tag-filter,
     .error {
-      margin-left: var(--alloy-layout-gutter);
-      margin-right: var(--alloy-layout-gutter);
+      margin-left: var(--sidebar-inset);
+      margin-right: var(--sidebar-inset);
     }
     .group h3,
     .group h4 {

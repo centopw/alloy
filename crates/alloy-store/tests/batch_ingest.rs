@@ -29,6 +29,7 @@ async fn seed_account(store: &Store, account_id: &str) {
 
 fn sample_media(account_id: &str, remote_ref: &str) -> NewMedia {
     NewMedia {
+        catalogue_sticker_id: None,
         account_id: account_id.to_owned(),
         remote_ref: remote_ref.to_owned(),
         mime: Some("image/jpeg".to_owned()),
@@ -59,6 +60,7 @@ async fn apply_sequential(store: &Store, batch: &BatchMessageIngest) -> usize {
             None => {
                 let chat_id = store
                     .upsert_chat(ChatUpsert {
+                        stickers_as_photos: false,
                         account_id: batch.account_id.clone(),
                         remote_chat_id: item.remote_chat_id.clone(),
                         kind: ChatKind::Group,
@@ -365,6 +367,7 @@ async fn seed_preexisting_state(store: &Store, account_id: &str) {
     seed_account(store, account_id).await;
     let chat_id = store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account_id.to_owned(),
             remote_chat_id: "chat-existing".to_owned(),
             kind: ChatKind::Direct,
@@ -641,6 +644,7 @@ async fn apply_mirror_sequential(store: &Store, batch: &MirrorImportBatch) -> us
                 tx_count += 1;
                 store
                     .upsert_chat(ChatUpsert {
+                        stickers_as_photos: false,
                         account_id: chat.account_id.clone(),
                         remote_chat_id: chat.remote_chat_id.clone(),
                         kind: chat.kind,
@@ -737,6 +741,7 @@ async fn mirror_import_batch_matches_sequential_and_respects_chunk_cap() {
         // Pre-existing chat whose title must stay untouched while unread_count updates.
         let existing_chat_id = store
             .upsert_chat(ChatUpsert {
+                stickers_as_photos: false,
                 account_id: "acct-1".to_owned(),
                 remote_chat_id: "r-existing".to_owned(),
                 kind: ChatKind::Direct,
@@ -940,6 +945,7 @@ async fn benchmark_backfill_600_and_mirror_500() {
         for store in [&seq_db, &batch_db] {
             store
                 .upsert_chat(ChatUpsert {
+                    stickers_as_photos: false,
                     account_id: "acct-bench".to_owned(),
                     remote_chat_id: remote_chat_id.clone(),
                     kind: ChatKind::Group,

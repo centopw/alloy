@@ -32,6 +32,8 @@ fs4 = { version = "1.0", default-features = false }
 getrandom = "0.3"
 # Blob ids are HMAC-SHA256(addr_key, slot), exactly as ADR 0020 defines them.
 hmac = "0.12"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+webp-animation = { version = "0.10", features = ["static"] }
 # Sync server transport. rustls only: http is accepted for loopback endpoints alone.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 # The pin verifier hooks into reqwest's rustls client; the provider matches reqwest's.

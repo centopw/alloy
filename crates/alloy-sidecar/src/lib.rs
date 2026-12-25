@@ -66,7 +66,7 @@ mod config;
 mod process;
 mod runtime;
 
-pub use config::SidecarConfig;
+pub use config::{SidecarConfig, StoredChat};
 
 use runtime::Runtime;
 

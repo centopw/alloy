@@ -190,6 +190,47 @@ describe('toggleListLines', () => {
 });
 
 describe('expanded composer editor', () => {
+  it('handles interrupted animations and returns focus after the collapse finishes', async () => {
+    const { target } = render();
+    const textarea = target.querySelector('textarea')!;
+    const hint = () => document.getElementById(textarea.getAttribute('aria-describedby')!)?.textContent;
+    const style = document.documentElement.style;
+    const animate = vi.fn(() => {
+      let finish!: () => void;
+      let cancel!: () => void;
+      const finished = new Promise<void>((resolve, reject) => {
+        finish = resolve;
+        cancel = () => reject(new DOMException('Cancelled', 'AbortError'));
+      });
+      return { finished, finish, cancel: vi.fn(cancel) };
+    });
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'animate');
+    Object.defineProperty(Element.prototype, 'animate', { value: animate, configurable: true });
+    style.setProperty('--alloy-motion-duration-slow', '35ms');
+    style.setProperty('--alloy-motion-duration-normal', '25ms');
+    try {
+      buttonByLabel(target, 'Expand editor').click();
+      await settle();
+      expect(hint()).toContain('collapse');
+      expect(document.activeElement).toBe(textarea);
+      expect(animate).toHaveBeenCalledTimes(3);
+      pressKey(textarea, 'Escape');
+      await settle();
+      expect(target.querySelector('.expanded')).toBeTruthy();
+      for (const animation of animate.mock.results.slice(0, 3)) expect(animation.value.cancel).toHaveBeenCalled();
+      for (const animation of animate.mock.results.slice(3)) animation.value.finish();
+      await settle();
+      expect(target.querySelector('.expanded')).toBeNull();
+      expect(hint()).toContain('Esc, then Tab');
+      expect(document.activeElement).toBe(textarea);
+    } finally {
+      style.removeProperty('--alloy-motion-duration-slow');
+      style.removeProperty('--alloy-motion-duration-normal');
+      if (original) Object.defineProperty(Element.prototype, 'animate', original);
+      else Reflect.deleteProperty(Element.prototype, 'animate');
+    }
+  });
+
   it('opens with the same draft, textarea, caret, reply banner and mention picker, and keeps edits on collapse', async () => {
     mocks.replyTo = {
       internal_id: 'item-1',
@@ -346,7 +387,7 @@ describe('expanded composer editor', () => {
       'Spoiler',
       'Quote',
       'Link',
-      'Insert emoji',
+      'Emoji and stickers',
       'Send message',
     ]);
     // Every button is keyboard reachable in DOM order (no negative tabindex or disabled state).

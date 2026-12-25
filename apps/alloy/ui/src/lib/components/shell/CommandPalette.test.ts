@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type { RoomSummary } from '$lib/generated';
@@ -34,6 +36,7 @@ function room(overrides: Partial<RoomSummary> = {}): RoomSummary {
     kind: 'direct',
     is_direct: true,
     unread_notifications: { highlight_count: 0, notification_count: 0 },
+    stickers_as_photos: false,
     latest_event: null,
     pinned: false,
     pin_order: null,
@@ -182,6 +185,23 @@ describe('CommandPalette search', () => {
 
     unmount(component);
     target.remove();
+  });
+
+  it('keeps the Tier 3 floating treatment: card surface, a hairline border and the only shadow', () => {
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/lib/components/shell/CommandPalette.svelte'),
+      'utf8'
+    );
+    const rule = /  \.palette \{([\s\S]*?)\n  \}/.exec(source);
+    expect(rule).not.toBeNull();
+    const style = rule![1];
+
+    // DESIGN.md / SPEC.md: floating layers paint the card surface with a 1px hairline rim and the
+    // only drop shadow in the app, so the palette cannot dissolve into the card behind it.
+    expect(style).toMatch(/border: 1px solid var\(--alloy-glass-rim\);/);
+    expect(style).toMatch(/box-shadow: var\(--alloy-glass-shadow\);/);
+    expect(style).toMatch(/background: var\(--alloy-card-surface\);/);
+    expect(style).toMatch(/border-radius: var\(--alloy-card-radius\);/);
   });
 
   it('offers a chat with no stored title by its id', () => {
