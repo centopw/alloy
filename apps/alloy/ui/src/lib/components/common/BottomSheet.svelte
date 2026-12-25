@@ -47,7 +47,7 @@
     children,
     ariaLabel,
     ariaLabelledBy,
-    zIndex = 65,
+    zIndex = 'var(--alloy-z-modal-nested)',
     height,
     expandable = false,
     expanded = $bindable(false),

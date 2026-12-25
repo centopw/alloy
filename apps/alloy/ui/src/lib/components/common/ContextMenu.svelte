@@ -817,7 +817,7 @@
     position: fixed;
     top: 0;
     left: 0;
-    z-index: 110;
+    z-index: var(--alloy-z-menu);
     min-width: 180px;
     max-width: 280px;
     padding: 6px; /* token-audit: menu inset, concentric with 12px items inside 20px card panel */
@@ -934,7 +934,7 @@
     position: fixed;
     top: 0;
     left: 0;
-    z-index: 111;
+    z-index: calc(var(--alloy-z-menu) + 1);
     display: flex;
     max-width: calc(100vw - 2 * var(--alloy-spacing-scale-2));
     padding: var(--alloy-spacing-scale-1);
@@ -997,7 +997,7 @@
   .sheet-scrim {
     position: fixed;
     inset: 0;
-    z-index: 109;
+    z-index: calc(var(--alloy-z-menu) - 1);
     background: var(--alloy-color-scrim);
     animation: alloy-fade-in var(--alloy-motion-duration-normal) ease-out backwards;
   }
@@ -1007,7 +1007,7 @@
 
   .spotlight {
     position: fixed;
-    z-index: 109;
+    z-index: calc(var(--alloy-z-menu) - 1);
     border-radius: var(--alloy-radii-md);
     box-shadow: 0 0 0 9999px var(--alloy-color-scrim);
     pointer-events: none;
@@ -1018,7 +1018,7 @@
     left: 0;
     right: 0;
     bottom: 0;
-    z-index: 110;
+    z-index: var(--alloy-z-menu);
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     gap: var(--alloy-spacing-scale-2);
@@ -1066,7 +1066,7 @@
     position: fixed;
     top: 0;
     left: 0;
-    z-index: 110;
+    z-index: var(--alloy-z-menu);
     display: inline-flex;
     align-items: center;
     padding: var(--alloy-spacing-scale-1);

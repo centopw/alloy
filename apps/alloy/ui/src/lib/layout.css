@@ -26,10 +26,12 @@
   --alloy-z-sticky: 10;
   --alloy-z-drawer: 30;
   --alloy-z-modal: 60;
+  --alloy-z-modal-nested: 65;
   --alloy-z-lightbox: 80;
   --alloy-z-popover: 100;
   --alloy-z-menu: 110;
   --alloy-z-tooltip: 120;
+  --alloy-z-dev: 9999;
   /* Shared reply-quote sender accent (overridden per quote via inline style). */
   --alloy-quote-color: var(--alloy-color-border-prominent);
   /* Quiet 1px focus indicator for large regions (message feed, pane skip-link targets, composer

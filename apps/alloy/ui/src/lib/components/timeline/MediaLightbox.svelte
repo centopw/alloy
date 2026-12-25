@@ -470,7 +470,7 @@
   }
   .controls {
     position: absolute;
-    z-index: 2;
+    z-index: calc(var(--alloy-z-base) + 1);
     top: var(--alloy-spacing-scale-4);
     right: var(--alloy-spacing-scale-4);
     display: flex;

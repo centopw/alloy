@@ -117,7 +117,7 @@
       onbackdropclick={dismissFromBackdrop}
       handleEscape={false}
       ariaLabel={t('emoji-picker-host-emoji-picker')}
-      zIndex={100}
+      zIndex="var(--alloy-z-popover)"
       height="65dvh"
       expandable
       expanded={isExpanded}
@@ -155,13 +155,13 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    z-index: 100;
+    z-index: var(--alloy-z-popover);
     background: transparent;
   }
 
   .popover {
     position: fixed;
-    z-index: 101;
+    z-index: calc(var(--alloy-z-popover) + 1);
     box-sizing: border-box;
     width: 360px;
     height: min(420px, calc(100vh - 16px));

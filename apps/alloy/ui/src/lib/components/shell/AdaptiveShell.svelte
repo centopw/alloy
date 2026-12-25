@@ -703,7 +703,7 @@
     position: fixed;
     top: var(--alloy-spacing-scale-2);
     left: var(--alloy-spacing-scale-2);
-    z-index: 30;
+    z-index: var(--alloy-z-drawer);
     display: flex;
     flex-direction: column;
     gap: var(--alloy-spacing-scale-1);
@@ -809,7 +809,7 @@
     bottom: var(--alloy-shell-gap);
     display: flex;
     width: 10px;
-    z-index: 8;
+    z-index: calc(var(--alloy-z-sticky) - 2);
   }
   .split-sidebar {
     left: calc(
@@ -965,7 +965,7 @@
     top: var(--alloy-shell-edge);
     right: var(--alloy-shell-edge);
     bottom: var(--alloy-shell-edge);
-    z-index: 10;
+    z-index: var(--alloy-z-sticky);
     width: min(var(--details-width, 320px), calc(100% - 2 * var(--alloy-shell-edge)));
     margin: 0;
     border: 1px solid var(--alloy-glass-rim);
@@ -1048,7 +1048,7 @@
   .shell[data-layout='narrow'][data-side='overlay'] .side {
     position: fixed;
     inset: 0;
-    z-index: 20;
+    z-index: calc(var(--alloy-z-drawer) - 10);
     width: auto;
     height: 100dvh;
     max-height: 100dvh;
