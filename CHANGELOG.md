@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.0 (pre-release)
+
+### Added
+- **A navigation rail on desktop.** The left edge now holds your views (All, Unread, Direct, Groups, Archive), your networks and your tags, with Theme and Settings at the bottom. Networks and tags combine with a view, so "Unread" plus "Telegram" shows only unread Telegram chats. Active filters appear as chips above the chat list, and each can be removed on its own. Right-click a tag to rename, recolour, move or delete it.
+- **A useful start screen.** With no chat open, Alloy shows the chats waiting for you, unfinished drafts and the state of your connected accounts.
+- **Light, Dark or System** is now one switch in Settings > Appearance.
+
+### Changed
+- **A new look.** The chat list, conversation, message field and details are separate rounded cards on a quiet background. Copper marks the selected chat, your own messages and unread counts; each screen keeps one filled button. All 12 themes stay and use the new layout.
+- **Chat details are grouped into cards** for the chat itself, shared media, files and members.
+- **Settings fill the window beside the rail.** Choosing a view or filter in the rail returns you to your chats.
+- **Phones** show networks and tags in one row above the chat list, with Chats, Settings and Theme at the bottom.
+- **The chat list starts a little wider.** Alloy resets its width once; the width of chat details is kept.
+
+### Fixed
+- **The newest message stays in view** when you open chat details or resize the window. When you have scrolled up, your place is kept.
+- **Letters are no longer cut off at the bottom** in pinned messages, reply quotes and sender names, including Vietnamese text.
+- **Easier to read and to use from the keyboard.** Text on your own messages, unread times and hovered cards is legible in every theme, menus show which item has focus, and Tab no longer reaches controls hidden behind Settings.
+
 ## 0.7.1 (pre-release)
 
 ### Fixed
