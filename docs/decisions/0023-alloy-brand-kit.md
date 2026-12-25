@@ -17,7 +17,7 @@ tags: [adr, design, ui, brand, theme, typography]
 
 # 0023: Alloy brand kit v1.0 visual identity, flat opaque surfaces, and typography
 
-- Status: accepted (2026-12-10)
+- Status: accepted (2026-12-10); its hairline pane separators and the flush geometry it kept from 0014 are superseded by 0025, which also replaces its control/card radii (10/16px) with a 12/20px scale; the brand kit, flat opaque material and type stand.
 - Date: 2026-12-10
 - Supersedes: ADR 0014's material model (chromatic aurora, noise grain, translucent glass panes, `backdrop-filter` blur) and visual token values (palette, type scale, radii, motion timings, icon stroke).
 - Source: Alloy Production Brand Kit v1.0 (`01_Brand_Guide/Alloy_Complete_Brand_Guide.pdf`, `06_Design_System/tokens.json`, `06_Design_System/contrast.json`, `05_Product_UI/unified-inbox-desktop.png`, `05_Product_UI/interface-components.png`).
@@ -48,7 +48,7 @@ Built-in themes `alloy-light`, `alloy-dark`, and `alloy-amoled` are retuned in `
 
 - **Fonts**: Bundle `Inter` (`@fontsource-variable/inter`, OFL) for UI and `JetBrains Mono` (`@fontsource-variable/jetbrains-mono`, OFL) for technical labels and code locally via Vite. No network font requests.
 - **Type scale**: Relative `rem` scale over 16px root baseline matching the brand scale while keeping `prefs.fontScale` proportional: caption `12px` (`xs`), `13px` (`sm`), body-small `14px` (`base`), body `16px` (`lg`), H3 `20px` (`xl`), H2 `28px` (`xxl`); chrome uses title `15px` (brand label), row `13px`, preview/meta `12px`; heading line-height `1.15`, body line-height `1.5`.
-- **Radii**: Small `6px` (`radii.sm`, bubble tail), control `10px` (`radii.md`/`lg`, nested bubble card, controls), card/bubble/shell `16px` (`radii.xl`/`2xl`, bubbles, floating shells), pill `9999px` (`radii.full`).
+- **Radii**: Small `6px` (`radii.sm`, bubble tail), control `10px` (`radii.md`/`lg`, nested bubble card, controls), card/bubble/shell `16px` (`radii.xl`/`2xl`, bubbles, floating shells), pill `9999px` (`radii.full`). *Superseded by 0025: control and nested card `12px`, card and bubble `20px`; the small and pill steps stand.*
 - **Spacing**: 4px grid (`--alloy-spacing-scale-1..8`: 4, 8, 12, 16, 20, 24, 32, 40px).
 - **Motion**: `120ms` fast, `180ms` normal, `240ms` slow; `0ms` under `prefers-reduced-motion` or `data-reduced-motion="true"`.
 - **Iconography**: Lucide icons render at `1.75px` stroke width (`--alloy-icon-stroke-width: 1.75`) with round caps and round joins.

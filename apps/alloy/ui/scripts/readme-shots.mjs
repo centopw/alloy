@@ -26,7 +26,7 @@ const shot = async (page, name) => {
   // Park the pointer in the empty right margin of the conversation: a bubble under it would show
   // its hover action bar, a control would show its tooltip. Phones have no such margin.
   const { width } = page.viewport();
-  if (width > 600) await page.mouse.move(Math.round(width * 0.85), Math.round(page.viewport().height * 0.62));
+  if (width > 600) await page.mouse.move(Math.round(width * 0.985), Math.round(page.viewport().height * 0.62));
   await sleep(200);
   await page.screenshot({ path: resolve(out, `${name}.png`) });
 };
@@ -53,8 +53,8 @@ try {
 
   // Search now renders embedded in the room-info rail, not as its own aside.
   await page.click('button[aria-label="Search in room"]');
-  await page.waitForSelector('input[aria-label="Search messages"]', { visible: true });
-  await page.type('input[aria-label="Search messages"]', 'index');
+  await page.waitForSelector('input[aria-label="Search this room"]', { visible: true });
+  await page.type('input[aria-label="Search this room"]', 'index');
   await sleep(1200);
   await shot(page, 'search');
   await page.click('button[aria-label="Close room info"]');
@@ -98,6 +98,8 @@ try {
   await shot(phone, 'phone-chats');
   await clickText(phone, 'button.row', 'Dev Circle');
   await sleep(1200);
+  // A scripted click counts as keyboard use, which would draw the focus ring a tap does not.
+  await phone.evaluate(() => document.activeElement?.blur());
   await shot(phone, 'phone-chat');
   await phone.close();
   console.log(`screenshots written to ${out}`);
