@@ -67,10 +67,10 @@
     max-height: 240px;
     overflow-y: auto;
     padding: var(--alloy-spacing-scale-1);
-    background: var(--alloy-glass-fill-strong);
-    border: 1px solid var(--alloy-glass-rim);
-    border-radius: var(--alloy-glass-radius-panel);
-    box-shadow: var(--alloy-glass-shadow);
+    background: var(--alloy-color-surface-elevated);
+    border: 1px solid var(--alloy-color-border-hairline);
+    border-radius: var(--alloy-radii-xl);
+    box-shadow: var(--alloy-elevation-lg);
   }
   .option {
     display: flex;
@@ -83,7 +83,7 @@
     color: var(--alloy-color-text-primary);
   }
   .option.active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
   }
   .name {
     min-width: 0;

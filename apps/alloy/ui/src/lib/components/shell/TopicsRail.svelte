@@ -242,11 +242,11 @@
   }
   @media (hover: hover) {
     .topic:hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-subtle);
     }
   }
   .topic:not(.current):active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
   }
   /* The open topic is a filled surface with a start bar, so it is unmistakable at a glance. */
   .topic.current {
@@ -352,7 +352,7 @@
     height: 36px;
     min-height: 36px;
     padding: 0 var(--alloy-spacing-scale-2) 0 var(--alloy-spacing-scale-1);
-    border: 1px solid var(--alloy-glass-rim);
+    border: 1px solid var(--alloy-color-border-hairline);
     border-radius: var(--alloy-radii-full);
     text-align: start;
     scroll-margin-block: 0;

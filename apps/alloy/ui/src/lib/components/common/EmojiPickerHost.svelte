@@ -166,10 +166,10 @@
     width: 360px;
     height: min(420px, calc(100vh - 16px));
     overflow: hidden;
-    border: 1px solid var(--alloy-glass-rim);
-    border-radius: var(--alloy-glass-radius-panel);
-    background: var(--alloy-glass-fill-strong);
-    box-shadow: var(--alloy-glass-shadow);
+    border: 1px solid var(--alloy-color-border-hairline);
+    border-radius: var(--alloy-radii-xl);
+    background: var(--alloy-color-surface-elevated);
+    box-shadow: var(--alloy-elevation-lg);
   }
 
   .content {

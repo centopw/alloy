@@ -1908,7 +1908,7 @@
     min-height: 44px;
     padding: var(--alloy-spacing-scale-2) var(--alloy-layout-row-pad-x);
     border: 0;
-    border-radius: var(--alloy-glass-radius-control);
+    border-radius: var(--alloy-radii-md);
     background: transparent;
     color: inherit;
     font: inherit;
@@ -1917,11 +1917,11 @@
   }
   @media (hover: hover) {
     .hit:hover {
-      background: var(--alloy-glass-control);
+      background: var(--alloy-color-surface-subtle);
     }
   }
   .hit:active {
-    background: var(--alloy-glass-control-hover);
+    background: var(--alloy-color-surface-hover);
   }
   .hit-meta {
     display: flex;
@@ -1999,9 +1999,9 @@
     width: 28px;
     height: 28px;
     padding: 0;
-    border: 1px solid var(--alloy-glass-rim);
+    border: 1px solid var(--alloy-color-border-hairline);
     border-radius: var(--alloy-radii-full);
-    background: var(--alloy-glass-fill-strong);
+    background: var(--alloy-color-surface-elevated);
     color: var(--alloy-color-text-secondary);
     translate: 0 -50%;
     cursor: pointer;

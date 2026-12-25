@@ -215,6 +215,26 @@ describe('tokens-audit: ADR 0014 token discipline', () => {
     expect(violations, `Spacing literals found:\n${violations.join('\n')}`).toEqual([]);
   });
 
+  it('uses no deprecated glass or legacy prototype token aliases', () => {
+    const DEPRECATED_ALIAS =
+      /--alloy-(?:glass-[a-z0-9-]+|brand-highlight|bg-[a-z0-9-]+|border-[a-z0-9-]+|text-[a-z0-9-]+|accent(?:-(?:hover|subtle|text))?(?![a-z0-9-])|online(?![a-z0-9-])|code-(?:bg|border)(?![a-z0-9-])|space-[1-6](?![a-z0-9-])|radius-(?:sm|md|lg|xl|2xl|full)(?![a-z0-9-])|font-(?:sans|mono)(?![a-z0-9-])|shadow-(?:sm|md)(?![a-z0-9-]))/g;
+    const violations: string[] = [];
+    const tokensCssPath = path.join(__dirname, 'tokens.css');
+    const sources: Array<[string, string]> = [
+      ['./tokens.css', fs.readFileSync(tokensCssPath, 'utf8')],
+      ...AUDITED,
+    ];
+    for (const [file, source] of sources) {
+      const lines = source.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        for (const match of lines[i].matchAll(DEPRECATED_ALIAS)) {
+          violations.push(`${file}:${i + 1} - uses deprecated alias \`${match[0]}\``);
+        }
+      }
+    }
+    expect(violations, `Deprecated aliases found:\n${violations.join('\n')}`).toEqual([]);
+  });
+
   it('resolves every var(--alloy-*) reference to a defined token', () => {
     const sources = styleAndComponentSources();
     const defined = new Set<string>();

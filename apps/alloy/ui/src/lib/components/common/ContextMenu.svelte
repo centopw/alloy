@@ -821,10 +821,10 @@
     min-width: 180px;
     max-width: 280px;
     padding: 6px; /* token-audit: menu inset, concentric with 12px items inside 20px card panel */
-    border: 1px solid var(--alloy-glass-rim);
-    border-radius: var(--alloy-glass-radius-panel);
-    background: var(--alloy-glass-fill-strong);
-    box-shadow: var(--alloy-glass-shadow);
+    border: 1px solid var(--alloy-color-border-floating, var(--alloy-color-border-subtle));
+    border-radius: var(--alloy-card-radius);
+    background: var(--alloy-color-surface-elevated);
+    box-shadow: var(--alloy-elevation-lg);
     color: var(--alloy-color-text-primary);
     font-family: var(--alloy-typography-font-family-sans);
     font-size: var(--alloy-typography-size-sm);

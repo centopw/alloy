@@ -286,7 +286,8 @@ describe('A11Y-14 & ADR 0023: flat opaque surfaces, source text, selection and s
   });
 
   it('floating layers are opaque elevated surfaces with a dark scrim and readable text', () => {
-    expect(tokensCss).toMatch(/--alloy-glass-fill-strong:\s*var\(--alloy-color-surface-elevated\)/);
+    const modal = read('src/lib/components/common/Modal.svelte');
+    expect(modal).toContain('background: var(--alloy-color-surface-elevated);');
     expect(tokensCss).toMatch(/--alloy-chrome-surface:\s*var\(--alloy-card-surface\)/);
     expect(tokensCss).toMatch(/--alloy-chat-surface:\s*var\(--alloy-card-surface\)/);
     expect(tokensCss).toMatch(/--alloy-card-surface:\s*var\(--alloy-color-surface-panel\)/);

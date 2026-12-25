@@ -151,13 +151,13 @@
     position: fixed;
     z-index: var(--alloy-z-popover, 100);
     box-sizing: border-box;
-    max-height: calc(100vh - 2 * var(--alloy-space-2));
+    max-height: calc(100vh - 2 * var(--alloy-spacing-scale-2));
     overflow: auto;
     background: var(--alloy-card-surface);
     color: var(--alloy-color-text-primary);
-    border: 1px solid var(--alloy-glass-rim);
+    border: 1px solid var(--alloy-color-border-floating, var(--alloy-color-border-subtle));
     border-radius: var(--alloy-card-radius);
-    box-shadow: var(--alloy-glass-shadow);
+    box-shadow: var(--alloy-elevation-lg);
   }
 
   .host:focus {

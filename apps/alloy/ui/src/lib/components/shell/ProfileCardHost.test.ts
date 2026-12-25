@@ -121,15 +121,15 @@ describe('ProfileCardHost floating frame', () => {
     expect(host).not.toBeNull();
 
     // A floating layer cannot dissolve into the white conversation card behind it (DESIGN.md Tier 3).
-    expect(host![1]).toMatch(/border: 1px solid var\(--alloy-glass-rim\);/);
-    expect(host![1]).toMatch(/box-shadow: var\(--alloy-glass-shadow\);/);
+    expect(host![1]).toMatch(/border: 1px solid var\(--alloy-color-border-floating, var\(--alloy-color-border-subtle\)\);/);
+    expect(host![1]).toMatch(/box-shadow: var\(--alloy-elevation-lg\);/);
     expect(host![1]).toMatch(/background: var\(--alloy-card-surface\);/);
 
     // The phone draws the same card inside BottomSheet, which already owns that rim and shadow, so
     // the sheet content must add neither: one frame per layout, never a double one.
     const rest = source.replace(/  \.host \{[\s\S]*?\n  \}/, '');
-    expect(rest).not.toMatch(/border(-top|-right|-bottom|-left)?:\s*1px solid var\(--alloy-glass-rim\)/);
-    expect(rest).not.toMatch(/box-shadow:\s*var\(--alloy-glass-shadow\)/);
+    expect(rest).not.toMatch(/border(-top|-right|-bottom|-left)?:\s*1px solid var\(--alloy-color-border-floating/);
+    expect(rest).not.toMatch(/box-shadow:\s*var\(--alloy-elevation-lg\)/);
   });
 
   it('puts the phone card inside the sheet, not in a second framed popover', async () => {

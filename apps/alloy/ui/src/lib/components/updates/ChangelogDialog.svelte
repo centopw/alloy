@@ -189,7 +189,7 @@
   }
 
   code {
-    font-family: var(--alloy-font-mono);
+    font-family: var(--alloy-typography-font-family-mono);
   }
 
   a {

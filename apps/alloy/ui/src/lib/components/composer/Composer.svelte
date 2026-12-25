@@ -1494,7 +1494,7 @@
   @media (hover: hover) {
     .toolbar-circle:hover,
     .tool-btn:hover {
-      background: var(--alloy-glass-control-hover);
+      background: var(--alloy-color-surface-hover);
       color: var(--alloy-color-text-primary);
     }
   }
@@ -1541,8 +1541,8 @@
     gap: var(--alloy-spacing-scale-2);
     margin: 0 0 var(--alloy-spacing-scale-2);
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
-    background: var(--alloy-glass-fill-strong);
-    border: 1px solid var(--alloy-glass-rim);
+    background: var(--alloy-color-surface-elevated);
+    border: 1px solid var(--alloy-color-border-hairline);
     border-radius: var(--alloy-radii-2xl);
   }
   .composer.expanded .staged {

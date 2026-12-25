@@ -54,9 +54,9 @@
     align-items: center;
     gap: var(--alloy-spacing-scale-3);
     padding: var(--alloy-spacing-scale-2) var(--alloy-layout-row-pad-x);
-    border: 1px solid var(--alloy-glass-rim);
-    border-radius: var(--alloy-glass-radius-control);
-    background: var(--alloy-glass-fill-strong);
+    border: 1px solid var(--alloy-color-border-hairline);
+    border-radius: var(--alloy-radii-md);
+    background: var(--alloy-color-surface-elevated);
     font-size: var(--alloy-typography-size-sm);
     color: var(--alloy-color-text-primary);
   }

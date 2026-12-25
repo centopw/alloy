@@ -718,10 +718,10 @@
     align-items: center;
     min-height: var(--alloy-touch-target, 44px);
     padding: 0 var(--alloy-spacing-scale-4);
-    border: 1px solid var(--alloy-glass-rim-strong);
+    border: 1px solid var(--alloy-color-border-prominent);
     border-radius: var(--alloy-radii-lg);
-    background: var(--alloy-glass-fill-strong);
-    box-shadow: var(--alloy-glass-shadow);
+    background: var(--alloy-color-surface-elevated);
+    box-shadow: var(--alloy-elevation-lg);
     color: var(--alloy-color-text-primary);
     font-size: var(--alloy-font-size-row);
     font-weight: var(--alloy-typography-weight-semibold);
@@ -968,9 +968,9 @@
     z-index: 10;
     width: min(var(--details-width, 320px), calc(100% - 2 * var(--alloy-shell-edge)));
     margin: 0;
-    border: 1px solid var(--alloy-glass-rim);
-    border-radius: var(--alloy-glass-radius-panel);
-    box-shadow: var(--alloy-glass-shadow);
+    border: 1px solid var(--alloy-color-border-hairline);
+    border-radius: var(--alloy-radii-xl);
+    box-shadow: var(--alloy-elevation-lg);
   }
 
   /* A forum with no topics yet: the header names it, the pane says why it is empty. */
@@ -1054,7 +1054,7 @@
     max-height: 100dvh;
     border: 0;
     border-radius: 0;
-    background: var(--alloy-glass-fill-strong);
+    background: var(--alloy-color-surface-elevated);
     box-shadow: none;
     padding: max(var(--alloy-safe-area-top), calc(var(--alloy-titlebar-lights-inset) / 2))
       var(--alloy-safe-area-right) 0 var(--alloy-safe-area-left);

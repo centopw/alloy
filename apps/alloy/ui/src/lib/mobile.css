@@ -98,27 +98,3 @@
     font-size: 16px !important;
   }
 }
-
-/*
- * Reduced motion. Collapse animations and transitions to an instant state. Both the OS setting and
- * the app's own `data-reduced-motion` flag (set by the theme bootstrap in app.html) are honoured.
- */
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
-}
-
-:root[data-reduced-motion="true"] *,
-:root[data-reduced-motion="true"] *::before,
-:root[data-reduced-motion="true"] *::after {
-  animation-duration: 0.01ms !important;
-  animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important;
-  scroll-behavior: auto !important;
-}

@@ -290,9 +290,9 @@
     max-height: 82dvh;
     /* Tier 3 floating layer: the card surface keeps a hairline rim and the only drop shadow. */
     background: var(--alloy-card-surface);
-    border: 1px solid var(--alloy-glass-rim);
+    border: 1px solid var(--alloy-color-border-floating, var(--alloy-color-border-subtle));
     border-radius: var(--alloy-card-radius);
-    box-shadow: var(--alloy-glass-shadow);
+    box-shadow: var(--alloy-elevation-lg);
     overflow: hidden;
   }
   .bar {

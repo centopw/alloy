@@ -198,8 +198,8 @@ describe('CommandPalette search', () => {
 
     // DESIGN.md / SPEC.md: floating layers paint the card surface with a 1px hairline rim and the
     // only drop shadow in the app, so the palette cannot dissolve into the card behind it.
-    expect(style).toMatch(/border: 1px solid var\(--alloy-glass-rim\);/);
-    expect(style).toMatch(/box-shadow: var\(--alloy-glass-shadow\);/);
+    expect(style).toMatch(/border: 1px solid var\(--alloy-color-border-floating, var\(--alloy-color-border-subtle\)\);/);
+    expect(style).toMatch(/box-shadow: var\(--alloy-elevation-lg\);/);
     expect(style).toMatch(/background: var\(--alloy-card-surface\);/);
     expect(style).toMatch(/border-radius: var\(--alloy-card-radius\);/);
   });

@@ -376,7 +376,6 @@
     letter-spacing: -0.02em;
     line-height: 1;
     box-shadow:
-      var(--alloy-brand-highlight),
       0 6px 14px -8px color-mix(in srgb, var(--alloy-color-accent-primary) 80%, transparent);
   }
   .wordmark {
