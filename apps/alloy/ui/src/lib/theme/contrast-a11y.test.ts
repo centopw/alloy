@@ -13,6 +13,7 @@ import {
   relativeLuminance,
   type RgbColor
 } from '$lib/identity/userColor';
+import { mixOver, parseThemes, themeColor, themeRatio, themeToken } from '$lib/theme/themeCss';
 
 /**
  * Wave-2 accessibility contrast guards (audit `docs/audits/a11y-2026-10.md`, A11Y-01/09/10/11/12/
@@ -33,51 +34,15 @@ const themesManifest = JSON.parse(read('src/lib/theme/generated/themes.json')) a
   mode: string;
 }>;
 
-/** Parse `[data-theme="id"] { --alloy-…: value; }` blocks from the generated theme CSS. */
-function parseThemes(css: string): Map<string, Map<string, string>> {
-  const themes = new Map<string, Map<string, string>>();
-  const block = /\[data-theme="([^"]+)"\]\s*\{([\s\S]*?)\n\}/g;
-  let match: RegExpExecArray | null;
-  while ((match = block.exec(css)) !== null) {
-    const vars = new Map<string, string>();
-    for (const line of match[2].split('\n')) {
-      const declaration = /^\s*(--alloy-[a-z0-9-]+)\s*:\s*(.+?);\s*$/.exec(line);
-      if (declaration) vars.set(declaration[1], declaration[2].trim());
-    }
-    themes.set(match[1], vars);
-  }
-  return themes;
-}
-
 const THEMES = parseThemes(themesCss);
 const THEME_IDS = [...THEMES.keys()].sort();
 const MODES = new Map(themesManifest.map((entry) => [entry.id, entry.mode]));
 
-function token(theme: string, name: string): string {
-  const value = THEMES.get(theme)?.get(`--alloy-color-${name}`);
-  if (value === undefined) throw new Error(`missing --alloy-color-${name} in theme ${theme}`);
-  return value;
-}
-
-function color(theme: string, name: string): RgbColor {
-  const parsed = parseCssColor(token(theme, name));
-  if (!parsed) throw new Error(`unparseable --alloy-color-${name} '${token(theme, name)}'`);
-  return parsed;
-}
-
-/** Contrast ratio of two theme tokens (`text.muted` -> `--alloy-color-text-muted`). */
-function ratio(theme: string, foreground: string, background: string): number {
-  return contrastRatio(color(theme, foreground), color(theme, background));
-}
-
-/** `color-mix(in srgb, fg <alpha>, bg)` as it composits when painted over an opaque background. */
-function mix(fg: RgbColor, bg: RgbColor, alpha: number): RgbColor {
-  return {
-    r: fg.r * alpha + bg.r * (1 - alpha),
-    g: fg.g * alpha + bg.g * (1 - alpha),
-    b: fg.b * alpha + bg.b * (1 - alpha)
-  };
-}
+const token = (theme: string, name: string) => themeToken(THEMES, theme, name);
+const color = (theme: string, name: string) => themeColor(THEMES, theme, name);
+const ratio = (theme: string, foreground: string, background: string) =>
+  themeRatio(THEMES, theme, foreground, background);
+const mix = mixOver;
 
 function toHex(value: RgbColor): string {
   return `#${[value.r, value.g, value.b]
@@ -322,9 +287,11 @@ describe('A11Y-14 & ADR 0023: flat opaque surfaces, source text, selection and s
 
   it('floating layers are opaque elevated surfaces with a dark scrim and readable text', () => {
     expect(tokensCss).toMatch(/--alloy-glass-fill-strong:\s*var\(--alloy-color-surface-elevated\)/);
-    expect(tokensCss).toMatch(/--alloy-chrome-surface:\s*var\(--alloy-color-surface-panel\)/);
-    expect(tokensCss).toMatch(/--alloy-chat-surface:\s*var\(--alloy-color-surface-canvas\)/);
-    expect(tokensCss).toMatch(/--alloy-canvas-art:\s*var\(--alloy-color-surface-canvas\)/);
+    expect(tokensCss).toMatch(/--alloy-chrome-surface:\s*var\(--alloy-card-surface\)/);
+    expect(tokensCss).toMatch(/--alloy-chat-surface:\s*var\(--alloy-card-surface\)/);
+    expect(tokensCss).toMatch(/--alloy-card-surface:\s*var\(--alloy-color-surface-panel\)/);
+    expect(tokensCss).toMatch(/--alloy-shell-canvas:\s*var\(--alloy-color-surface-canvas\)/);
+    expect(tokensCss).toMatch(/--alloy-canvas-art:\s*var\(--alloy-shell-canvas\)/);
 
     const scrimRaw = token('alloy-light', 'scrim');
     const scrimAlpha = scrimRaw.length === 9 ? Number.parseInt(scrimRaw.slice(7, 9), 16) / 255 : 1;
@@ -420,5 +387,323 @@ describe('A11Y-20: avatar presence is in the name and announced once', () => {
     expect(source).toContain('pickAvatarOnColor(resolveAvatarFill(rootEl))');
     expect(source).toContain('void themeStore.activeTheme;');
     expect(source).not.toContain('color: var(--alloy-color-text-on-accent);');
+  });
+});
+
+/** Extract `--alloy-*: value;` declarations from every block matching `selectorRegex` in CSS. */
+function parseCssBlocks(css: string, selectorRegex: RegExp): Map<string, string> {
+  const vars = new Map<string, string>();
+  const globalRe = new RegExp(
+    selectorRegex.source,
+    selectorRegex.flags.includes('g') ? selectorRegex.flags : `${selectorRegex.flags}g`
+  );
+  let match: RegExpExecArray | null;
+  while ((match = globalRe.exec(css)) !== null) {
+    const body = match[1].replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const decl of body.split(';')) {
+      const m = /^\s*(--alloy-[a-z0-9-]+)\s*:\s*([\s\S]+?)\s*$/.exec(decl);
+      if (m) vars.set(m[1], m[2].replace(/\s+/g, ' ').trim());
+    }
+  }
+  return vars;
+}
+
+/** Build the effective `--alloy-*` map for a theme by cascading themes.css + tokens.css blocks. */
+function effectiveVarsForTheme(theme: string): Map<string, string> {
+  const vars = new Map<string, string>(THEMES.get(theme) ?? []);
+  // Merge plain `:root { ... }` blocks from tokens.css in document order.
+  for (const [k, v] of parseCssBlocks(tokensCss, /(?:^|\n):root\s*\{([\s\S]*?)\n\}/g)) {
+    vars.set(k, v);
+  }
+  const mode = MODES.get(theme);
+  if (mode) {
+    const modeRe = new RegExp(`:root\\[data-theme-mode="${mode}"\\]\\s*\\{([\\s\\S]*?)\\n\\}`, 'g');
+    for (const [k, v] of parseCssBlocks(tokensCss, modeRe)) {
+      vars.set(k, v);
+    }
+  }
+  const themeRe = new RegExp(`:root\\[data-theme="${theme}"\\]\\s*\\{([\\s\\S]*?)\\n\\}`, 'g');
+  for (const [k, v] of parseCssBlocks(tokensCss, themeRe)) {
+    vars.set(k, v);
+  }
+  return vars;
+}
+
+/** Split top-level comma-separated arguments inside a CSS function call. */
+function splitCssArgs(inner: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth -= 1;
+    else if (ch === ',' && depth === 0) {
+      parts.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(inner.slice(start).trim());
+  return parts;
+}
+
+/** Resolve a CSS colour expression (hex, rgb/rgba, var(--alloy-*), or color-mix(in srgb, ...)). */
+function resolveCssColorExpr(vars: Map<string, string>, raw: string, depth = 0): RgbColor {
+  if (depth > 12) throw new Error(`cyclic CSS colour expression: ${raw}`);
+  const expr = raw.trim();
+
+  const varMatch = /^var\(\s*(--alloy-[a-z0-9-]+)\s*(?:,\s*([\s\S]+))?\)$/.exec(expr);
+  if (varMatch) {
+    const next = vars.get(varMatch[1]);
+    if (next !== undefined) return resolveCssColorExpr(vars, next, depth + 1);
+    if (varMatch[2] !== undefined) return resolveCssColorExpr(vars, varMatch[2], depth + 1);
+    throw new Error(`unresolved token ${varMatch[1]}`);
+  }
+
+  const mixMatch = /^color-mix\(\s*in\s+srgb\s*,([\s\S]+)\)$/.exec(expr);
+  if (mixMatch) {
+    const args = splitCssArgs(mixMatch[1]);
+    if (args.length !== 2) throw new Error(`unexpected color-mix args: ${expr}`);
+    const parseMixStop = (part: string): { expr: string; pct?: number } => {
+      const pctMatch = /^([\s\S]+?)\s+(\d+(?:\.\d+)?)%$/.exec(part);
+      if (pctMatch) return { expr: pctMatch[1].trim(), pct: Number.parseFloat(pctMatch[2]) / 100 };
+      return { expr: part.trim() };
+    };
+    const a = parseMixStop(args[0]);
+    const b = parseMixStop(args[1]);
+    const alpha = a.pct ?? (b.pct !== undefined ? 1 - b.pct : 0.5);
+    return mix(
+      resolveCssColorExpr(vars, a.expr, depth + 1),
+      resolveCssColorExpr(vars, b.expr, depth + 1),
+      alpha
+    );
+  }
+
+  const parsed = parseCssColor(expr);
+  if (!parsed) throw new Error(`unparseable CSS colour expression: '${expr}'`);
+  return parsed;
+}
+
+function resolveTokenColor(vars: Map<string, string>, name: string): RgbColor {
+  const raw = vars.get(name);
+  if (raw === undefined) throw new Error(`missing token ${name}`);
+  return resolveCssColorExpr(vars, raw);
+}
+
+describe('Copper Fluent: contrast and card distinction across all 12 themes', () => {
+  const fallbackVars = parseCssBlocks(
+    tokensCss,
+    /:root:not\(\[data-theme\]\)\s*\{([\s\S]*?)\n\}/g
+  );
+
+  it('selected row primary and secondary text clear 4.5:1 in all 12 themes', () => {
+    const failures: string[] = [];
+    for (const theme of THEME_IDS) {
+      const vars = effectiveVarsForTheme(theme);
+      const surface = resolveTokenColor(vars, '--alloy-selected-surface');
+      const primary = resolveTokenColor(vars, '--alloy-selected-text');
+      const secondary = resolveTokenColor(vars, '--alloy-selected-text-secondary');
+      const primaryRatio = contrastRatio(primary, surface);
+      const secondaryRatio = contrastRatio(secondary, surface);
+      if (primaryRatio < 4.5) {
+        failures.push(`${theme} selected primary ${toHex(primary)} on ${toHex(surface)}: ${primaryRatio.toFixed(3)}`);
+      }
+      if (secondaryRatio < 4.5) {
+        failures.push(`${theme} selected secondary ${toHex(secondary)} on ${toHex(surface)}: ${secondaryRatio.toFixed(3)}`);
+      }
+    }
+    expectAllPass(failures);
+  });
+
+  it('primary button label clears 4.5:1 on both resting and hover primary fills read from tokens.css', () => {
+    const failures: string[] = [];
+    for (const theme of THEME_IDS) {
+      const vars = effectiveVarsForTheme(theme);
+      const fill = resolveTokenColor(vars, '--alloy-primary-fill');
+      const hoverFill = resolveTokenColor(vars, '--alloy-primary-fill-hover');
+      const label = resolveTokenColor(vars, '--alloy-primary-text');
+
+      const restRatio = contrastRatio(label, fill);
+      if (restRatio < 4.5) {
+        failures.push(`${theme} primary label ${toHex(label)} on fill ${toHex(fill)}: ${restRatio.toFixed(3)}`);
+      }
+
+      const hoverRatio = contrastRatio(label, hoverFill);
+      if (hoverRatio < 4.5) {
+        failures.push(`${theme} primary label ${toHex(label)} on hover ${toHex(hoverFill)}: ${hoverRatio.toFixed(3)}`);
+      }
+    }
+    expectAllPass(failures);
+
+    // Confirm the resolver actually reads per-theme overrides rather than hardcoded values.
+    const lightVars = effectiveVarsForTheme('alloy-light');
+    expect(lightVars.get('--alloy-primary-fill-hover')).toBe('#2c3036');
+    const mutated = new Map(lightVars);
+    mutated.set('--alloy-primary-fill-hover', '#ffffff');
+    expect(
+      contrastRatio(
+        resolveTokenColor(mutated, '--alloy-primary-text'),
+        resolveTokenColor(mutated, '--alloy-primary-fill-hover')
+      )
+    ).toBeLessThan(4.5);
+  });
+
+  it('soft, muted and solid badge labels clear 4.5:1 in all 12 themes', () => {
+    const failures: string[] = [];
+    for (const theme of THEME_IDS) {
+      const vars = effectiveVarsForTheme(theme);
+      const softRatio = contrastRatio(
+        resolveTokenColor(vars, '--alloy-badge-soft-text'),
+        resolveTokenColor(vars, '--alloy-badge-soft')
+      );
+      if (softRatio < 4.5) failures.push(`${theme} soft badge: ${softRatio.toFixed(3)}`);
+
+      const mutedRatio = contrastRatio(
+        resolveTokenColor(vars, '--alloy-color-text-secondary'),
+        resolveTokenColor(vars, '--alloy-field-surface')
+      );
+      if (mutedRatio < 4.5) failures.push(`${theme} muted badge: ${mutedRatio.toFixed(3)}`);
+
+      const solidRatio = contrastRatio(
+        resolveTokenColor(vars, '--alloy-color-text-on-accent'),
+        resolveTokenColor(vars, '--alloy-unread-badge')
+      );
+      if (solidRatio < 4.5) failures.push(`${theme} solid rail badge: ${solidRatio.toFixed(3)}`);
+    }
+    expectAllPass(failures);
+  });
+
+  it('text and secondary text clear 4.5:1 on mint, sky and coral tints in all 12 themes', () => {
+    const tints = ['mint', 'sky', 'coral'] as const;
+    const failures: string[] = [];
+
+    for (const theme of THEME_IDS) {
+      const vars = effectiveVarsForTheme(theme);
+      for (const tint of tints) {
+        expect(vars.get(`--alloy-tint-${tint}-control`), `${theme} missing --alloy-tint-${tint}-control`).toBeDefined();
+        const bg = resolveTokenColor(vars, `--alloy-tint-${tint}`);
+        const text = resolveTokenColor(vars, `--alloy-tint-${tint}-text`);
+        const sec = resolveTokenColor(vars, `--alloy-tint-${tint}-text-secondary`);
+
+        const textRatio = contrastRatio(text, bg);
+        if (textRatio < 4.5) {
+          failures.push(`${theme} tint-${tint} text ${toHex(text)} on ${toHex(bg)}: ${textRatio.toFixed(3)}`);
+        }
+        const secRatio = contrastRatio(sec, bg);
+        if (secRatio < 4.5) {
+          failures.push(`${theme} tint-${tint} secondary ${toHex(sec)} on ${toHex(bg)}: ${secRatio.toFixed(3)}`);
+        }
+      }
+    }
+    expectAllPass(failures);
+  });
+
+  it('ContextMenu keyboard focus keeps a >= 4.5:1 focus ring on elevated and hover surfaces in all 12 themes', () => {
+    const menuSource = read('src/lib/components/common/ContextMenu.svelte');
+    expect(menuSource).toMatch(/\.item:focus\s*\{[^}]*background:\s*var\(--alloy-color-surface-hover\)/);
+    expect(menuSource).toMatch(
+      /\.item:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--alloy-color-text-link\)/
+    );
+    expect(menuSource).not.toMatch(/\.item:focus\s*\{[^}]*var\(--alloy-field-surface\)/);
+
+    const failures: string[] = [];
+    for (const theme of THEME_IDS) {
+      const ring = color(theme, 'text-link');
+      for (const surface of ['surface-elevated', 'surface-hover'] as const) {
+        const measured = contrastRatio(ring, color(theme, surface));
+        if (measured < 4.5) {
+          failures.push(`${theme} menu focus ring on ${surface}: ${measured.toFixed(3)}`);
+        }
+      }
+    }
+    expectAllPass(failures);
+  });
+
+  it('sender name colours and body text clear 4.5:1 on the received bubble in all 12 themes', () => {
+    const failures: string[] = [];
+    for (const theme of THEME_IDS) {
+      const bodyRatio = ratio(theme, 'bubble-other-text', 'bubble-other-background');
+      if (bodyRatio < 4.5) {
+        failures.push(`${theme} received bubble body: ${bodyRatio.toFixed(3)}`);
+      }
+      for (let i = 1; i <= 12; i += 1) {
+        const senderRatio = ratio(theme, `user-${i}`, 'bubble-other-background');
+        if (senderRatio < 4.5) {
+          failures.push(`${theme} sender user-${i} on received bubble: ${senderRatio.toFixed(3)}`);
+        }
+      }
+    }
+    expectAllPass(failures);
+  });
+
+  it('muted text clears 4.5:1 on card, canvas and field surfaces in all 12 themes', () => {
+    expect(tokensCss).toMatch(/--alloy-field-surface:\s*var\(--alloy-color-surface-subtle\)/);
+    const failures: string[] = [];
+    for (const theme of THEME_IDS) {
+      for (const [label, surface] of [
+        ['card', 'surface-panel'],
+        ['canvas', 'surface-canvas'],
+        ['field', 'surface-subtle']
+      ] as const) {
+        const measured = ratio(theme, 'text-muted', surface);
+        if (measured < 4.5) {
+          failures.push(`${theme} muted on ${label} (${surface}): ${measured.toFixed(3)}`);
+        }
+      }
+    }
+    expectAllPass(failures);
+  });
+
+  it('received bubble stays visibly distinct from the card surface in all 12 themes', () => {
+    // Regression guard: the pre-Copper-Fluent alloy-dark theme painted both panel and received
+    // bubble as #222427 (zero difference), making bubbles vanish once chat moved onto the card.
+    const identical = parseCssColor('#222427') as RgbColor;
+    expect(Math.abs(relativeLuminance(identical) - relativeLuminance(identical))).toBe(0);
+
+    const failures: string[] = [];
+    for (const theme of THEME_IDS) {
+      const card = color(theme, 'surface-panel');
+      const bubble = color(theme, 'bubble-other-background');
+      const maxChannelDiff = Math.max(
+        Math.abs(card.r - bubble.r),
+        Math.abs(card.g - bubble.g),
+        Math.abs(card.b - bubble.b)
+      );
+      const lumDiff = Math.abs(relativeLuminance(card) - relativeLuminance(bubble));
+      if (maxChannelDiff < 6 || lumDiff < 0.002) {
+        failures.push(
+          `${theme} bubble ${toHex(bubble)} vs card ${toHex(card)}: maxChannelDiff=${maxChannelDiff}, lumDiff=${lumDiff.toFixed(4)}`
+        );
+      }
+    }
+    expect(failures, `received bubble blends into card:\n${failures.join('\n')}`).toEqual([]);
+  });
+
+  it('keeps the no-theme fallback in sync with alloy-dark and AMOLED canvases truly black', () => {
+    const dark = THEMES.get('alloy-dark')!;
+    for (const key of [
+      '--alloy-color-surface-canvas',
+      '--alloy-color-surface-subtle',
+      '--alloy-color-surface-panel',
+      '--alloy-color-surface-elevated',
+      '--alloy-color-surface-hover',
+      '--alloy-color-surface-active',
+      '--alloy-color-text-primary',
+      '--alloy-color-text-secondary',
+      '--alloy-color-text-muted',
+      '--alloy-color-bubble-own-background',
+      '--alloy-color-bubble-own-text',
+      '--alloy-color-bubble-other-background',
+      '--alloy-color-bubble-other-text',
+      '--alloy-color-border-subtle',
+      '--alloy-color-border-prominent',
+      '--alloy-color-border-floating',
+      '--alloy-color-border-hairline'
+    ]) {
+      expect(fallbackVars.get(key), `fallback mismatch for ${key}`).toBe(dark.get(key));
+    }
+
+    expect(token('alloy-amoled', 'surface-canvas').toLowerCase()).toBe('#000000');
+    expect(token('cyber-amoled', 'surface-canvas').toLowerCase()).toBe('#000000');
   });
 });

@@ -12,7 +12,7 @@ import path from 'node:path';
  * Reviewed exceptions are keyed by "relative/path.svelte:line" with a brief justification.
  */
 const ALLOWLIST: Record<string, string> = {
-  'components/common/Button.svelte:44':
+  'components/common/Button.svelte:45':
     'shared Button primitive forwards optional ariaLabel prop for icon-only callers',
   'components/common/ContextMenu.svelte:750':
     'aria-label matches visible t("common-more") label identically',

@@ -804,6 +804,7 @@
     class:arrived={arrived}
     class:grouped
     class:own={item.is_own}
+    class:failed
     class:jumbo
     class:bare={bareMedia}
     class:highlighted
@@ -856,7 +857,7 @@
     </div>
 
     <div class="stack">
-      {#if showHead}
+      {#if showHead && (layout !== 'bubbles' || bareMedia)}
         <div class="head">
           <UserName userId={item.sender} displayName={item.sender_display_name} roomId={timelineStore.roomId} interactive />
           {#if layout !== 'bubbles'}<span class="ts">{time}</span>{@render readTicks()}{/if}
@@ -865,12 +866,17 @@
 
       <div class="message-anchor">
         <div class="message-stack">
-        <div class="bubble" class:has-reactions={canReact && item.reactions.length > 0} class:time-inline={inlineTime}>
+        <div class="bubble" class:failed class:has-reactions={canReact && item.reactions.length > 0} class:time-inline={inlineTime}>
+          {#if showHead && layout === 'bubbles' && !bareMedia}
+            <div class="head bubble-head">
+              <UserName userId={item.sender} displayName={item.sender_display_name} roomId={timelineStore.roomId} interactive />
+            </div>
+          {/if}
           {#if item.reply_to}
             <!-- The quoted message is the bubble's first band, as Telegram draws it, never a second
                  surface above it: one message reads as one bubble. -->
             <div class="reply-slot">
-              <ReplyQuote replyTo={item.reply_to} inOwnBubble={layout === 'bubbles' && item.is_own} />
+              <ReplyQuote replyTo={item.reply_to} inOwnBubble={layout === 'bubbles' && item.is_own && !failed} />
             </div>
           {/if}
 
@@ -947,6 +953,29 @@
             </div>
           {/if}
 
+          {#if failed}
+            <!-- The failure belongs to the message, so it sits in the message's own pale-red bubble
+                 (ADR 0025 §3): the state and its ways out read on the surface that carries the
+                 failure, never as a red strip beside it. Retry exists only when the engine says the
+                 send is retryable; Discard only when there is a transaction to drop. -->
+            <div class="send-failed">
+              <span class="send-failed-label" role="status">
+                <Icon icon={CircleAlert} size={16} />
+                <span>{t('message-row-failed-to-send')}</span>
+              </span>
+              {#if canRetry}
+                <span class="send-failed-sep" aria-hidden="true">·</span>
+                <button type="button" class="send-failed-retry" onclick={() => timelineStore.retry(item)}>{t('common-retry')}</button>
+              {/if}
+              {#if transactionIdOf(item)}
+                <span class="send-failed-sep" aria-hidden="true">·</span>
+                <button type="button" class="send-failed-discard" onclick={() => timelineStore.cancel(item)}>{t('message-row-discard')}</button>
+              {/if}
+            </div>
+          {/if}
+          <span class="bubble-time">{time}{@render readTicks()}</span>
+          </div>
+
           {#if canReact && item.reactions.length > 0}
             <div class="reactions">
               {#each item.reactions as r (r.key)}
@@ -964,30 +993,7 @@
               {/each}
             </div>
           {/if}
-
-          <span class="bubble-time">{time}{@render readTicks()}</span>
-          </div>
         </div>
-        {#if failed}
-          <!-- The message is fine; its delivery is not. The bubble keeps its normal surface (dimming
-               it would cost the text contrast the message still needs) and the failure reads as one
-               quiet line under it, in meta size, with the two ways out. Retry only exists when the
-               engine says the send is retryable; Discard only when there is a transaction to drop. -->
-          <div class="send-failed">
-            <span class="send-failed-label" role="status">
-              <Icon icon={CircleAlert} size={16} />
-              <span>{t('message-row-failed-to-send')}</span>
-            </span>
-            {#if canRetry}
-              <span class="send-failed-sep" aria-hidden="true">·</span>
-              <button type="button" onclick={() => timelineStore.retry(item)}>{t('common-retry')}</button>
-            {/if}
-            {#if transactionIdOf(item)}
-              <span class="send-failed-sep" aria-hidden="true">·</span>
-              <button type="button" onclick={() => timelineStore.cancel(item)}>{t('message-row-discard')}</button>
-            {/if}
-          </div>
-        {/if}
       {#if canAct && canReact}
         <!-- Desktop: the quick reactions float over the message's top edge on hover or keyboard focus.
              Touch devices get the same bar from the long-press menu (`menuOptions().reactions`). -->
@@ -1071,6 +1077,7 @@
     /* Half the token per side keeps Normal at the previous rhythm; Compact and Cozy scale with it. */
     padding: calc(var(--alloy-spacing-message-padding) / 2) var(--alloy-layout-row-pad-x);
     border-radius: var(--alloy-radii-md);
+    color: var(--alloy-color-text-primary);
     min-width: 0;
   }
   .row:not(.grouped) {
@@ -1248,10 +1255,12 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
+  /* Inherit foreground from `.row` (flat layouts) or `.bubble` (received/own/failed bubbles), so
+     own bubbles always draw `--alloy-color-bubble-own-text` over `--alloy-color-bubble-own-background`. */
   .body {
     min-width: 0;
     font-size: var(--alloy-typography-size-base);
-    color: var(--alloy-color-text-primary);
+    color: inherit;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     line-height: var(--alloy-typography-line-height-normal);
@@ -1264,16 +1273,21 @@
   .body.html :global(p + p) {
     margin-top: 0.5em;
   }
+  /* Code plates keep an explicit foreground on surface-subtle so inheriting ink inside a dark-theme
+     copper own bubble can never paint dark ink onto a dark code block. */
   .body.html :global(pre) {
-    margin: var(--alloy-spacing-scale-1) 0;
-    padding: var(--alloy-spacing-scale-3);
+    margin: var(--alloy-spacing-scale-2) 0 var(--alloy-spacing-scale-1);
+    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
+    border-left: 2px solid var(--alloy-color-border-prominent);
     background: var(--alloy-color-surface-subtle);
-    border-radius: var(--alloy-radii-lg);
+    color: var(--alloy-color-text-primary);
+    border-radius: var(--alloy-bubble-radius-nested);
     overflow-x: auto;
   }
   .body.html :global(pre) :global(code) {
     padding: 0;
     background: none;
+    color: inherit;
     border-radius: 0;
   }
   .body.html :global(code) {
@@ -1281,32 +1295,37 @@
     font-size: 0.92em;
     padding: 0 var(--alloy-spacing-scale-1);
     background: var(--alloy-color-surface-subtle);
+    color: var(--alloy-color-text-primary);
     border-radius: var(--alloy-radii-sm);
   }
   .body.html :global(a:not(.alloy-pill)) {
-    color: var(--alloy-color-accent-primary);
+    color: var(--alloy-color-text-link);
     text-decoration: underline;
+    text-underline-offset: 2px;
   }
-  /* A mention is a person, not a URL: one chip serves a formatted body's pill and a plain-text
-     `@token` alike. `status-mention` under `text-on-accent` is the pair the theme checker holds at
-     4.5:1 in every theme, so the chip reads on incoming and own bubbles in light and dark alike. */
+  /* A mention is a person, not a URL: soft copper pill on received/flat rows (guaranteed >= 4.5:1
+     via --alloy-badge-soft / --alloy-badge-soft-text), and card-tinted pill on own bubbles. */
   .body :global(.alloy-pill) {
     display: inline;
-    padding: 0 var(--alloy-spacing-scale-2);
+    padding: 1px 6px; /* token-audit: compact inline pill inset inside running message text */
     border: 0;
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-status-mention);
-    color: var(--alloy-color-text-on-accent);
+    border-radius: var(--alloy-radii-sm);
+    background: var(--alloy-badge-soft);
+    color: var(--alloy-badge-soft-text);
     font: inherit;
-    font-weight: var(--alloy-typography-weight-medium);
+    font-weight: var(--alloy-typography-weight-semibold);
     text-decoration: none;
+  }
+  .row.own[data-layout='bubbles'] .bubble:not(.failed) .body :global(.alloy-pill) {
+    background: var(--alloy-color-surface-panel);
+    color: var(--alloy-color-text-primary);
   }
   .body :global(button.alloy-pill) {
     cursor: pointer;
   }
   @media (hover: hover) {
     .body :global(button.alloy-pill:hover) {
-      filter: brightness(1.08);
+      filter: brightness(1.06);
     }
   }
   .body :global(button.alloy-pill:focus-visible) {
@@ -1340,17 +1359,25 @@
     border-left: 3px solid var(--alloy-color-border-prominent);
     color: var(--alloy-color-text-secondary);
   }
+  .row.own[data-layout='bubbles'] .bubble:not(.failed) .body.html :global(blockquote) {
+    border-left-color: color-mix(
+      in srgb,
+      var(--alloy-color-bubble-own-text) 55%,
+      var(--alloy-color-bubble-own-background)
+    );
+    color: var(--alloy-bubble-own-meta);
+  }
   .caption {
     margin-top: var(--alloy-spacing-scale-1);
   }
   .muted {
     font-style: italic;
-    color: var(--alloy-color-text-muted);
+    color: var(--alloy-color-text-secondary);
   }
   .edited {
     margin-left: var(--alloy-spacing-scale-1);
     font-size: var(--alloy-typography-size-xs);
-    color: var(--alloy-color-text-muted);
+    color: var(--alloy-color-text-secondary);
     white-space: nowrap;
   }
   .state {
@@ -1394,9 +1421,9 @@
       opacity: 0.9;
     }
   }
-  /* A message that did not leave the device reads as one quiet meta line under its bubble, never as
-     an error plate inside it: the bubble keeps the surface and text contrast it needs to be read.
-     Own bubbles hang on the trailing edge, so the line follows them there. */
+  /* A message that did not leave the device keeps its one quiet status line and its ways out, and
+     they live in the message's own pale-red bubble. Every colour here clears 4.5:1 on
+     `--alloy-color-status-failed-bg` in all twelve themes (MessageRow.failed.test.ts). */
   .send-failed {
     display: flex;
     align-items: center;
@@ -1407,12 +1434,14 @@
     margin-top: var(--alloy-spacing-scale-1);
     font-size: var(--alloy-typography-size-xs);
     line-height: var(--alloy-typography-line-height-normal);
-    /* The meta colour is the accessible one on every theme's chat surface (>= 4.5:1); the label
-       takes the error colour, which the theme tunes for text on that same surface. */
     color: var(--alloy-color-text-muted);
   }
-  .row.own[data-layout='bubbles'] .send-failed {
-    margin-left: auto;
+  /* The bubble is a flex column with its own 2px gap, so the line needs no second margin there. */
+  .row[data-layout='bubbles'] .bubble .send-failed {
+    margin-top: 0;
+  }
+  .send-failed-sep {
+    user-select: none;
   }
   .send-failed-label {
     display: inline-flex;
@@ -1420,9 +1449,6 @@
     gap: var(--alloy-spacing-scale-1);
     font-weight: var(--alloy-typography-weight-medium);
     color: var(--alloy-color-status-error);
-  }
-  .send-failed-sep {
-    user-select: none;
   }
   .send-failed button {
     display: inline-flex;
@@ -1432,25 +1458,35 @@
     border: 0;
     border-radius: var(--alloy-radii-sm);
     background: none;
-    color: inherit;
+    color: var(--alloy-color-text-secondary);
     font: inherit;
+    font-weight: var(--alloy-typography-weight-semibold);
     cursor: pointer;
-    transition: color var(--alloy-motion-duration-fast) ease;
+    transition:
+      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent);
   }
-  /* Hover and focus lift the action to the accent that stays legible as text on every theme. */
+  .send-failed .send-failed-retry {
+    color: var(--alloy-color-status-error);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
   @media (hover: hover) {
     .send-failed button:hover {
-      color: var(--alloy-color-text-link);
+      background: color-mix(in srgb, currentColor 10%, transparent);
+      color: var(--alloy-color-text-primary);
+    }
+    .send-failed .send-failed-retry:hover {
+      color: var(--alloy-color-status-error);
     }
   }
   .send-failed button:focus-visible {
-    color: var(--alloy-color-text-link);
     outline: 2px solid var(--alloy-color-accent-primary);
     outline-offset: 1px;
   }
   .reactions {
-    /* Height of one chip's tap area; the pill inside is smaller on phones. */
-    --chip-box: 24px;
+    /* Height of one chip's tap area; soft pills sit below the bubble. */
+    --chip-box: 26px;
     display: flex;
     flex-wrap: wrap;
     gap: var(--alloy-spacing-scale-1);
@@ -1463,46 +1499,39 @@
     padding: 0;
     border: 0;
     background: none;
-    color: var(--alloy-color-text-primary);
+    color: var(--alloy-color-text-secondary);
     font: inherit;
-    font-size: var(--alloy-typography-size-sm);
+    font-size: var(--alloy-typography-size-xs);
     cursor: pointer;
   }
   .pill {
     display: inline-flex;
     gap: var(--alloy-spacing-scale-1);
     align-items: center;
-    padding: 2px var(--alloy-spacing-scale-2);
+    padding: var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
     border-radius: var(--alloy-radii-full);
-    border: 1px solid var(--alloy-color-border-subtle);
-    /* Opaque: a reaction is read at a glance, and it floats half over the bubble, so it cannot
-       borrow the surface behind it. */
-    background: var(--alloy-color-surface-elevated);
-    color: var(--alloy-color-text-primary);
-    line-height: var(--alloy-typography-line-height-normal);
+    border: 0;
+    background: var(--alloy-field-surface);
+    color: var(--alloy-color-text-secondary);
+    font-weight: var(--alloy-typography-weight-medium);
+    line-height: var(--alloy-typography-line-height-tight);
+    transition:
+      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent);
   }
   @media (hover: hover) {
     .chip:hover .pill {
       background: var(--alloy-color-surface-hover);
+      color: var(--alloy-color-text-primary);
     }
   }
   .chip.mine .pill {
-    border-color: var(--alloy-color-accent-primary);
-    background: var(--alloy-color-accent-subtle);
-  }
-  /* On the accent bubble the chip keeps its own solid plate; only the edge picks up the accent so
-     it still belongs to the message. */
-  .row.own[data-layout='bubbles'] .pill {
-    border-color: color-mix(
-      in srgb,
-      var(--alloy-color-accent-primary) 45%,
-      var(--alloy-color-border-subtle)
-    );
-    background: var(--alloy-color-surface-elevated);
-    color: var(--alloy-color-text-primary);
+    background: var(--alloy-badge-soft);
+    color: var(--alloy-badge-soft-text);
+    font-weight: var(--alloy-typography-weight-semibold);
   }
   .count {
-    color: var(--alloy-color-text-secondary);
+    color: inherit;
     font-variant-numeric: tabular-nums;
   }
   .toolbar {
@@ -1758,33 +1787,21 @@
     outline: 2px solid var(--alloy-color-accent-primary);
     outline-offset: 2px;
   }
+  /* Quiet centred pill date separator, sentence case, no hairlines. */
   .divider {
     display: flex;
     align-items: center;
-    gap: var(--alloy-spacing-scale-3);
-    /* 16px above the date, 8px below: the same 8pt rhythm as the rows around it. */
-    padding: var(--alloy-spacing-scale-4) var(--alloy-spacing-scale-4) var(--alloy-spacing-scale-2);
-  }
-  /* A date is a rule across the conversation, not another floating chip. */
-  .divider::before,
-  .divider::after {
-    content: '';
-    flex: 1;
-    height: 1px;
-    background: linear-gradient(90deg, transparent, var(--alloy-chat-rim));
-  }
-  .divider::after {
-    background: linear-gradient(90deg, var(--alloy-chat-rim), transparent);
+    justify-content: center;
+    padding: var(--alloy-spacing-scale-3) var(--alloy-spacing-scale-4) var(--alloy-spacing-scale-2);
   }
   .divider span {
-    padding: 0;
+    padding: var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-3);
     border: 0;
-    background: none;
+    border-radius: var(--alloy-radii-full);
+    background: var(--alloy-field-surface);
     font-size: var(--alloy-typography-size-xs);
-    font-weight: var(--alloy-typography-weight-semibold);
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: var(--alloy-color-text-muted);
+    font-weight: var(--alloy-typography-weight-medium);
+    color: var(--alloy-color-text-secondary);
     white-space: nowrap;
   }
   .system {
@@ -1885,6 +1902,18 @@
     font-size: var(--alloy-typography-size-sm);
     line-height: var(--alloy-typography-line-height-tight);
   }
+  /* The sender name draws its own ellipsis (`overflow: hidden`), which clips at the line box, and
+     the head's tight 1.15 leading is shorter than the ink of a descender, let alone a Vietnamese
+     stacked mark. The name gets the normal line box; the difference is taken back out of the head
+     with negative margins, so the bubble keeps exactly the height of one tight line.
+     (13px × 1.5 = 19.5px against 13px × 1.15 = 14.95px: 2.275px each side.) */
+  .row[data-layout='bubbles'] .head :global(.alloy-user-name) {
+    line-height: var(--alloy-typography-line-height-normal);
+    margin-block: -2.275px; /* token-audit: (19.5px normal line − 14.95px tight line) / 2 */
+  }
+  .row[data-layout='bubbles'] .bubble-head {
+    margin-bottom: 3px;
+  }
   /* A definite width, like a single picture's frame. It must not contain a percentage: `min(400px,
      100%)` is resolved from the content when the message box is sized, and the pictures' natural
      widths then make the bubble as wide as its cap with the grid sitting at one side of it. The
@@ -1892,12 +1921,14 @@
   .album-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 2px;
+    gap: var(--alloy-spacing-scale-1);
     width: 400px;
     max-width: 100%;
+    border-radius: var(--alloy-bubble-radius-nested);
+    overflow: hidden;
   }
   .row[data-layout='bubbles'] .reply-slot {
-    margin-bottom: 2px;
+    margin-bottom: var(--alloy-spacing-scale-1);
   }
   .row[data-layout='bubbles'] .bubble {
     position: relative;
@@ -1911,9 +1942,8 @@
     background: var(--alloy-bubble-other-surface);
     color: var(--alloy-color-bubble-other-text);
   }
-  /* Own bubble (ADR 0023): flat light Copper tint with Ink text (warm Copper with Paper text in
-     dark), never a gradient or glass bead. A document takes MediaView's own raised surface, the
-     same on both sides. */
+  /* Own bubble (ADR 0025): solid copper with ink text in Alloy Light and Alloy Dark, and the
+     theme's own bubble colour pair everywhere else. */
   .row.own[data-layout='bubbles'] .bubble {
     border-color: transparent;
     background: var(--alloy-color-bubble-own-background);
@@ -1922,37 +1952,36 @@
     --audio-play-bg: var(--alloy-color-bubble-own-text);
     --audio-play-fg: var(--alloy-color-bubble-own-background);
     --audio-wave-played: var(--alloy-color-bubble-own-text);
+    --audio-meta: var(--alloy-bubble-own-meta);
+  }
+  /* Failed own message: pale red bubble with status failed_bg, soft error rim, and readable text. */
+  .row[data-layout='bubbles'] .bubble.failed {
+    border-color: color-mix(
+      in srgb,
+      var(--alloy-color-status-error) 35%,
+      var(--alloy-color-status-failed-bg)
+    );
+    background: var(--alloy-color-status-failed-bg);
+    color: var(--alloy-color-text-primary);
+    --audio-play-bg: var(--alloy-color-accent-fill);
+    --audio-play-fg: var(--alloy-color-text-on-accent);
+    --audio-wave-played: var(--alloy-color-accent-primary);
+    --audio-meta: var(--alloy-color-text-secondary);
   }
   /* Own bubbles end where the composer ends, on the same edge as the composer. */
   .row.own[data-layout='bubbles'] .bubble {
     margin-left: auto;
   }
-  .row[data-layout='bubbles'] .bubble .edited,
-  .row[data-layout='bubbles'] .bubble .muted,
-  .row[data-layout='bubbles'] .bubble .state {
-    opacity: 0.82;
+  /* Secondary labels inside own bubbles use the contrast-checked own-meta pair (no stacked opacity). */
+  .row.own[data-layout='bubbles'] .bubble:not(.failed) .edited,
+  .row.own[data-layout='bubbles'] .bubble:not(.failed) .muted {
+    color: var(--alloy-bubble-own-meta);
   }
-  .row.own[data-layout='bubbles'] .body.html :global(a:not(.alloy-pill)) {
+  .row.own[data-layout='bubbles'] .bubble:not(.failed) .body.html :global(a:not(.alloy-pill)) {
     color: inherit;
   }
-  /* Reactions sit on the bottom edge of the bubble, half over it, as in Messenger. Their inner half
-     is the message's last band, so the time's own line starts under the chips instead of on top of
-     them: the bubble keeps half a chip box more padding at the bottom. */
-  .row[data-layout='bubbles'] .bubble.has-reactions {
-    margin-bottom: var(--alloy-spacing-scale-3);
-    padding-bottom: calc(var(--alloy-spacing-bubble-y) + var(--alloy-spacing-scale-3));
-  }
-  .row[data-layout='bubbles'] .reactions {
-    position: absolute;
-    left: var(--alloy-spacing-scale-2);
-    bottom: calc(var(--chip-box) / -2);
-    flex-wrap: nowrap;
-    margin: 0;
-    z-index: 1;
-  }
   .row.own[data-layout='bubbles'] .reactions {
-    left: auto;
-    right: var(--alloy-spacing-scale-2);
+    justify-content: flex-end;
   }
   /* The sender side is the side of the avatar: left for received messages, right for own ones. Its
      corners tighten to the tail radius, so the small corner marks who sent the message even on a
@@ -2017,55 +2046,70 @@
   .row[data-layout='bubbles'] .bubble-time .tick.read {
     color: var(--alloy-color-accent-primary);
   }
-  .row.own[data-layout='bubbles'] .bubble-time {
+  .row.own[data-layout='bubbles'] .bubble:not(.failed) .bubble-time {
     color: var(--alloy-bubble-own-meta);
   }
-  /* Ticks carry their own colour, so they would otherwise stay muted (or accent) on the own blue.
+  /* Ticks carry their own colour, so they would otherwise stay muted (or accent) on the own fill.
      The icon already distinguishes sent from read; the colour only has to be legible. */
-  .row.own[data-layout='bubbles'] .bubble-time .tick,
-  .row.own[data-layout='bubbles'] .bubble-time .tick.read {
+  .row.own[data-layout='bubbles'] .bubble:not(.failed) .bubble-time .tick,
+  .row.own[data-layout='bubbles'] .bubble:not(.failed) .bubble-time .tick.read {
     color: var(--alloy-color-bubble-own-text);
   }
-  /* A bare attachment draws no bubble, so its time sits on the wallpaper: the own bubble's derived
-     82% tint was mixed against a fill that is not there, and a read tick must not become Copper
-     text on Paper (1.90:1). Both sides use the canvas meta token. */
-  .row.bare[data-layout='bubbles'] .bubble-time,
-  .row.bare[data-layout='bubbles'] .bubble-time .tick,
-  .row.bare[data-layout='bubbles'] .bubble-time .tick.read {
+  /* A bare attachment draws no bubble, so its time sits on the card surface: both sides use the
+     card meta token. Failed attachments keep their pale red failed bubble. */
+  .row.bare:not(.failed)[data-layout='bubbles'] .bubble-time,
+  .row.bare:not(.failed)[data-layout='bubbles'] .bubble-time .tick,
+  .row.bare:not(.failed)[data-layout='bubbles'] .bubble-time .tick.read {
     color: var(--alloy-color-text-muted);
   }
   .row.jumbo[data-layout='bubbles'] .bubble,
-  .row.bare[data-layout='bubbles'] .bubble {
+  .row.bare:not(.failed)[data-layout='bubbles'] .bubble {
     padding: 0;
     border: 0;
     background: none;
   }
+  /* Bare file attachments adopt the bubble surface and foreground so own files match own bubbles
+     and received files match received bubbles without a nested box. */
+  .row.bare:not(.own):not(.failed)[data-layout='bubbles'] .bubble {
+    --file-surface: var(--alloy-bubble-other-surface);
+    --file-border: transparent;
+    --file-color: var(--alloy-color-bubble-other-text);
+    --file-icon-bg: var(--alloy-color-surface-hover);
+    --file-icon-fg: var(--alloy-color-text-primary);
+  }
+  .row.bare.own:not(.failed)[data-layout='bubbles'] .bubble {
+    --file-surface: var(--alloy-color-bubble-own-background);
+    --file-border: transparent;
+    --file-color: var(--alloy-color-bubble-own-text);
+    --file-icon-bg: var(--alloy-color-bubble-own-text);
+    --file-icon-fg: var(--alloy-color-bubble-own-background);
+  }
   /* A picture-only message draws no bubble, so its attachment card becomes the message surface: it
      takes the bubble radius and the same sender-side tail, or a photo would not identify its sender
      the way a text bubble does. A card nested inside a bubble keeps the smaller nested radius. */
-  .row.bare[data-layout='bubbles'] .message-anchor :global(.frame),
-  .row.bare[data-layout='bubbles'] .message-anchor :global(.file),
-  .row.bare[data-layout='bubbles'] .message-anchor :global(.album) {
+  .row.bare:not(.failed)[data-layout='bubbles'] .message-anchor :global(.frame),
+  .row.bare:not(.failed)[data-layout='bubbles'] .message-anchor :global(.file),
+  .row.bare:not(.failed)[data-layout='bubbles'] .message-anchor :global(.album-grid) {
     border-radius: var(--alloy-bubble-radius);
   }
-  .row.bare[data-layout='bubbles']:not(.own) .message-anchor :global(.frame),
-  .row.bare[data-layout='bubbles']:not(.own) .message-anchor :global(.file),
-  .row.bare[data-layout='bubbles']:not(.own) .message-anchor :global(.album) {
+  .row.bare:not(.failed)[data-layout='bubbles']:not(.own) .message-anchor :global(.frame),
+  .row.bare:not(.failed)[data-layout='bubbles']:not(.own) .message-anchor :global(.file),
+  .row.bare:not(.failed)[data-layout='bubbles']:not(.own) .message-anchor :global(.album-grid) {
     border-bottom-left-radius: var(--alloy-bubble-radius-tail);
   }
-  .row.bare.own[data-layout='bubbles'] .message-anchor :global(.frame),
-  .row.bare.own[data-layout='bubbles'] .message-anchor :global(.file),
-  .row.bare.own[data-layout='bubbles'] .message-anchor :global(.album) {
+  .row.bare.own:not(.failed)[data-layout='bubbles'] .message-anchor :global(.frame),
+  .row.bare.own:not(.failed)[data-layout='bubbles'] .message-anchor :global(.file),
+  .row.bare.own:not(.failed)[data-layout='bubbles'] .message-anchor :global(.album-grid) {
     border-bottom-right-radius: var(--alloy-bubble-radius-tail);
   }
-  .row.bare.grouped[data-layout='bubbles']:not(.own) .message-anchor :global(.frame),
-  .row.bare.grouped[data-layout='bubbles']:not(.own) .message-anchor :global(.file),
-  .row.bare.grouped[data-layout='bubbles']:not(.own) .message-anchor :global(.album) {
+  .row.bare.grouped:not(.failed)[data-layout='bubbles']:not(.own) .message-anchor :global(.frame),
+  .row.bare.grouped:not(.failed)[data-layout='bubbles']:not(.own) .message-anchor :global(.file),
+  .row.bare.grouped:not(.failed)[data-layout='bubbles']:not(.own) .message-anchor :global(.album-grid) {
     border-top-left-radius: var(--alloy-bubble-radius-tail);
   }
-  .row.bare.grouped.own[data-layout='bubbles'] .message-anchor :global(.frame),
-  .row.bare.grouped.own[data-layout='bubbles'] .message-anchor :global(.file),
-  .row.bare.grouped.own[data-layout='bubbles'] .message-anchor :global(.album) {
+  .row.bare.grouped.own:not(.failed)[data-layout='bubbles'] .message-anchor :global(.frame),
+  .row.bare.grouped.own:not(.failed)[data-layout='bubbles'] .message-anchor :global(.file),
+  .row.bare.grouped.own:not(.failed)[data-layout='bubbles'] .message-anchor :global(.album-grid) {
     border-top-right-radius: var(--alloy-bubble-radius-tail);
   }
   /* Modern and IRC draw no bubble, so a bare picture is the message surface itself and takes the
@@ -2073,7 +2117,7 @@
      already read from the avatar gutter. */
   .row.bare:not([data-layout='bubbles']) .message-anchor :global(.frame),
   .row.bare:not([data-layout='bubbles']) .message-anchor :global(.file),
-  .row.bare:not([data-layout='bubbles']) .message-anchor :global(.album) {
+  .row.bare:not([data-layout='bubbles']) .message-anchor :global(.album-grid) {
     border-radius: var(--alloy-bubble-radius);
   }
   .row.highlighted[data-layout='bubbles'] .bubble {
@@ -2108,13 +2152,10 @@
       min-height: 44px;
       padding: 0 var(--alloy-spacing-scale-1);
     }
-    .row[data-layout='bubbles'] .bubble.has-reactions {
-      /* A 44px chip box reaches 22px into the bubble: the time's line clears it (scale-6 = 24px). */
-      margin-bottom: var(--alloy-spacing-scale-6);
-      padding-bottom: calc(var(--alloy-spacing-bubble-y) + var(--alloy-spacing-scale-6));
-    }
     .send-failed button {
       min-height: 44px;
+      min-width: 44px;
+      justify-content: center;
       padding: 0 var(--alloy-spacing-scale-2);
     }
     .block {
@@ -2125,6 +2166,19 @@
     }
     .row[data-layout='irc'] .gutter {
       width: 3.5rem;
+    }
+  }
+  /* The sender name keeps its 44px touch target on phones, but not its height: the global
+     touch-target rule makes that button 44px tall inside the bubble head, which opens 11px of air
+     above the name and pushes the message text away from it. Here the box keeps the 44px target and
+     centres its single line, while negative margins give the head back exactly the height of that
+     line (44px target − 15px line = 29px, 14.5px each side), so the name sits as tight as on
+     desktop and the target grows into the bubble's padding instead of the layout. */
+  @media (max-width: 899px), (pointer: coarse) {
+    .row[data-layout='bubbles'] .head :global(button.alloy-user-name) {
+      min-height: var(--alloy-touch-target);
+      line-height: var(--alloy-touch-target);
+      margin-block: -14.5px; /* token-audit: (44px touch target − 15px line) / 2, cancels the target's height */
     }
   }
 

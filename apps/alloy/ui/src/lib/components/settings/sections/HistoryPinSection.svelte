@@ -94,7 +94,12 @@
             e.currentTarget.value = pin;
           }}
         />
-        <Button type="submit" disabled={!valid || busy || submitting} loading={submitting}>
+        <Button
+          type="submit"
+          class="pin-submit"
+          disabled={!valid || busy || submitting}
+          loading={submitting}
+        >
           {t('history-pin-submit')}
         </Button>
       </form>
@@ -108,7 +113,8 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: var(--alloy-spacing-scale-4);
-    padding: var(--alloy-spacing-scale-3) 0;
+    /* Top padding belongs to the row; the card that holds it closes the bottom edge. */
+    padding: var(--alloy-spacing-scale-3) 0 0;
     border-top: 1px solid var(--alloy-color-border-subtle);
   }
   .history-pin-text {
@@ -148,6 +154,14 @@
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
+  }
+  /* The shared disabled state is a half-opacity primary fill, which leaves this label at about
+     2.2:1 on the sky card. Muted text on the field surface keeps it readable (6.1:1 in Alloy
+     Light, 5.7-8.1:1 across the built-in themes) and still reads as unavailable. */
+  .history-pin-form :global(.pin-submit:disabled) {
+    opacity: 1;
+    background-color: var(--alloy-field-surface);
+    color: var(--alloy-color-text-muted);
   }
   .history-pin-form :global(.text-field) {
     width: 9rem;

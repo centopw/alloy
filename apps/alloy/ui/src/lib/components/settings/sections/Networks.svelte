@@ -27,36 +27,31 @@
 </script>
 
 <section class="section">
-  <div class="section-head">
-    <div class="section-text">
-      <h2 class="section-title">{t('settings-networks-title')}</h2>
-      <p class="muted">{t('settings-networks-hint')}</p>
-    </div>
-  </div>
+  <SettingGroup title={t('settings-networks-title')} description={t('settings-networks-hint')}>
+    {#if error}
+      <p class="error" role="alert">{error}</p>
+    {/if}
 
-  {#if error}
-    <p class="error" role="alert">{error}</p>
-  {/if}
-
-  {#if session.networks.length > 0}
-    <ul class="networks">
-      {#each session.networks as info (info.network)}
-        <li class="network" data-network={info.network}>
-          <!-- The platform's own glyph, with the name as the label: the glyph is decorative, so a
-               network is announced once. A network without a glyph still reads by name. -->
-          <span class="network-name">
-            <span class="network-icon" aria-hidden="true">
-              <NetworkIcon network={info.network} label={networkLabel(info.network)} size={14} />
+    {#if session.networks.length > 0}
+      <ul class="networks">
+        {#each session.networks as info (info.network)}
+          <li class="network" data-network={info.network}>
+            <!-- The platform's own glyph, with the name as the label: the glyph is decorative, so a
+                 network is announced once. A network without a glyph still reads by name. -->
+            <span class="network-name">
+              <span class="network-icon" aria-hidden="true">
+                <NetworkIcon network={info.network} label={networkLabel(info.network)} size={14} />
+              </span>
+              <span>{networkLabel(info.network)}</span>
             </span>
-            <span>{networkLabel(info.network)}</span>
-          </span>
-          <span class="network-state" class:ready={info.ready}>
-            {info.ready ? t('settings-networks-ready') : t('settings-networks-needs-setup')}
-          </span>
-        </li>
-      {/each}
-    </ul>
-  {/if}
+            <span class="network-state" class:ready={info.ready}>
+              {info.ready ? t('settings-networks-ready') : t('settings-networks-needs-setup')}
+            </span>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </SettingGroup>
 
   <SettingGroup
     title={t('settings-networks-telegram-app')}
@@ -83,30 +78,7 @@
   .section {
     display: flex;
     flex-direction: column;
-    gap: var(--alloy-spacing-scale-6);
-  }
-  .section-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--alloy-spacing-scale-4);
-  }
-  .section-text {
-    display: flex;
-    flex-direction: column;
-    gap: var(--alloy-spacing-scale-1);
-    min-width: 0;
-  }
-  .section-title {
-    margin: 0;
-    font-size: var(--alloy-font-size-title);
-    font-weight: var(--alloy-typography-weight-semibold);
-    color: var(--alloy-color-text-primary);
-  }
-  .muted {
-    margin: 0;
-    font-size: var(--alloy-font-size-preview);
-    color: var(--alloy-color-text-muted);
+    gap: var(--alloy-shell-gap);
   }
   .networks {
     list-style: none;

@@ -18,11 +18,13 @@
 
 <style>
   .history-limit {
-    margin: 0;
-    padding: var(--alloy-spacing-scale-2) var(--alloy-layout-gutter);
-    border-bottom: 1px solid var(--alloy-color-border-subtle);
-    background: var(--alloy-color-surface-canvas);
-    color: var(--alloy-color-text-muted);
+    margin: var(--alloy-spacing-scale-2) auto 0;
+    width: fit-content;
+    max-width: calc(100% - 2 * var(--alloy-layout-gutter));
+    padding: var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-3);
+    border-radius: var(--alloy-radii-full);
+    background: var(--alloy-field-surface);
+    color: var(--alloy-color-text-secondary);
     font-size: var(--alloy-font-size-preview);
     text-align: center;
   }

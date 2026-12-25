@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import Sidebar from './Sidebar.svelte';
+  import NavRail from './NavRail.svelte';
   import ChatHeader from './ChatHeader.svelte';
   import TopicsRail from './TopicsRail.svelte';
   import MobileTabBar from './MobileTabBar.svelte';
@@ -204,6 +205,14 @@
     settingsOpen = false;
   }
 
+  /** The rail's Alloy mark: back to the start pane, with settings closed and no chat selected. */
+  function openOverview() {
+    settingsOpen = false;
+    paletteOpen = false;
+    roomsStore.select(null);
+    if (breakpoint === 'narrow') pane = 'list';
+  }
+
   onMount(() => {
     // The window title carries unread messages only while the window is in the background.
     const syncWindowFocus = () => {
@@ -398,10 +407,11 @@
 <svelte:window onkeydown={onKeydown} bind:innerWidth />
 
 <div class="frame" class:offline={connectivity.offline || connectivity.disconnectedAccounts.length > 0}>
-{#if conversationVisible || roomListVisible}
+{#if (conversationVisible || roomListVisible) && !settingsOpen}
   <!-- First Tab stop: keyboard users jump over the navigation entirely (A11Y-06). Each link is
        only rendered while the pane it targets is actually on screen; phones show one pane at a
-       time. The links are visually hidden until focused so they add no chrome to the shell. -->
+       time. The links are visually hidden until focused so they add no chrome to the shell, and
+       they stay out of the way while Settings covers the panes they would jump into. -->
   <nav class="skip-links" aria-label={t('adaptive-shell-skip-links')}>
     {#if conversationVisible}
       <a
@@ -463,7 +473,20 @@
   style:--sidebar-rail-width="{SIDEBAR_RAIL_WIDTH}px"
   style:--details-width="{layout.detailsWidth}px"
 >
-  <div class="nav">
+  {#if breakpoint !== 'narrow'}
+    <!-- The rail owns views, networks, tags, theme and Settings on desktop and medium windows;
+         every choice drives the same roomsStore filters the list already reads. -->
+    <NavRail
+      settingsOpen={settingsOpen}
+      unreadCount={unreadTotal}
+      onoverview={openOverview}
+      onfilterchange={() => (settingsOpen = false)}
+      onsettings={(section) => openSettings(section)}
+    />
+  {/if}
+  <!-- While Settings covers them, the list, conversation and details leave the Tab order and the
+       accessibility tree; the rail stays live so its settings entry can close the view again. -->
+  <div class="nav" inert={settingsOpen}>
     <div class="list-body" id="room-list" tabindex="-1">
       <Sidebar
         compact={sidebarCompact}
@@ -487,7 +510,7 @@
   {#if breakpoint !== 'narrow'}
     <!-- The handle stays mounted while the list is hidden: dragging the left edge opens the
          list again, so collapsing is never a one-way door. -->
-    <div class="split split-sidebar" use:trackResize={'sidebar'}>
+    <div class="split split-sidebar" use:trackResize={'sidebar'} inert={settingsOpen}>
       <ResizeHandle
         value={layout.sidebarWidth}
         min={LAYOUT_LIMITS.sidebarWidth.min}
@@ -515,6 +538,7 @@
     class:with-topics-rail={Boolean(active && activeId && railForum && railTopics.length > 0)}
     id="conversation"
     tabindex="-1"
+    inert={settingsOpen}
   >
     <div
       class="chat"
@@ -553,7 +577,11 @@
         <div class="drag-strip" data-tauri-drag-region aria-hidden="true"></div>
         <!-- No chat is open: the start pane names Alloy, offers the one search the shell owns, and
              lists a few real places to continue. It owns its own heading (h1). -->
-        <InboxStart onjump={() => (paletteOpen = true)} onpick={pick} />
+        <InboxStart
+          onjump={() => (paletteOpen = true)}
+          onpick={pick}
+          onmanage={() => openSettings('account')}
+        />
       {/if}
     </div>
     <!-- The composer sits outside the card on the window chrome, full width under it (forum topics
@@ -567,7 +595,7 @@
   </main>
 
   {#if infoMode === 'column'}
-    <div class="split split-details" use:trackResize={'details'}>
+    <div class="split split-details" use:trackResize={'details'} inert={settingsOpen}>
       <ResizeHandle
         value={layout.detailsWidth}
         min={LAYOUT_LIMITS.detailsWidth.min}
@@ -582,7 +610,9 @@
   {/if}
 
   {#if infoMode !== 'none' && active && activeId}
-    <div class="side">
+    <!-- The wrapper stays transparent: the panels draw their own cards on the canvas. Only the
+         sticker panel, which predates the card layout, still needs one from here. -->
+    <div class="side" class:sticker-card={stickerSideOpen} inert={settingsOpen}>
       {#if ui.roomInfoOpen}
         {#await loadRoomInfoPanel() then RoomInfoPanel}
           <RoomInfoPanel
@@ -663,9 +693,9 @@
     min-height: 0;
     background: var(--alloy-color-surface-subtle);
   }
-  /* The offline banner already clears the status bar, so the shell does not add the inset twice. */
+  /* The banner card keeps the window gutter above it; the shell keeps its own gutter below it. */
   .frame.offline .shell {
-    padding-top: 0;
+    padding-top: var(--alloy-shell-gap);
   }
   /* First Tab stop (A11Y-06): off-screen until focused, so keyboard users can jump over the
      navigation without the links adding chrome for pointer users. */
@@ -734,28 +764,37 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    /* Chrome and conversation sit side by side between hairlines, so the chat keeps the pixels. */
-    grid-template-columns: var(--sidebar-width, 240px) minmax(0, 1fr);
+    /* Rail, chat-list card, conversation, details: borderless cards on the window canvas, separated
+       by the shell gap instead of hairlines. */
+    grid-template-columns: var(--alloy-layout-rail-width) var(--sidebar-width, 348px) minmax(0, 1fr);
+    column-gap: var(--alloy-shell-gap);
     box-sizing: border-box;
     overflow: hidden;
-    /* Keep content clear of the status bar, gesture bar and display cutouts on phones. */
-    padding: var(--alloy-safe-area-top) var(--alloy-safe-area-right) var(--alloy-safe-area-bottom)
-      var(--alloy-safe-area-left);
+    /* Every card keeps the same gutter to the window edge, plus the phone's safe areas. */
+    padding: calc(var(--alloy-safe-area-top) + var(--alloy-shell-gap))
+      calc(var(--alloy-safe-area-right) + var(--alloy-shell-gap))
+      calc(var(--alloy-safe-area-bottom) + var(--alloy-shell-gap))
+      calc(var(--alloy-safe-area-left) + var(--alloy-shell-gap));
+    background: var(--alloy-shell-canvas);
     color: var(--alloy-color-text-primary);
     transition: grid-template-columns var(--alloy-motion-duration-slow) var(--alloy-motion-easing-enter);
   }
   .shell[data-side='column'] {
-    grid-template-columns: var(--sidebar-width, 240px) minmax(0, 1fr) var(--details-width, 320px);
+    grid-template-columns:
+      var(--alloy-layout-rail-width) var(--sidebar-width, 348px) minmax(0, 1fr)
+      var(--details-width, 320px);
   }
   /* The chat list collapsed to a compact avatar rail: the conversation takes the freed pixels. */
   .shell[data-layout='wide'][data-sidebar='collapsed'],
   .shell[data-layout='medium'][data-sidebar='collapsed'] {
-    grid-template-columns: var(--sidebar-rail-width, 72px) minmax(0, 1fr);
+    grid-template-columns: var(--alloy-layout-rail-width) var(--sidebar-rail-width, 72px) minmax(0, 1fr);
     transition: grid-template-columns var(--alloy-motion-duration-normal) var(--alloy-motion-easing-ease-in-out);
   }
   .shell[data-layout='wide'][data-sidebar='collapsed'][data-side='column'],
   .shell[data-layout='medium'][data-sidebar='collapsed'][data-side='column'] {
-    grid-template-columns: var(--sidebar-rail-width, 72px) minmax(0, 1fr) var(--details-width, 320px);
+    grid-template-columns:
+      var(--alloy-layout-rail-width) var(--sidebar-rail-width, 72px) minmax(0, 1fr)
+      var(--details-width, 320px);
   }
   /* Follow the pointer 1:1 while a resize handle drag is active. */
   .shell[data-resizing],
@@ -763,23 +802,29 @@
   .shell[data-layout='medium'][data-sidebar='collapsed'][data-resizing] {
     transition: none;
   }
-  /* Handles straddle the hairline; the wrapper gives them a hit area without a gutter between panes. */
+  /* Handles sit centred in the gutter between two cards, so a drag on the gap feels like the seam. */
   .split {
     position: absolute;
-    top: 0;
-    bottom: 0;
+    top: var(--alloy-shell-gap);
+    bottom: var(--alloy-shell-gap);
     display: flex;
     width: 10px;
     z-index: 8;
   }
   .split-sidebar {
-    left: calc(var(--sidebar-width, 240px) - 5px);
+    left: calc(
+      var(--alloy-shell-gap) + var(--alloy-layout-rail-width) + var(--alloy-shell-gap) +
+        var(--sidebar-width, 348px) + var(--alloy-shell-gap) / 2 - 5px
+    );
     transition: left var(--alloy-motion-duration-slow) var(--alloy-motion-easing-enter);
   }
   /* Collapsed rail: the handle stays on the rail's trailing edge so dragging right opens the list. */
   .shell[data-layout='wide'][data-sidebar='collapsed'] .split-sidebar,
   .shell[data-layout='medium'][data-sidebar='collapsed'] .split-sidebar {
-    left: calc(var(--sidebar-rail-width, 72px) - 5px);
+    left: calc(
+      var(--alloy-shell-gap) + var(--alloy-layout-rail-width) + var(--alloy-shell-gap) +
+        var(--sidebar-rail-width, 72px) + var(--alloy-shell-gap) / 2 - 5px
+    );
     transition: left var(--alloy-motion-duration-normal) var(--alloy-motion-easing-ease-in-out);
   }
   .shell[data-resizing] .split-sidebar,
@@ -788,10 +833,12 @@
     transition: none;
   }
   .split-details {
-    right: calc(var(--details-width, 320px) - 5px);
+    right: calc(
+      var(--alloy-shell-gap) + var(--details-width, 320px) + var(--alloy-shell-gap) / 2 - 5px
+    );
   }
 
-  /* Navigation chrome: shares the window frame background, no hard divider against the inset card. */
+  /* Rail and card column: the rail sits directly on the canvas, the chat list is its own card. */
   .nav {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -806,6 +853,8 @@
     min-width: 0;
     min-height: 0;
     overflow: hidden;
+    border-radius: var(--alloy-card-radius);
+    background: var(--alloy-card-surface);
   }
 
   /* Conversation pane: frames the inset chat card above and the full-width composer dock below on
@@ -815,10 +864,10 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    gap: var(--alloy-spacing-scale-2);
+    gap: var(--alloy-shell-gap);
     min-width: 0;
     min-height: 0;
-    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) 0;
+    padding: 0;
     --alloy-layout-gutter: 12px;
     /* One vertical rail per conversation: the chat header, the pinned bar, the composer and the
        message bubbles all start at the same inset (the gutter plus the row's own padding). */
@@ -826,17 +875,18 @@
     /* Top padding of the vertical forum rail on desktop; narrow windows stack the rail horizontally
        and reserve overlay title-bar clearance on `.chat-pane` itself. */
     --chat-rail-lead: var(--alloy-spacing-scale-2);
-    /* Bounds for an expanded composer anchored to `.chat-pane` covering the card below the header. */
-    --alloy-composer-expand-top: calc(var(--alloy-spacing-scale-2) + var(--alloy-layout-header-height) + 1px);
-    --alloy-composer-expand-right: var(--alloy-spacing-scale-2);
-    --alloy-composer-expand-bottom: var(--alloy-spacing-scale-2);
+    /* Bounds for an expanded composer anchored to `.chat-pane`, covering the conversation card
+       below its header and the composer card below it, with no window padding outside the cards. */
+    --alloy-composer-expand-top: calc(var(--alloy-layout-header-height) + 1px);
+    --alloy-composer-expand-right: 0px;
+    --alloy-composer-expand-bottom: 0px;
     --alloy-composer-expand-left: 0px;
   }
   .chat-pane.with-topics-rail {
     --alloy-composer-expand-left: 89px;
   }
 
-  /* Conversation card: an inset card on the window chrome with rounded corners and a hairline border. */
+  /* Conversation card: a borderless card on the canvas, matching the list, composer and details. */
   .chat {
     display: flex;
     flex: 1 1 auto;
@@ -844,9 +894,8 @@
     min-width: 0;
     min-height: 0;
     overflow: hidden;
-    border: 1px solid var(--alloy-chat-rim);
-    border-radius: var(--alloy-radii-lg);
-    box-shadow: var(--alloy-elevation-sm);
+    border: 0;
+    border-radius: var(--alloy-card-radius);
     background: var(--alloy-chat-surface);
   }
   /* An open conversation puts the forum rail at the left edge; the messages keep the rest of the
@@ -879,17 +928,30 @@
     display: block;
   }
 
+  /* The details wrapper is transparent: RoomInfoPanel draws its own pastel-card column. The
+     sticker panel predates the card layout, so it still gets the card from the wrapper. */
   .side {
     display: flex;
     flex-direction: column;
     min-width: 0;
     min-height: 0;
     overflow: hidden;
-    margin: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) 0;
-    border: 1px solid var(--alloy-chat-rim);
-    border-radius: var(--alloy-radii-lg);
-    background: var(--alloy-chrome-surface-strong);
-    box-shadow: var(--alloy-elevation-sm);
+    margin: 0;
+    background: transparent;
+  }
+  /* An overlay details panel sits over the chat card, so it needs its own opaque canvas and the
+     window gap around it: transparent, the chat's bubbles and timestamps showed through the 12px
+     gaps between its cards. */
+  .shell[data-side='overlay'] .side {
+    background: var(--alloy-shell-canvas);
+    padding: var(--alloy-shell-gap);
+  }
+  .shell[data-side='overlay'] .side.sticker-card {
+    background: var(--alloy-card-surface);
+  }
+  .side.sticker-card {
+    border-radius: var(--alloy-card-radius);
+    background: var(--alloy-card-surface);
   }
   .sticker-sheet-content {
     display: flex;
@@ -933,47 +995,40 @@
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     transition: none;
-    /* The tab bar pads the bottom safe area itself on the list screen. */
-    padding: var(--alloy-safe-area-top) var(--alloy-safe-area-right) 0 var(--alloy-safe-area-left);
+    /* One card at a time, with the window gutter and safe areas around it; the tab bar pads the
+       bottom safe area itself on the list screen. */
+    padding: calc(var(--alloy-safe-area-top) + var(--alloy-shell-gap))
+      calc(var(--alloy-safe-area-right) + var(--alloy-shell-gap)) 0
+      calc(var(--alloy-safe-area-left) + var(--alloy-shell-gap));
   }
   .shell[data-layout='narrow'][data-pane='chat'] {
-    padding-bottom: var(--alloy-safe-area-bottom);
+    padding-bottom: calc(var(--alloy-safe-area-bottom) + var(--alloy-shell-gap));
   }
-  /* Phones are edge-to-edge, but the list still belongs to the chrome layer (ADR 0014):
-     the same lightly transparent panel and 26px chrome filter as the desktop panes. The
-     earlier canvas-at-66% veil measured 3.73:1 for muted meta over the brightest bloom. */
+  /* The nav column carries the list card and the tab bar, both on the canvas. */
   .shell[data-layout='narrow'] .nav {
     display: flex;
     flex-direction: column;
+    gap: var(--alloy-shell-gap);
     min-height: 0;
     overflow: hidden;
-    border: 0;
-    border-radius: 0;
-    box-shadow: none;
+    background: transparent;
   }
-  /* Phones get the roomier phone gutter back and stay full-bleed with square corners (no desktop
-     card inset). On narrow non-fullscreen macOS windows (680-899px) the sidebar is hidden, so
-     reserve top clearance for the overlay traffic lights (0px on phones, fullscreen, and other
-     platforms). */
+  /* On narrow non-fullscreen macOS windows (680-899px) the shell has no rail, so reserve top
+     clearance for the overlay traffic lights (0px on phones, fullscreen, and other platforms). */
   .shell[data-layout='narrow'] .chat-pane {
     padding: calc(var(--alloy-titlebar-lights-inset) / 2) 0 0;
-    gap: 0;
-    background: var(--alloy-chat-surface);
+    gap: var(--alloy-shell-gap);
     --alloy-layout-gutter: var(--alloy-spacing-scale-4);
     /* The phone rail is the gutter itself: rows are full-bleed, so their own padding lands here. */
     --conversation-rail: var(--alloy-layout-gutter);
     --alloy-composer-expand-top: calc(
-      var(--alloy-layout-header-height) + var(--alloy-titlebar-lights-inset) / 2
+      var(--alloy-titlebar-lights-inset) / 2 + var(--alloy-layout-header-height) + 1px
     );
     --alloy-composer-expand-right: 0px;
     --alloy-composer-expand-bottom: 0px;
     --alloy-composer-expand-left: 0px;
   }
   .shell[data-layout='narrow'] .chat {
-    border: 0;
-    border-radius: 0;
-    box-shadow: none;
-    background: transparent;
     /* The topic rail becomes a horizontal strip above the header on a phone. */
     flex-direction: column;
   }
@@ -982,10 +1037,6 @@
     grid-template-rows: minmax(0, 1fr);
     flex: 1 1 0;
     min-height: 0;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
   }
   .shell[data-layout='narrow'][data-pane='list'] .chat-pane {
     display: none;

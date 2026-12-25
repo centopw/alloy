@@ -14,17 +14,24 @@ import { t } from '$lib/i18n';
 export type RoomFilter = 'all' | 'unread' | 'direct' | 'rooms' | 'archive';
 
 /**
- * Filter chips in display order. `label` is the chip text; `rooms` is the Channels chip.
+ * Filter views in display order. `label` is the view text; `rooms` holds groups and channels,
+ * so it is labelled Groups.
  *
- * `label` is a getter, not a string captured here: `t()` reads the reactive locale, so a chip read
+ * `label` is a getter, not a string captured here: `t()` reads the reactive locale, so a view read
  * inside a template or `$derived` follows a live language switch. Evaluating it at module load
- * froze every chip in the language the app started in.
+ * froze every view in the language the app started in.
  */
 export const ROOM_FILTERS: readonly { value: RoomFilter; label: string }[] = [
   {
     value: 'all',
     get label() {
       return t('room-filter-all');
+    },
+  },
+  {
+    value: 'unread',
+    get label() {
+      return t('room-filter-unread');
     },
   },
   {
@@ -36,13 +43,7 @@ export const ROOM_FILTERS: readonly { value: RoomFilter; label: string }[] = [
   {
     value: 'rooms',
     get label() {
-      return t('room-filter-channels');
-    },
-  },
-  {
-    value: 'unread',
-    get label() {
-      return t('room-filter-unread');
+      return t('room-filter-groups');
     },
   },
   {
@@ -273,17 +274,53 @@ class RoomsStore {
     this.sub = sub;
     this.unlisten = client.subscribe((e) => {
       if (e.type === 'RoomListDiff') sub.push(e);
-      else if (e.type === 'AccountsChanged') this.accounts = e.payload.accounts;
+      else if (e.type === 'AccountsChanged') {
+        this.setAccounts(e.payload.accounts);
+      }
     });
     const [res] = await Promise.all([client.invoke({ action: 'SubscribeRoomList', params: { filter: null } }), this.loadAccounts()]);
     sub.attach(expect(res, 'RoomListSubscribed').payload.subscription_id);
+  }
+
+  /** Replaces the account list and clears network/account filters whose backing account was removed. */
+  setAccounts(next: Account[]): void {
+    const hadAccounts = this.accounts.length > 0;
+    this.accounts = next;
+    this.reconcileAccountFilters(hadAccounts);
+  }
+
+  /**
+   * Drops a network or account filter when the user no longer has an account backing it.
+   * When accounts have never loaded yet (`accounts` empty and `hadAccounts` false), leaves filters
+   * intact so startup/offline states do not silently wipe a filter before the list arrives.
+   */
+  reconcileAccountFilters(hadAccounts = false): void {
+    if (this.accounts.length === 0) {
+      if (hadAccounts) {
+        this.networkFilter = null;
+        this.accountFilter = null;
+      }
+      return;
+    }
+    if (
+      this.networkFilter !== null &&
+      !this.accounts.some((a) => a.network === this.networkFilter)
+    ) {
+      this.networkFilter = null;
+    }
+    if (
+      this.accountFilter !== null &&
+      !this.accounts.some((a) => a.id === this.accountFilter)
+    ) {
+      this.accountFilter = null;
+    }
   }
 
   /** Reads the account list; failures leave the previous list alone (the stream resends it). */
   async loadAccounts(): Promise<void> {
     try {
       const res = await client.invoke({ action: 'ListAccounts' });
-      this.accounts = expect(res, 'AccountsList').payload.accounts;
+      this.setAccounts(expect(res, 'AccountsList').payload.accounts);
     } catch {
       /* the account list is decoration for the room list; a failed read is retried on the next event */
     }

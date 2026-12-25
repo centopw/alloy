@@ -258,7 +258,7 @@
     border-left: 0;
     border-right: 0;
     border-bottom: 0;
-    border-radius: var(--alloy-radii-lg) var(--alloy-radii-lg) 0 0;
+    border-radius: var(--alloy-card-radius) var(--alloy-card-radius) 0 0;
     box-shadow: var(--alloy-glass-shadow), var(--alloy-glass-highlight);
     outline: 0;
     overscroll-behavior: contain;

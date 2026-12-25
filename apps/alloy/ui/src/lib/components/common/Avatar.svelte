@@ -19,7 +19,8 @@
     mediaId?: string | null;
     /** Named preset, or a diameter in CSS pixels. */
     size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | number;
-    /** `circle` for users and spaces; `rounded` for rooms. */
+    /** Circles throughout the app: people, chats and groups alike. `rounded` is for a square tile
+     *  that is not an identity, never for a room. */
     shape?: 'circle' | 'rounded';
     presence?: 'online' | 'away' | 'busy' | 'offline' | null;
     alt?: string;

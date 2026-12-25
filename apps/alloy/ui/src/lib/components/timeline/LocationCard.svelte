@@ -44,9 +44,10 @@
     gap: var(--alloy-spacing-scale-3);
     max-width: min(360px, 100%);
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
-    border: 1px solid var(--alloy-color-border-subtle);
+    border: 0;
     border-radius: var(--alloy-bubble-radius-nested);
-    background: var(--alloy-color-surface-subtle);
+    background: var(--alloy-field-surface);
+    color: var(--alloy-color-text-primary);
   }
   .pin {
     display: grid;
@@ -54,9 +55,9 @@
     place-items: center;
     width: 40px;
     height: 40px;
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-accent-subtle);
-    color: var(--alloy-color-accent-primary);
+    border-radius: var(--alloy-radii-md);
+    background: var(--alloy-badge-soft);
+    color: var(--alloy-badge-soft-text);
   }
   .text {
     display: flex;
@@ -84,14 +85,18 @@
     height: 36px;
     padding: 0;
     border: 0;
-    border-radius: var(--alloy-radii-full);
+    border-radius: var(--alloy-radii-md);
     background: transparent;
     color: var(--alloy-color-text-secondary);
     cursor: pointer;
+    transition:
+      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent);
   }
   @media (hover: hover) {
     .open:hover {
       background: var(--alloy-color-surface-hover);
+      color: var(--alloy-color-text-primary);
     }
   }
   @media (max-width: 899px) {

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount, type ComponentProps } from 'svelte';
 import Toggle from './Toggle.svelte';
@@ -70,5 +72,16 @@ describe('Toggle', () => {
 
     unmount(component);
     target.remove();
+  });
+
+  it('uses a single translate mechanism so thumb travel never composes with Tailwind translate', () => {
+    const source = readFileSync(resolve(process.cwd(), 'src/lib/components/common/Toggle.svelte'), 'utf8');
+    // Tailwind v4 sets the individual `translate` property on the vendored switch thumb; using
+    // `transform: translateX(...)` in the wrapper would compose with it and double the travel.
+    expect(source).toContain('transform: none;');
+    expect(source).toContain('translate: 0 0;');
+    expect(source).toContain('translate: 18px 0;');
+    expect(source).toContain('translate: -18px 0;');
+    expect(source).not.toMatch(/transform:\s*translateX/);
   });
 });

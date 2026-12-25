@@ -134,15 +134,24 @@
     font-style: italic;
   }
 
-  /* A mention in the quoted text is a person, not a URL: the same chip the message body draws, so a
-     formatted pill and a plain-text `@token` read alike here and in the message. */
+  /* The sender name is a single ellipsised line: `overflow: hidden` clips at its line box, and the
+     shared tight 1.15 line shaves descenders and Vietnamese stacked marks. Give it the headroom. */
+  .sender {
+    line-height: var(--alloy-typography-line-height-normal);
+  }
+
+  /* A mention in the quoted text is a person, not a URL: soft pill matching the message body. */
   .excerpt :global(.alloy-pill) {
-    padding: 0 var(--alloy-spacing-scale-2);
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-status-mention);
-    color: var(--alloy-color-text-on-accent);
+    padding: 0 var(--alloy-spacing-scale-1);
+    border-radius: var(--alloy-radii-sm);
+    background: var(--alloy-badge-soft);
+    color: var(--alloy-badge-soft-text);
     text-decoration: none;
-    font-weight: var(--alloy-typography-weight-medium);
+    font-weight: var(--alloy-typography-weight-semibold);
+  }
+  .own-bubble .excerpt :global(.alloy-pill) {
+    background: var(--alloy-color-surface-panel);
+    color: var(--alloy-color-text-primary);
   }
 
   .reply-quote.interactive {

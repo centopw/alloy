@@ -22,32 +22,34 @@
 </button>
 
 <style>
+  /* One chip style with the sidebar's network toggles: a filled field pill, no border, so the row
+     of networks, tags and Group reads as one set. */
   .chip {
     display: inline-flex;
     align-items: center;
-    gap: var(--alloy-spacing-scale-1);
+    gap: var(--alloy-spacing-scale-2);
     flex: 0 0 auto;
-    min-height: 28px;
+    height: 32px;
     padding: 0 var(--alloy-spacing-scale-3);
-    border: 1px solid var(--alloy-color-surface-hover);
+    border: 0;
     border-radius: var(--alloy-radii-full);
-    background: transparent;
-    color: var(--alloy-color-text-secondary);
+    background: var(--alloy-field-surface);
+    color: var(--alloy-color-text-primary);
     font: inherit;
-    font-size: var(--alloy-typography-size-sm);
+    font-size: var(--alloy-font-size-meta);
+    white-space: nowrap;
     cursor: pointer;
   }
   .chip:hover {
     background: var(--alloy-color-surface-hover);
   }
   .chip.pressed {
-    border-color: var(--alloy-color-accent-fill);
-    background: var(--alloy-color-accent-fill);
-    color: var(--alloy-color-text-on-accent);
+    background: var(--alloy-badge-soft);
+    color: var(--alloy-badge-soft-text);
   }
   .chip:focus-visible {
     outline: 2px solid var(--alloy-color-accent-primary);
-    outline-offset: 2px;
+    outline-offset: 1px;
   }
   .dot {
     width: 8px;
@@ -58,9 +60,10 @@
   .count {
     opacity: 0.8;
   }
+  /* Phones keep a 44px touch target in the merged filter strip. */
   @media (max-width: 899px) {
     .chip {
-      min-height: 44px;
+      height: 44px;
     }
   }
 </style>

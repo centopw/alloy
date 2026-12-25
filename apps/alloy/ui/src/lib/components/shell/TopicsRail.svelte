@@ -201,7 +201,6 @@
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     touch-action: pan-y;
-    border-right: 1px solid var(--alloy-chat-rim);
     scroll-padding-block: var(--alloy-spacing-scale-2);
   }
   .items {
@@ -218,7 +217,7 @@
   .topic {
     /* The opaque surface behind an item, so the unread mark can ring itself in it and read as a
        gap between the avatar and the count rather than as a halo. */
-    --rail-item-surface: var(--alloy-color-surface-canvas);
+    --rail-item-surface: var(--alloy-card-surface);
     position: relative;
     display: flex;
     flex: 1;
@@ -251,8 +250,8 @@
   }
   /* The open topic is a filled surface with a start bar, so it is unmistakable at a glance. */
   .topic.current {
-    background: var(--alloy-color-accent-subtle);
-    --rail-item-surface: var(--alloy-color-accent-subtle);
+    background: var(--alloy-nav-active-surface);
+    --rail-item-surface: var(--alloy-nav-active-surface);
   }
   .topic.current::before {
     content: '';
@@ -262,7 +261,7 @@
     inset-inline-start: 0;
     width: calc(var(--alloy-spacing-scale-1) / 2);
     border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-accent-primary);
+    background: var(--alloy-nav-indicator);
   }
   .topic:focus-visible {
     outline: 2px solid var(--alloy-color-accent-primary);

@@ -678,7 +678,7 @@ impl ThemeResolver {
         out.entry("color.source.messenger_text".into())
             .or_insert_with(|| {
                 if is_light {
-                    "#0464ff".into()
+                    "#005ce6".into()
                 } else {
                     "#3c87ff".into()
                 }
@@ -889,7 +889,8 @@ impl ThemeResolver {
             7.0,
         );
 
-        // Text on the accent fill (primary buttons, filled badges).
+        // Text on the accent fill (selected chat rows, filled badges) and the derived
+        // secondary text on a selected row (`--alloy-selected-text-secondary`).
         c.pair(
             "text_on_accent",
             "color.text.on_accent",
@@ -897,6 +898,19 @@ impl ThemeResolver {
             4.5,
             7.0,
         );
+        if let (Some(text), Some(background)) = (
+            c.token("color.text.on_accent"),
+            c.token("color.accent.fill"),
+        ) {
+            let secondary = ThemeResolver::selected_text_secondary(&text.color, &background.color);
+            c.add(
+                "selected_text_secondary_on_accent_fill",
+                ReportedColor::derived("derived:selected-text-secondary", secondary),
+                background,
+                4.5,
+                7.0,
+            );
+        }
 
         // The unread badge paints on-accent text on status.mention (A11Y-11).
         c.pair(
@@ -1066,6 +1080,13 @@ impl ThemeResolver {
         Color::new(text.r, text.g, text.b, BUBBLE_OWN_META_ALPHA).blend_over(background)
     }
 
+    /// The derived selected-row secondary text colour: [`SELECTED_TEXT_SECONDARY_ALPHA`] of
+    /// `text.on_accent` over `accent.fill`, matching `--alloy-selected-text-secondary` in
+    /// `tokens.css`.
+    pub fn selected_text_secondary(text: &Color, background: &Color) -> Color {
+        Color::new(text.r, text.g, text.b, SELECTED_TEXT_SECONDARY_ALPHA).blend_over(background)
+    }
+
     /// The derived destructive-button fill: `color.status.error` mixed
     /// [`DANGER_FILL_ALPHA`] with black, matching `--alloy-danger-fill` in `tokens.css` (A11Y-09).
     pub fn danger_fill(error: &Color) -> Color {
@@ -1103,6 +1124,10 @@ pub const DANGER_TEXT: &str = "#ffffff";
 
 /// `--alloy-bubble-own-meta` in `tokens.css`: 82% of the own bubble text over the own bubble fill.
 pub const BUBBLE_OWN_META_ALPHA: f64 = 0.82;
+
+/// `--alloy-selected-text-secondary` in `tokens.css`: 84% of on-accent text over the selected
+/// row fill (`color.accent.fill`).
+pub const SELECTED_TEXT_SECONDARY_ALPHA: f64 = 0.84;
 
 /// `--alloy-danger-fill` in `tokens.css`: `color.status.error` mixed 70% with black, so a white
 /// label still clears 4.5:1 while the error colour itself is tuned for text (A11Y-09).

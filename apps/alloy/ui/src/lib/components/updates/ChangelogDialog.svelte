@@ -138,8 +138,6 @@
     margin: 0;
     font-size: var(--alloy-font-size-meta);
     font-weight: var(--alloy-typography-weight-semibold);
-    letter-spacing: var(--alloy-letter-spacing-caps);
-    text-transform: uppercase;
     color: var(--alloy-color-accent-primary);
   }
 
@@ -216,8 +214,8 @@
     margin: var(--alloy-spacing-scale-2) calc(-1 * var(--alloy-layout-gutter))
       calc(-1 * var(--alloy-layout-gutter));
     padding: var(--alloy-spacing-scale-3) var(--alloy-layout-gutter);
-    border-top: 1px solid var(--alloy-glass-rim);
-    background: var(--alloy-glass-fill-strong);
+    border-top: 1px solid var(--alloy-color-border-subtle);
+    background: var(--alloy-card-surface);
   }
 
   .spacer {

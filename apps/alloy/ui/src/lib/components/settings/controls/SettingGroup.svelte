@@ -26,7 +26,11 @@
   .group {
     display: flex;
     flex-direction: column;
-    gap: var(--alloy-spacing-scale-2);
+    gap: var(--alloy-spacing-scale-4);
+    padding: var(--alloy-spacing-scale-5) var(--alloy-spacing-scale-6);
+    border-radius: var(--alloy-card-radius);
+    background: var(--alloy-card-surface);
+    min-width: 0;
   }
 
   .header {
@@ -35,24 +39,30 @@
     gap: var(--alloy-spacing-scale-1);
   }
 
-  /* The section heading shares the settings type scale: 15px semibold title, 12px muted
-     description, then 8px to the first row. Rows carry hairlines instead of a plate, so the
-     group draws no box of its own. */
   .title {
     margin: 0;
-    font-size: var(--alloy-font-size-title);
-    font-weight: var(--alloy-typography-weight-semibold);
+    font-size: var(--alloy-typography-size-xl);
+    font-weight: var(--alloy-typography-weight-bold);
+    letter-spacing: -0.02em;
+    line-height: var(--alloy-typography-line-height-tight);
     color: var(--alloy-color-text-primary);
   }
 
   .description {
     margin: 0;
-    font-size: var(--alloy-font-size-preview);
-    color: var(--alloy-color-text-muted);
+    font-size: var(--alloy-font-size-row);
+    color: var(--alloy-color-text-secondary);
   }
 
   .body {
     display: flex;
     flex-direction: column;
+  }
+
+  @media (max-width: 899px) {
+    .group {
+      padding: var(--alloy-spacing-scale-4);
+      gap: var(--alloy-spacing-scale-3);
+    }
   }
 </style>

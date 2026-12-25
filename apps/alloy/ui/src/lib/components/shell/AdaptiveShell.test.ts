@@ -182,7 +182,7 @@ describe('AdaptiveShell collapsed sidebar rail', () => {
 
     // Sidebar renders in compact rail mode with the same room avatar & unread badge.
     expect(target.querySelector('.nav .sidebar.compact')).not.toBeNull();
-    expect(target.querySelector('.nav .search-row .brand-mark')).toBeNull();
+    expect(target.querySelector('.nav .search-row')).toBeNull();
     expect(target.querySelector('button.row.compact-row[data-room-id="r1"]')).not.toBeNull();
     expect(target.querySelector('button.row.compact-row[data-room-id="r1"] .alloy-badge')?.textContent?.trim()).toBe('2');
     // Skip-to-room-list link remains available because the rail stays on screen.
@@ -205,7 +205,7 @@ describe('AdaptiveShell collapsed sidebar rail', () => {
     flushSync();
     expect(layout.sidebarCollapsed).toBe(false);
     expect(target.querySelector('.nav .sidebar.compact')).toBeNull();
-    expect(target.querySelector('.nav .search-row .brand-mark')).not.toBeNull();
+    expect(target.querySelector('.nav .search-row')).not.toBeNull();
   });
 
   it('collapses to the rail when dragged past the threshold and expands when dragged out from the rail', () => {
@@ -213,17 +213,18 @@ describe('AdaptiveShell collapsed sidebar rail', () => {
     const handle = target.querySelector<HTMLElement>('.split-sidebar [role="separator"]')!;
     handle.setPointerCapture = vi.fn();
 
-    // Drag left from default width (240) below collapseBelow (160) -> collapses to rail.
-    handle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 240, pointerId: 1, bubbles: true }));
-    handle.dispatchEvent(new PointerEvent('pointermove', { clientX: 140, pointerId: 1, bubbles: true }));
-    handle.dispatchEvent(new PointerEvent('pointerup', { clientX: 140, pointerId: 1, bubbles: true }));
+    // BUILD.md moved the chat list to 280-440 with a 348 default, so the collapse threshold
+    // (min - 40) is now 240: drag left from 348 below it to reach the compact avatar rail.
+    handle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 400, pointerId: 1, bubbles: true }));
+    handle.dispatchEvent(new PointerEvent('pointermove', { clientX: 200, pointerId: 1, bubbles: true }));
+    handle.dispatchEvent(new PointerEvent('pointerup', { clientX: 200, pointerId: 1, bubbles: true }));
     flushSync();
 
     expect(layout.sidebarCollapsed).toBe(true);
     expect(layout.sidebarWidth).toBe(LAYOUT_LIMITS.sidebarWidth.default);
     expect(target.querySelector('.nav .sidebar.compact')).not.toBeNull();
 
-    // Drag right from the rail edge (72) past collapseBelow (160) -> expands again.
+    // Drag right from the rail edge past the threshold -> expands again.
     handle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: SIDEBAR_RAIL_WIDTH, pointerId: 2, bubbles: true }));
     // Small drag inside threshold stays collapsed.
     handle.dispatchEvent(new PointerEvent('pointermove', { clientX: 120, pointerId: 2, bubbles: true }));
@@ -231,12 +232,12 @@ describe('AdaptiveShell collapsed sidebar rail', () => {
     expect(layout.sidebarCollapsed).toBe(true);
 
     // Past threshold expands and tracks width.
-    handle.dispatchEvent(new PointerEvent('pointermove', { clientX: 220, pointerId: 2, bubbles: true }));
-    handle.dispatchEvent(new PointerEvent('pointerup', { clientX: 220, pointerId: 2, bubbles: true }));
+    handle.dispatchEvent(new PointerEvent('pointermove', { clientX: 320, pointerId: 2, bubbles: true }));
+    handle.dispatchEvent(new PointerEvent('pointerup', { clientX: 320, pointerId: 2, bubbles: true }));
     flushSync();
 
     expect(layout.sidebarCollapsed).toBe(false);
-    expect(layout.sidebarWidth).toBe(220);
+    expect(layout.sidebarWidth).toBe(320);
     expect(target.querySelector('.nav .sidebar.compact')).toBeNull();
   });
 
@@ -247,7 +248,7 @@ describe('AdaptiveShell collapsed sidebar rail', () => {
 
     expect(target.querySelector<HTMLElement>('.shell')!.dataset.layout).toBe('narrow');
     expect(target.querySelector('.nav .sidebar.compact')).toBeNull();
-    expect(target.querySelector('.nav .search-row .brand-mark')).not.toBeNull();
+    expect(target.querySelector('.nav .search-row')).not.toBeNull();
   });
 
   it('reaches the collapsed rail and expanded list states with details closed and open', () => {
@@ -316,7 +317,8 @@ describe('AdaptiveShell collapsed sidebar rail', () => {
     sidebarHandle.dispatchEvent(new PointerEvent('pointermove', { clientX: 280, pointerId: 2, bubbles: true }));
     flushSync();
     expect(shell.hasAttribute('data-resizing')).toBe(true);
-    expect(layout.sidebarWidth).toBe(280);
+    // BUILD.md replaces the old 240 default with 348; the drag adds its 40px delta to that.
+    expect(layout.sidebarWidth).toBe(LAYOUT_LIMITS.sidebarWidth.default + 40);
 
     sidebarHandle.dispatchEvent(new PointerEvent('pointerup', { clientX: 280, pointerId: 2, bubbles: true }));
     flushSync();
@@ -449,6 +451,66 @@ describe('AdaptiveShell conversation card and composer placement', () => {
     expect(card.querySelector('.composer')).toBeNull();
     expect(dock?.querySelector('.composer')).not.toBeNull();
     expect(pane.lastElementChild).toBe(dock);
+  });
+
+  it('takes the list, conversation and details out of reach while Settings covers them', () => {
+    roomsStore.activeRoomId = ROOM.id;
+    const { target } = renderShell(1280);
+    ui.openRoomInfo('info');
+    flushSync();
+
+    const rail = target.querySelector<HTMLElement>('.nav-rail')!;
+    const nav = target.querySelector<HTMLElement>('.nav')!;
+    const chat = target.querySelector<HTMLElement>('.chat-pane')!;
+    const side = target.querySelector<HTMLElement>('.side')!;
+
+    // With Settings closed nothing is inert, and the rail is always reachable. Svelte writes the
+    // property (and leaves it unset while false), which jsdom keeps without an attribute; real
+    // browsers expose both, so the property is what the test reads.
+    const inertness = (el: HTMLElement) => Boolean((el as HTMLElement & { inert?: boolean }).inert);
+    expect(inertness(nav)).toBe(false);
+    expect(inertness(chat)).toBe(false);
+    expect(inertness(side)).toBe(false);
+    expect(inertness(rail)).toBe(false);
+
+    // Opening Settings leaves only the rail live: the covered panes drop out of the Tab order
+    // and the accessibility tree, and the rail's Settings entry can still close the view.
+    target.querySelector<HTMLButtonElement>('[data-rail-settings]')!.click();
+    flushSync();
+    expect(inertness(nav)).toBe(true);
+    expect(inertness(chat)).toBe(true);
+    expect(inertness(side)).toBe(true);
+    expect(inertness(rail)).toBe(false);
+    // The rail keeps its Settings entry live so the view can be closed from where it was opened.
+    expect(rail.querySelector('[data-rail-settings]')).not.toBeNull();
+  });
+
+  it('gives the details overlay an opaque canvas and the window gap around it', () => {
+    // At medium width the details panel floats over the chat card; painted transparent, the
+    // chat's bubbles and timestamps showed through the 12px gaps between its own cards.
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/lib/components/shell/AdaptiveShell.svelte'),
+      'utf8',
+    );
+    const overlay = /\.shell\[data-side='overlay'\] \.side \{[^}]*\}/.exec(source)?.[0] ?? '';
+    expect(overlay).toMatch(/background:\s*var\(--alloy-shell-canvas\)/);
+    expect(overlay).toMatch(/padding:\s*var\(--alloy-shell-gap\)/);
+    // The sticker panel draws its own card, so the overlay rule must not wash it into the canvas.
+    expect(/\.shell\[data-side='overlay'\] \.side\.sticker-card \{[^}]*\}/.exec(source)?.[0]).toMatch(
+      /background:\s*var\(--alloy-card-surface\)/,
+    );
+  });
+
+  it('keeps a bottom gutter under the composer card on a phone chat', () => {
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/lib/components/shell/AdaptiveShell.svelte'),
+      'utf8',
+    );
+    // The list screen leaves the shell gap at the bottom; the chat screen matched it only with the
+    // safe-area inset, so without one the composer sat flush to the window edge.
+    expect(source).toMatch(
+      /\.shell\[data-layout='narrow'\]\[data-pane='chat'\] \{\s*padding-bottom:\s*calc\(\s*var\(--alloy-safe-area-bottom\) \+ var\(--alloy-shell-gap\)\s*\);/,
+    );
   });
 
   it('omits the composer for a forum container with no topic', () => {

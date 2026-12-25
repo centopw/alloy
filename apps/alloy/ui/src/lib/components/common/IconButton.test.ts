@@ -62,6 +62,21 @@ describe('IconButton', () => {
 
     unmount(component);
   });
+
+  it('exposes aria-pressed when pressed prop is set', () => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const component = mount(IconButton, {
+      target,
+      props: { icon: X, ariaLabel: 'Toggle info', pressed: true },
+    });
+    flushSync();
+
+    const btn = target.querySelector('button');
+    expect(btn?.getAttribute('aria-pressed')).toBe('true');
+
+    unmount(component);
+  });
 });
 
 describe('Button link variant', () => {

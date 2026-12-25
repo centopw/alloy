@@ -281,7 +281,7 @@
     width: min(400px, calc(360px * var(--ratio, 1.3333)));
     max-width: 100%;
     min-width: min(120px, 100%);
-    border: 1px solid var(--alloy-color-border-subtle);
+    border: 0;
     border-radius: var(--alloy-bubble-radius-nested);
     overflow: hidden;
   }
@@ -350,24 +350,24 @@
     width: fit-content;
     min-width: min(200px, 100%);
     max-width: 100%;
-    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
-    border: 1px solid var(--file-border, var(--alloy-color-border-subtle));
+    padding: var(--alloy-spacing-scale-3) var(--alloy-spacing-scale-3);
+    border: 1px solid var(--file-border, transparent);
     border-radius: var(--alloy-bubble-radius-nested);
-    background: var(--file-surface, var(--alloy-color-surface-elevated));
-    color: inherit;
+    background: var(--file-surface, var(--alloy-field-surface));
+    color: var(--file-color, inherit);
   }
 
   .file-copy {
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: var(--alloy-spacing-scale-1);
+    gap: 2px;
     align-items: flex-start;
     min-width: 0;
   }
 
-  /* The save control never hides: it is the only affordance on touch. A quiet tinted circle at
-     rest, Copper on hover or keyboard focus (Ink on Copper), and a 44px target on touch. */
+  /* The save control never hides: it is the only affordance on touch. A rounded square icon well
+     matching Preview D, Copper on hover or keyboard focus, and a 44px target on touch. */
   .file-download {
     display: inline-grid;
     flex: none;
@@ -376,21 +376,19 @@
     height: 36px;
     padding: 0;
     border: 0;
-    border-radius: var(--alloy-radii-full);
-    background: color-mix(in srgb, currentColor 8%, transparent);
-    color: inherit;
+    border-radius: var(--alloy-radii-md);
+    background: var(--file-icon-bg, color-mix(in srgb, currentColor 10%, transparent));
+    color: var(--file-icon-fg, inherit);
     cursor: pointer;
     transition:
-      background-color var(--alloy-motion-duration-fast) ease-out,
-      color var(--alloy-motion-duration-fast) ease-out;
+      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      filter var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent);
   }
 
-  /* `accent-fill` is the Copper panel; `accent-primary` is the deep Copper used for text and rings,
-     and Ink on it would not clear AA. */
   .file-download:hover,
   .file-download:focus-visible {
-    background: var(--alloy-color-accent-fill);
-    color: var(--alloy-color-text-on-accent);
+    filter: brightness(1.08);
   }
 
   .file-download:focus-visible {

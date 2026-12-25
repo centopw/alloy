@@ -16,7 +16,7 @@
   --alloy-layout-row-inset: var(--alloy-spacing-scale-2);
   --alloy-layout-row-pad-x: var(--alloy-spacing-scale-3);
   --alloy-layout-section-gap: var(--alloy-spacing-scale-4);
-  --alloy-layout-rail-width: 56px;
+  --alloy-layout-rail-width: 88px;
   --alloy-layout-control-height: 36px;
   --alloy-layout-control-height-sm: 28px;
   /* macOS overlay title bar only (see the rule below); zero everywhere else. */

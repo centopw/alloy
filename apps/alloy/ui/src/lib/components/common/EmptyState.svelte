@@ -63,21 +63,26 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: var(--alloy-spacing-scale-2);
-    padding: var(--alloy-spacing-scale-7) var(--alloy-spacing-scale-4);
-    color: var(--alloy-color-text-muted);
+    gap: var(--alloy-spacing-scale-3);
+    padding: var(--alloy-spacing-scale-6) var(--alloy-spacing-scale-4);
+    color: var(--alloy-color-text-secondary);
     text-align: center;
   }
 
   .alloy-empty-state.compact {
-    padding: var(--alloy-spacing-scale-3) var(--alloy-spacing-scale-2);
+    gap: var(--alloy-spacing-scale-2);
+    padding: var(--alloy-spacing-scale-4) var(--alloy-spacing-scale-3);
   }
 
   .alloy-empty-state-icon {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: var(--alloy-color-text-muted);
+    width: 44px;
+    height: 44px;
+    border-radius: var(--alloy-radii-md);
+    background-color: var(--alloy-field-surface);
+    color: var(--alloy-color-text-secondary);
   }
 
   .alloy-empty-state-title {
@@ -92,7 +97,7 @@
   .alloy-empty-state-body {
     margin: 0;
     max-width: 42ch;
-    color: var(--alloy-color-text-muted);
+    color: var(--alloy-color-text-secondary);
     font-size: var(--alloy-typography-size-sm);
     line-height: var(--alloy-typography-line-height-normal);
   }

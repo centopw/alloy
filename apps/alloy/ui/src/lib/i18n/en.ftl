@@ -33,6 +33,9 @@ appearance-pure-black-background = Pure black background
 appearance-send-and-show-read-receipts = Send and show read receipts
 appearance-text-and-time = Text and time
 appearance-theme = Theme
+appearance-theme-dark = Dark
+appearance-theme-light = Light
+appearance-theme-system = System
 appearance-time-format = Time format
 appearance-turn-on-dark-mode-first = Turn on dark mode first.
 attachment-preview-add-a-caption = Add a caption...
@@ -582,11 +585,24 @@ sidebar-sort-by-tag = By tag
 sidebar-sort-name = Name
 sidebar-sort-rooms = Sort rooms
 sidebar-sort-unread-first = Unread first
+sidebar-tag-delete-message = Remove tag “{ $name }” from { $count ->
+    [one] { $count } chat?
+   *[other] { $count } chats?
+  }
 sidebar-tags = Tags
 sidebar-tags-label = Tags: { $tags }
 sidebar-unpin-from-top = Unpin from top
 sidebar-unread = unread
 sidebar-untagged = Untagged
+tag-colour-amber = Amber
+tag-colour-blue = Blue
+tag-colour-green = Green
+tag-colour-grey = Grey
+tag-colour-orange = Orange
+tag-colour-pink = Pink
+tag-colour-red = Red
+tag-colour-teal = Teal
+tag-colour-violet = Violet
 tag-edit-dialog-colour = Colour
 tag-edit-dialog-edit-tag = Edit tag
 tag-edit-dialog-name = Name
@@ -1172,3 +1188,35 @@ sticker-panel-converting = Converting sticker…
 sticker-panel-sent-as-still = Sent as a still image.
 sticker-panel-dismiss-error = Dismiss error
 sticker-panel-grid-label = Sticker grid
+rail-navigation = Navigation
+rail-views = Views
+rail-networks = Networks
+rail-tags = Tags
+rail-theme = Theme
+room-filter-groups = Groups
+sidebar-chat-count = { $count ->
+    [one] { $count } chat
+   *[other] { $count } chats
+  }
+sidebar-active-filters = Active filters
+sidebar-phone-filters = Networks and tags
+sidebar-clear-filters = Clear filters
+sidebar-remove-filter = Remove filter { $filter }
+sidebar-filter-empty = No chats match these filters
+sidebar-sort = Sort chats
+inbox-start-waiting = { $count ->
+    [one] { $count } chat waiting for you
+   *[other] { $count } chats waiting for you
+  }
+inbox-start-all-read = You are all caught up
+inbox-start-unread-total = { $count ->
+    [one] { $count } unread message
+   *[other] { $count } unread messages
+  }
+inbox-start-open-chat = Open { $name }
+inbox-start-drafts = Unfinished drafts
+inbox-start-drafts-note = Pick up where you stopped typing.
+inbox-start-accounts = Connected accounts
+inbox-start-manage = Manage
+inbox-start-connected = Connected
+inbox-start-disconnected = Not connected

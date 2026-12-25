@@ -3,11 +3,12 @@ import { flushSync, mount, unmount } from 'svelte';
 import type { TimelineItemDto } from '$lib/generated';
 
 /**
- * A message that failed to send: the bubble keeps its normal surface and the failure reads as one
- * quiet status line under it, with the ways out. What is proven here is that the line sits outside
- * the bubble, that its actions reach the store, that Retry only exists when the engine says the
- * send can be retried, and that a failed message shows no sent/read tick — a tick would claim a
- * delivery that never happened.
+ * A message that failed to send: the bubble paints itself pale red and the failure reads as one
+ * quiet status line inside it, with the ways out (ADR 0025 §3). What is proven here is that the line
+ * belongs to the bubble, that its ink clears 4.5:1 on the failed surface in all twelve themes, that
+ * its actions reach the store, that Retry only exists when the engine says the send can be retried,
+ * and that a failed message shows no sent/read tick — a tick would claim a delivery that never
+ * happened.
  */
 
 const mocks = vi.hoisted(() => ({
@@ -133,14 +134,15 @@ describe('failed message row', () => {
     document.body.replaceChildren();
   });
 
-  it('renders the failure line under the bubble, outside it', () => {
+  it('renders the failure line inside the failed bubble, not beside it', () => {
     const target = render(failedMessage());
 
     const line = target.querySelector<HTMLElement>('.send-failed');
     expect(line).not.toBeNull();
-    // One quiet line belongs to the row, not to the message surface.
-    expect(line!.closest('.bubble')).toBeNull();
-    expect(target.querySelector('.bubble .send-failed')).toBeNull();
+    // The failure reads on the message surface that carries it, never as a red strip beside it.
+    expect(line!.closest('.bubble')).not.toBeNull();
+    expect(line!.closest('.bubble')!.classList.contains('failed')).toBe(true);
+    expect(target.querySelector('.bubble .send-failed')).toBe(line);
     expect(line!.textContent).toContain('Failed to send');
     // A circle-alert is the failure mark; a shield is the security mark and would misread here.
     expect(line!.querySelector('svg.lucide-circle-alert')).not.toBeNull();

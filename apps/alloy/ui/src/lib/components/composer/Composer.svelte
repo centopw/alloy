@@ -17,6 +17,7 @@
     Pencil,
     Play,
     Plus,
+    Paperclip,
     Reply,
     Send,
     Smile,
@@ -245,10 +246,10 @@
   function openExpanded() {
     if (recording || (expanded && !closing)) return;
     cancelMotion();
+    formatOpen = false;
     if (!expanded) dock = field?.parentElement?.getBoundingClientRect();
     const start = field?.selectionStart ?? text.length;
     const end = field?.selectionEnd ?? text.length;
-    formatOpen = false;
     expanded = true;
     void tick().then(() => {
       if (!field || !expanded || closing) return;
@@ -1229,7 +1230,7 @@
           onclick={openAttachMenu}
           use:contextmenu={attachItems}
         >
-          <Icon icon={Plus} size={20} />
+          <Icon icon={Paperclip} size={20} />
         </button>
       {/if}
 
@@ -1297,10 +1298,12 @@
           <Icon icon={Smile} size={20} />
         </button>
         {#if !viewport.isPhone || canSend || !canRecord}
+          <!-- The visible Send text names the button on desktop; on phones the icon keeps its
+               name through an sr-only span, so the accessible name never overrides visible text
+               (WCAG 2.5.3 label in name). -->
           <button
             type="button"
             class="send"
-            aria-label={t('composer-send-message')}
             title={t('common-send')}
             use:contextmenu={sendMenu}
             disabled={!canSend}
@@ -1308,6 +1311,11 @@
             onclick={() => void submit()}
           >
             <Icon icon={Send} size={20} />
+            {#if viewport.isPhone}
+              <span class="sr-only">{t('composer-send-message')}</span>
+            {:else}
+              <span class="send-label">{t('common-send')}</span>
+            {/if}
           </button>
         {/if}
         {#if canRecord || recording}
@@ -1365,14 +1373,29 @@
 </Modal>
 
 <style>
+  /* The composer is its own card, outside and below the conversation card, exactly as wide as it:
+     it takes the dock's width and the conversation card's surface, radius and rim so the two read as
+     one column. */
   .composer {
     position: relative;
     flex: none;
-    /* Desktop: no side padding, so the field and its focus underline span the dock, which is
-       exactly as wide as the chat card above. Phones restore the rail below. */
     padding: 0;
     background: transparent;
-    transition: background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
+    transition:
+      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
+      box-shadow var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
+  }
+  /* Card, not a panel: the same 20px radius and surface as the conversation above it, with no rim
+     and no shadow (ADR 0025 §1). Depth comes from the surface alone; only the keyboard focus ring
+     draws, and that is a ring, never elevation. */
+  .composer:not(.expanded) {
+    border: 0;
+    border-radius: var(--alloy-card-radius);
+    background: var(--alloy-card-surface);
+    box-shadow: none;
+  }
+  .composer:not(.expanded):focus-within {
+    box-shadow: 0 0 0 2px var(--alloy-focus-ring-quiet);
   }
   .composer.expanded {
     position: static;
@@ -1390,7 +1413,7 @@
     bottom: var(--alloy-composer-expand-bottom, 0px);
     left: var(--alloy-composer-expand-left, 0px);
     z-index: var(--alloy-z-drawer, 30);
-    border-radius: 0 0 var(--alloy-radii-lg) var(--alloy-radii-lg);
+    border-radius: 0 0 var(--alloy-card-radius) var(--alloy-card-radius);
     background: color-mix(in srgb, var(--alloy-color-scrim) 36%, transparent);
   }
   .composer.expanded .composer-surface {
@@ -1405,7 +1428,7 @@
     background: var(--alloy-color-surface-panel);
     border: 1px solid var(--alloy-chat-rim);
     border-top: 0;
-    border-radius: 0 0 var(--alloy-radii-lg) var(--alloy-radii-lg);
+    border-radius: 0 0 var(--alloy-card-radius) var(--alloy-card-radius);
     box-shadow: var(--alloy-elevation-lg);
     overflow: hidden;
   }
@@ -1466,6 +1489,7 @@
     margin-left: auto;
     width: 36px;
     height: 36px;
+    padding: 0;
   }
   @media (hover: hover) {
     .toolbar-circle:hover,
@@ -1612,40 +1636,16 @@
     flex: 1 1 auto;
     width: auto;
   }
-  /* Unboxed field directly on the window chrome, full dock width on desktop (the phone rail on
-     phones), with a 44px minimum height and 32px desktop / 44px phone targets. No fill, border,
-     pill or shadow. */
+  /* The card's one row: attachment on the left, a borderless field, then the trailing actions.
+     The 44px minimum height and 32px desktop / 44px phone targets sit inside the card's 8px inset. */
   .field {
     position: relative;
     display: flex;
     align-items: center;
     gap: var(--alloy-spacing-scale-1);
     min-height: 44px;
-    padding: var(--alloy-spacing-scale-1) 0;
-  }
-  /* Quiet focus cue without a box (WCAG 1.4.11): a 1px underline under the field shown only while
-     focused, in `--alloy-focus-ring-quiet` (>= 3:1 against surface-canvas across all themes:
-     3.30:1 light, 4.21:1 dark, 4.11:1 AMOLED). */
-  .composer:not(.expanded) .field::after {
-    content: '';
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 1px;
-    background: var(--alloy-focus-ring-quiet);
-    opacity: 0;
-    transform: scaleX(0);
-    pointer-events: none;
-    transition-property: transform, opacity;
-    transition-duration: var(--alloy-motion-duration-fast);
-    transition-timing-function: var(--alloy-motion-easing-ease-in-out);
-  }
-  .composer:not(.expanded) .field:focus-within::after {
-    opacity: 1;
-    transform: scaleX(1);
-    transition-duration: var(--alloy-motion-duration-normal);
-    transition-timing-function: var(--alloy-motion-easing-enter);
+    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2)
+      var(--alloy-spacing-scale-3);
   }
   /* Multi-line text pins controls to the bottom line without shifting the row's padding. */
   .field.multiline {
@@ -1731,17 +1731,26 @@
     background: var(--alloy-color-accent-subtle);
     color: var(--alloy-color-accent-primary);
   }
+  /* The one filled primary action: labelled on desktop, icon-only on phones. */
   .send {
-    border: 0;
-    border-radius: var(--alloy-radii-full);
-    width: 32px;
-    height: 32px;
-    display: inline-grid;
-    place-items: center;
-    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--alloy-spacing-scale-2);
     flex: none;
-    background: var(--alloy-color-accent-fill);
-    color: var(--alloy-color-text-on-accent);
+    height: 40px;
+    padding: 0 var(--alloy-spacing-scale-4);
+    border: 0;
+    border-radius: var(--alloy-radii-md);
+    background: var(--alloy-primary-fill);
+    color: var(--alloy-primary-text);
+    font: inherit;
+    font-size: var(--alloy-typography-size-sm);
+    font-weight: var(--alloy-typography-weight-semibold);
+    cursor: pointer;
+  }
+  .send-label {
+    line-height: 1;
   }
   .round, .tool-btn, .toolbar-circle, .send {
     transition-property: color, background-color, transform;
@@ -1755,7 +1764,7 @@
     transform: scale(0.94);
   }
   .send:disabled {
-    background: transparent;
+    background: var(--alloy-color-surface-subtle);
     color: var(--alloy-color-text-secondary);
     cursor: default;
   }
@@ -1770,18 +1779,9 @@
     outline-offset: 2px;
   }
   @media (max-width: 899px) {
+    /* The card keeps the same rail as the conversation card above it, plus safe-area room. */
     .composer {
       padding: 0 var(--conversation-rail, var(--alloy-layout-gutter)) var(--alloy-safe-area-bottom);
-      border-top: 1px solid var(--alloy-color-border-hairline);
-      transition:
-        border-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
-        background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease);
-    }
-    .composer:not(.expanded):has(.field:focus-within) {
-      border-top-color: var(--alloy-focus-ring-quiet);
-    }
-    .composer.dropped {
-      border-top-color: var(--alloy-color-accent-primary);
     }
     .composer:not(.expanded) .banner {
       padding: var(--alloy-spacing-scale-2) 0 0;
@@ -1789,16 +1789,37 @@
     .composer:not(.expanded) .staged {
       margin: var(--alloy-spacing-scale-2) 0 0;
     }
-    .composer:not(.expanded) .field {
-      padding: var(--alloy-spacing-scale-1) 0;
-    }
 
     .composer:not(.expanded) .banner-icon {
       width: 44px;
     }
     .composer.expanded {
       padding: 0;
-      border-top-color: transparent;
+    }
+    /* The phone card is edge to edge and carries five 44px targets, so the field takes the first
+       row on its own and the actions sit in one row under it: the text keeps the full width
+       instead of shrinking to a few characters between the controls. */
+    .composer:not(.expanded) .field {
+      flex-wrap: wrap;
+      row-gap: var(--alloy-spacing-scale-1);
+      padding: var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
+    }
+    .composer:not(.expanded) .field textarea {
+      order: 1;
+      flex: 1 1 100%;
+      min-height: 32px;
+      padding: var(--alloy-spacing-scale-1) 0;
+    }
+    .composer:not(.expanded) .field > .round:first-of-type {
+      order: 2;
+    }
+    .composer:not(.expanded) .field > .round {
+      order: 3;
+    }
+    .composer:not(.expanded) .field > .voice-slot,
+    .composer:not(.expanded) .field > .send {
+      order: 4;
+      margin-left: auto;
     }
     .composer.expanded .expanded-scrim {
       display: none;

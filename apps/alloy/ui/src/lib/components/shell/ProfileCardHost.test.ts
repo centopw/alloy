@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type { UserProfileDto } from '$lib/generated/protocol';
@@ -39,6 +41,7 @@ vi.mock('$lib/platform/portal', () => ({ portal: () => ({ destroy() {} }) }));
 vi.mock('../composer/Composer.svelte', () => ({ insertMention: mocks.insertMention }));
 
 import ProfileCardHost from './ProfileCardHost.svelte';
+import { viewport } from '$lib/stores/viewport.svelte';
 import { t } from '$lib/i18n';
 
 const teardown: Array<() => void> = [];
@@ -105,5 +108,43 @@ describe('ProfileCardHost mention', () => {
     buttonNamed(root, t('user-profile-card-mention'))!.click();
 
     expect(mocks.close).not.toHaveBeenCalled();
+  });
+});
+
+describe('ProfileCardHost floating frame', () => {
+  it('paints the Tier 3 rim and the only shadow on the desktop popover, and nowhere else', () => {
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/lib/components/shell/ProfileCardHost.svelte'),
+      'utf8'
+    );
+    const host = /  \.host \{([\s\S]*?)\n  \}/.exec(source);
+    expect(host).not.toBeNull();
+
+    // A floating layer cannot dissolve into the white conversation card behind it (DESIGN.md Tier 3).
+    expect(host![1]).toMatch(/border: 1px solid var\(--alloy-glass-rim\);/);
+    expect(host![1]).toMatch(/box-shadow: var\(--alloy-glass-shadow\);/);
+    expect(host![1]).toMatch(/background: var\(--alloy-card-surface\);/);
+
+    // The phone draws the same card inside BottomSheet, which already owns that rim and shadow, so
+    // the sheet content must add neither: one frame per layout, never a double one.
+    const rest = source.replace(/  \.host \{[\s\S]*?\n  \}/, '');
+    expect(rest).not.toMatch(/border(-top|-right|-bottom|-left)?:\s*1px solid var\(--alloy-glass-rim\)/);
+    expect(rest).not.toMatch(/box-shadow:\s*var\(--alloy-glass-shadow\)/);
+  });
+
+  it('puts the phone card inside the sheet, not in a second framed popover', async () => {
+    const phone = viewport as unknown as { isPhone: boolean };
+    phone.isPhone = true;
+    try {
+      const root = await render();
+
+      expect(root.querySelector('.host')).toBeNull();
+      const sheet = root.querySelector('[role="dialog"]');
+      expect(sheet).not.toBeNull();
+      expect(sheet!.querySelector('[data-sheet-grab]')).not.toBeNull();
+      expect(sheet!.querySelector('.sheet-content')).not.toBeNull();
+    } finally {
+      phone.isPhone = false;
+    }
   });
 });

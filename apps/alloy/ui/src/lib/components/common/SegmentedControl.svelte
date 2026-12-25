@@ -90,8 +90,8 @@
   .alloy-segmented-control {
     display: inline-flex;
     align-items: center;
-    background-color: var(--alloy-color-surface-subtle);
-    border: 1px solid var(--alloy-color-border-subtle);
+    background-color: var(--alloy-segment-track);
+    border: 0;
     border-radius: var(--alloy-radii-md);
     padding: 3px;
     gap: 2px;
@@ -106,25 +106,33 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: var(--alloy-spacing-scale-1) 10px; /* token-audit: control inset, sized by the segment not the layout grid */
+    min-height: var(--alloy-layout-control-height-sm);
+    padding: var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-3);
     font-size: var(--alloy-typography-size-sm);
-    font-weight: var(--alloy-typography-weight-regular);
+    font-weight: var(--alloy-typography-weight-medium);
     color: var(--alloy-color-text-secondary);
     background-color: transparent;
-    border: none;
+    border: 0;
     border-radius: var(--alloy-radii-sm);
     cursor: pointer;
     box-shadow: none;
-    transition: background-color var(--alloy-motion-duration-fast) ease, color var(--alloy-motion-duration-fast) ease;
+    transition:
+      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent);
     outline: none;
     white-space: nowrap;
+  }
+
+  @media (hover: hover) {
+    .alloy-segmented-option:not(:disabled):not([aria-checked='true']):hover {
+      color: var(--alloy-color-text-primary);
+    }
   }
 
   .alloy-segmented-option[aria-checked='true'] {
     font-weight: var(--alloy-typography-weight-semibold);
     color: var(--alloy-color-text-primary);
-    background-color: var(--alloy-color-surface-active);
-    box-shadow: var(--alloy-elevation-sm);
+    background-color: var(--alloy-segment-thumb);
   }
 
   .alloy-segmented-option:disabled {

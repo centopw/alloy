@@ -33,6 +33,9 @@ appearance-pure-black-background = Nền đen thuần
 appearance-send-and-show-read-receipts = Gửi và hiển thị xác nhận đã đọc
 appearance-text-and-time = Chữ và thời gian
 appearance-theme = Chủ đề
+appearance-theme-dark = Tối
+appearance-theme-light = Sáng
+appearance-theme-system = Hệ thống
 appearance-time-format = Định dạng thời gian
 appearance-turn-on-dark-mode-first = Hãy bật chế độ tối trước.
 attachment-preview-add-a-caption = Thêm chú thích...
@@ -573,11 +576,24 @@ sidebar-sort-by-tag = Theo nhãn
 sidebar-sort-name = Tên
 sidebar-sort-rooms = Sắp xếp phòng
 sidebar-sort-unread-first = Chưa đọc trước
+sidebar-tag-delete-message = Xóa nhãn “{ $name }” khỏi { $count ->
+    [one] { $count } cuộc trò chuyện?
+   *[other] { $count } cuộc trò chuyện?
+  }
 sidebar-tags = Nhãn
 sidebar-tags-label = Nhãn: { $tags }
 sidebar-unpin-from-top = Bỏ ghim khỏi đầu
 sidebar-unread = chưa đọc
 sidebar-untagged = Không có nhãn
+tag-colour-amber = Hổ phách
+tag-colour-blue = Xanh dương
+tag-colour-green = Xanh lá
+tag-colour-grey = Xám
+tag-colour-orange = Cam
+tag-colour-pink = Hồng
+tag-colour-red = Đỏ
+tag-colour-teal = Xanh mòng két
+tag-colour-violet = Tím
 tag-edit-dialog-colour = Màu
 tag-edit-dialog-edit-tag = Sửa nhãn
 tag-edit-dialog-name = Tên
@@ -1163,3 +1179,35 @@ sticker-panel-converting = Đang chuyển đổi nhãn dán…
 sticker-panel-sent-as-still = Đã gửi dưới dạng ảnh tĩnh.
 sticker-panel-dismiss-error = Đóng thông báo lỗi
 sticker-panel-grid-label = Lưới nhãn dán
+rail-navigation = Điều hướng
+rail-views = Chế độ xem
+rail-networks = Mạng
+rail-tags = Nhãn
+rail-theme = Giao diện
+room-filter-groups = Nhóm
+sidebar-chat-count = { $count ->
+    [one] { $count } cuộc trò chuyện
+   *[other] { $count } cuộc trò chuyện
+  }
+sidebar-active-filters = Bộ lọc đang bật
+sidebar-phone-filters = Mạng và nhãn
+sidebar-clear-filters = Xóa bộ lọc
+sidebar-remove-filter = Bỏ bộ lọc { $filter }
+sidebar-filter-empty = Không có cuộc trò chuyện nào khớp bộ lọc này
+sidebar-sort = Sắp xếp cuộc trò chuyện
+inbox-start-waiting = { $count ->
+    [one] { $count } cuộc trò chuyện đang chờ bạn
+   *[other] { $count } cuộc trò chuyện đang chờ bạn
+  }
+inbox-start-all-read = Bạn đã xem hết rồi
+inbox-start-unread-total = { $count ->
+    [one] { $count } tin nhắn chưa đọc
+   *[other] { $count } tin nhắn chưa đọc
+  }
+inbox-start-open-chat = Mở { $name }
+inbox-start-drafts = Bản nháp chưa gửi
+inbox-start-drafts-note = Tiếp tục từ chỗ bạn dừng gõ.
+inbox-start-accounts = Tài khoản đã kết nối
+inbox-start-manage = Quản lý
+inbox-start-connected = Đã kết nối
+inbox-start-disconnected = Chưa kết nối
