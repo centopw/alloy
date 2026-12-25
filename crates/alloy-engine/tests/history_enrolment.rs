@@ -827,6 +827,7 @@ fn archive_message(
         formatted: None,
         reply_to_remote_msg_id: None,
         media: media_ref.map(|remote_ref| MediaRef {
+            catalogue_sticker_id: None,
             remote_ref: remote_ref.to_string(),
             mime: "image/jpeg".to_string(),
             size_bytes: None,
@@ -872,6 +873,7 @@ async fn seed_plain_archive_message(
 ) -> (String, String) {
     let chat_id = store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account_id.to_owned(),
             remote_chat_id: remote_chat_id.to_owned(),
             kind: ChatKind::Group,
@@ -886,6 +888,7 @@ async fn seed_plain_archive_message(
         .expect("seed chat");
     let media_id = store
         .insert_media(NewMedia {
+            catalogue_sticker_id: None,
             account_id: account_id.to_owned(),
             remote_ref: remote_ref.to_owned(),
             mime: Some("image/jpeg".to_owned()),
@@ -946,6 +949,7 @@ async fn seed_fake_chat_histories(store: &Store, account_id: &str) {
     ] {
         let chat_id = store
             .upsert_chat(ChatUpsert {
+                stickers_as_photos: false,
                 account_id: account_id.to_owned(),
                 remote_chat_id: remote_chat_id.to_owned(),
                 kind: ChatKind::Group,

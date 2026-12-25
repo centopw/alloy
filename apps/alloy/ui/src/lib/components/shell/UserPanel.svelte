@@ -56,9 +56,8 @@
     flex-shrink: 0;
     margin: var(--alloy-layout-row-inset);
     padding: var(--alloy-spacing-scale-2) var(--alloy-layout-row-pad-x);
-    border: 1px solid var(--alloy-color-border-hairline);
     border-radius: var(--alloy-radii-md);
-    background: var(--alloy-color-surface-subtle);
+    background: var(--alloy-field-surface);
   }
   /* Named `.pinned`, not `.fixed`: Tailwind's utilities layer emits a global `.fixed{position:fixed}`
      and a bare `.fixed` class would turn the avatar container into a viewport-fixed box. */

@@ -41,6 +41,15 @@ describe("sanitizeHtml", () => {
     expect(hrefs).toEqual(["https://example.org/a", "mailto:a@example.org"]);
   });
 
+  it("linkifies plain http(s) text while preserving punctuation", () => {
+    const body = render("See https://example.org/a, then https://example.net.");
+    expect(Array.from(body.querySelectorAll("a")).map((a) => a.href)).toEqual([
+      "https://example.org/a",
+      "https://example.net/",
+    ]);
+    expect(body.textContent).toBe("See https://example.org/a, then https://example.net.");
+  });
+
   it("strips inline style, event handler, data-* and aria-* attributes", () => {
     const body = render(
       '<span style="background:url(https://evil.example/)" onmouseover="x()" ' +
@@ -154,6 +163,43 @@ describe("sanitizeHtml", () => {
     const body = render('<span data-evil="1">x</span>');
 
     expect(body.querySelector("span")?.hasAttribute("data-evil")).toBe(false);
+  });
+
+  it("preserves literal newlines and indentation in multi-line formatted bodies without adding whitespace", () => {
+    const members = [member("u201", "Jonas Weber", "jonas")];
+    const input =
+      "Kế hoạch:\n" +
+      "- Giao diện\n" +
+      "  - Sửa lỗi hiển thị\n" +
+      "\n" +
+      "- Kiểm tra ( @Jonas Weber )\n" +
+      "  - Cập nhật tài liệu\n" +
+      "\n" +
+      "Nhánh: fix/newlines#42";
+
+    const out = sanitizeHtml(input, members);
+    expect(out).toBe(
+      "Kế hoạch:\n" +
+        "- Giao diện\n" +
+        "  - Sửa lỗi hiển thị\n" +
+        "\n" +
+        '- Kiểm tra ( <button type="button" class="alloy-pill" data-mention-user="u201">@Jonas Weber</button> )\n' +
+        "  - Cập nhật tài liệu\n" +
+        "\n" +
+        "Nhánh: fix/newlines#42",
+    );
+
+    const body = render(input, members);
+    expect(body.textContent).toBe(input);
+    expect(body.querySelector("button.alloy-pill")?.textContent).toBe("@Jonas Weber");
+  });
+
+  it("keeps newlines intact across pre, blockquote and links without doubling up", () => {
+    const input =
+      'Intro\n<blockquote>quote 1\nquote 2</blockquote>\n<pre><code>let x = 1;\nlet y = 2;</code></pre>\n<a href="https://example.org">line 1\nline 2</a>';
+    const out = sanitizeHtml(input, []);
+
+    expect(out).toBe(input);
   });
 });
 

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use alloy_connector::{
     BackfillAnchor, Capabilities, ConnectionState, Connector, ConnectorError, ConnectorEvent,
     LocalAttachment, LoginFailure, LoginInput, LoginStep, MediaRef, Network, OutgoingMessage, Page,
-    RemoteChat, RemoteMember, RemoteMessage, RemoteUser, SendAck, SessionBlob,
+    RemoteChat, RemoteMember, RemoteMessage, RemoteUser, SendAck, SessionBlob, StickerLibrary,
 };
 use async_trait::async_trait;
 use grammers_client::client::{Client, PasswordToken, UpdateStream};
@@ -36,8 +36,12 @@ use tracing::{debug, warn};
 use crate::config::TelegramConfig;
 use crate::error;
 use crate::login::{self, LoginFlow};
-use crate::mapping::{self, MediaLocation, MediaPointer, PeerEntry, PeerKindTag};
+use crate::mapping::{self, MediaLocation, MediaPointer, PeerEntry, PeerKindTag, PointerKind};
 use crate::session::{self, Envelope, PeerCache, SelfProfile};
+use crate::stickers::{
+    self, StickerCache, StickerLibraryCache, StickerLibraryRpc, StickerRpcError, StickerSendRpc,
+    StickerUpload,
+};
 use crate::updates::{CHECKPOINT_INTERVAL, MessageIndex, PumpCommand};
 
 /// Largest page `messages.getDialogs` accepts.
@@ -89,6 +93,8 @@ pub(crate) struct Shared {
     logged_in: AtomicBool,
     /// Remote ids of the forums seen so far: their messages are filed under their topics.
     forums: RwLock<BTreeSet<String>>,
+    /// In-memory cache of the Telegram sticker library hashes and mapped packs.
+    sticker_cache: StdMutex<StickerCache>,
 }
 
 /// Pool lifecycle and in-flight login state.
@@ -199,6 +205,7 @@ impl TelegramConnector {
                 last_dc_keys: StdMutex::new(Vec::new()),
                 logged_in: AtomicBool::new(false),
                 forums: RwLock::new(BTreeSet::new()),
+                sticker_cache: StdMutex::new(StickerCache::default()),
             }),
             inner: Arc::new(Mutex::new(Inner {
                 generation: 0,
@@ -416,6 +423,31 @@ impl TelegramConnector {
                 self.reset_pool_if_generation(generation, "telegram request timed out")
                     .await;
                 Err(RpcTimeoutError::TimedOut)
+            }
+        }
+    }
+
+    /// Invokes a raw TL request under [`RPC_TIMEOUT`], preserving [`InvocationError`] so callers
+    /// can inspect specific RPC error names before mapping to [`ConnectorError`].
+    async fn invoke_raw<R: tl::RemoteCall>(
+        &self,
+        handle: &ClientHandle,
+        request: &R,
+    ) -> Result<R::Return, StickerRpcError> {
+        match self
+            .run_rpc_with_timeout(
+                handle.generation,
+                RPC_TIMEOUT,
+                handle.client.invoke(request),
+            )
+            .await
+        {
+            Ok(value) => Ok(value),
+            Err(RpcTimeoutError::Inner(err)) => Err(StickerRpcError::Invocation(err)),
+            Err(RpcTimeoutError::TimedOut) => {
+                Err(StickerRpcError::Connector(ConnectorError::Network {
+                    message: "telegram request timed out".to_string(),
+                }))
             }
         }
     }
@@ -1161,6 +1193,32 @@ impl TelegramConnector {
         Ok(written)
     }
 
+    /// Re-reads the sticker set a pack sticker came from and returns its current location.
+    async fn refreshed_sticker_location(
+        &self,
+        handle: &ClientHandle,
+        pointer: &MediaPointer,
+    ) -> Result<Option<MediaLocation>, ConnectorError> {
+        let Some(set) = pointer.set else {
+            return Ok(None);
+        };
+        let response = self
+            .invoke(
+                handle,
+                &tl::functions::messages::GetStickerSet {
+                    stickerset: tl::enums::InputStickerSet::Id(tl::types::InputStickerSetId {
+                        id: set.id,
+                        access_hash: set.access_hash,
+                    }),
+                    hash: 0,
+                },
+            )
+            .await?;
+        mapping::refreshed_sticker_pointer(&response, pointer)
+            .map(|fresh| mapping::pointer_location(&fresh, None))
+            .transpose()
+    }
+
     /// Re-reads the message a media pointer came from and returns its current location.
     async fn refreshed_location(
         &self,
@@ -1185,7 +1243,7 @@ impl TelegramConnector {
         };
         media
             .and_then(|media| mapping::refreshed_pointer(media, pointer))
-            .map(|fresh| mapping::pointer_location(&fresh, peer))
+            .map(|fresh| mapping::pointer_location(&fresh, Some(peer)))
             .transpose()
     }
 
@@ -1907,6 +1965,18 @@ impl Connector for TelegramConnector {
         Ok(Page { items, next_cursor })
     }
 
+    async fn sticker_library(&self) -> Result<StickerLibrary, ConnectorError> {
+        let (generation, cached) = self.shared.begin_sticker_sync()?;
+        let handle = self.client().await?;
+        let rpc = LiveStickerLibraryRpc {
+            connector: self,
+            handle: &handle,
+        };
+        let (library, next_cache) = stickers::sync_sticker_library(&rpc, &cached).await?;
+        self.shared.finish_sticker_sync(generation, next_cache)?;
+        Ok(library)
+    }
+
     async fn send(&self, message: OutgoingMessage) -> Result<SendAck, ConnectorError> {
         let OutgoingMessage {
             txn_id,
@@ -1915,6 +1985,7 @@ impl Connector for TelegramConnector {
             formatted,
             reply_to,
             attachment,
+            sticker,
         } = message;
         self.require_login()?;
         let handle = self.client().await?;
@@ -1923,129 +1994,133 @@ impl Connector for TelegramConnector {
                 message: format!("invalid chat id: {remote_chat_id}"),
             })?;
         let peer = self.resolve_peer(peer_id).await?;
-        if body.is_none() && attachment.is_none() {
+        if body.is_none() && attachment.is_none() && sticker.is_none() {
             return Err(ConnectorError::InvalidInput {
-                message: "a message needs a body or an attachment".to_string(),
+                message: "a message needs a body, an attachment, or a sticker".to_string(),
             });
         }
         let reply_to = reply_to
             .map(|value| mapping::parse_msg_id(&value))
             .transpose()?;
 
-        let (id, sent_at) = match topic {
-            // Telegram files a message under a forum topic only when the request names the topic's
-            // top message. grammers' input message cannot carry that, so topic sends, with or
-            // without an attachment, are raw requests.
-            Some(topic_id) => {
-                let (text, entities) = topic_text(body, formatted);
-                let reply: tl::enums::InputReplyTo = tl::types::InputReplyToMessage {
-                    reply_to_msg_id: reply_to.unwrap_or(topic_id),
-                    top_msg_id: Some(topic_id),
-                    reply_to_peer_id: None,
-                    quote_text: None,
-                    quote_entities: None,
-                    quote_offset: None,
-                    monoforum_peer_id: None,
-                    todo_item_id: None,
-                    poll_option: None,
-                    quote_rich: None,
+        let (id, sent_at) = if let Some(sticker) = sticker {
+            let plan =
+                stickers::choose_send(&sticker).ok_or_else(|| ConnectorError::InvalidInput {
+                    message: "sticker has no sendable form".to_string(),
+                })?;
+            let reply = reply_to_input(topic, reply_to);
+            let rpc = LiveStickerSendRpc {
+                connector: self,
+                handle: &handle,
+                peer,
+                reply,
+                txn_id: &txn_id,
+            };
+            stickers::send_sticker_media(&rpc, plan).await?
+        } else {
+            match topic {
+                // Telegram files a message under a forum topic only when the request names the topic's
+                // top message. grammers' input message cannot carry that, so topic sends, with or
+                // without an attachment, are raw requests.
+                Some(topic_id) => {
+                    let (text, entities) = topic_text(body, formatted);
+                    let reply = reply_to_input(Some(topic_id), reply_to);
+                    let updates = match attachment {
+                        None => {
+                            self.invoke(
+                                &handle,
+                                &tl::functions::messages::SendMessage {
+                                    no_webpage: false,
+                                    silent: false,
+                                    background: false,
+                                    clear_draft: false,
+                                    peer: peer.into(),
+                                    reply_to: reply,
+                                    message: text,
+                                    random_id: next_random_id(),
+                                    reply_markup: None,
+                                    entities,
+                                    schedule_date: None,
+                                    schedule_repeat_period: None,
+                                    send_as: None,
+                                    noforwards: false,
+                                    update_stickersets_order: false,
+                                    invert_media: false,
+                                    quick_reply_shortcut: None,
+                                    effect: None,
+                                    allow_paid_floodskip: false,
+                                    allow_paid_stars: None,
+                                    suggested_post: None,
+                                    rich_message: None,
+                                },
+                            )
+                            .await?
+                        }
+                        Some(attachment) => {
+                            let upload = self
+                                .upload_attachment(&handle, &attachment, &txn_id)
+                                .await?;
+                            let media = mapping::input_media(
+                                upload.uploaded.raw,
+                                &upload.name,
+                                &upload.mime,
+                                upload.audio,
+                            );
+                            self.invoke(
+                                &handle,
+                                &tl::functions::messages::SendMedia {
+                                    silent: false,
+                                    background: false,
+                                    clear_draft: false,
+                                    noforwards: false,
+                                    update_stickersets_order: false,
+                                    invert_media: false,
+                                    allow_paid_floodskip: false,
+                                    peer: peer.into(),
+                                    reply_to: reply,
+                                    media,
+                                    message: text,
+                                    random_id: next_random_id(),
+                                    reply_markup: None,
+                                    entities,
+                                    schedule_date: None,
+                                    schedule_repeat_period: None,
+                                    send_as: None,
+                                    quick_reply_shortcut: None,
+                                    effect: None,
+                                    allow_paid_stars: None,
+                                    suggested_post: None,
+                                },
+                            )
+                            .await?
+                        }
+                    };
+                    sent_from_updates(&updates)?
                 }
-                .into();
-                let updates = match attachment {
-                    None => {
-                        self.invoke(
-                            &handle,
-                            &tl::functions::messages::SendMessage {
-                                no_webpage: false,
-                                silent: false,
-                                background: false,
-                                clear_draft: false,
-                                peer: peer.into(),
-                                reply_to: Some(reply),
-                                message: text,
-                                random_id: next_random_id(),
-                                reply_markup: None,
-                                entities,
-                                schedule_date: None,
-                                schedule_repeat_period: None,
-                                send_as: None,
-                                noforwards: false,
-                                update_stickersets_order: false,
-                                invert_media: false,
-                                quick_reply_shortcut: None,
-                                effect: None,
-                                allow_paid_floodskip: false,
-                                allow_paid_stars: None,
-                                suggested_post: None,
-                                rich_message: None,
-                            },
-                        )
-                        .await?
+                None => {
+                    // Plain chats keep grammers' send.
+                    let mut input = InputMessage::new()
+                        .text(body.unwrap_or_default())
+                        .reply_to(reply_to);
+                    if let Some(html) = formatted {
+                        let (_, entities) = grammers_client::parsers::parse_html_message(&html);
+                        if !entities.is_empty() {
+                            input = input.fmt_entities(entities);
+                        }
                     }
-                    Some(attachment) => {
-                        let upload = self
-                            .upload_attachment(&handle, &attachment, &txn_id)
-                            .await?;
-                        let media = mapping::input_media(
-                            upload.uploaded.raw,
-                            &upload.name,
-                            &upload.mime,
-                            upload.audio,
-                        );
-                        self.invoke(
-                            &handle,
-                            &tl::functions::messages::SendMedia {
-                                silent: false,
-                                background: false,
-                                clear_draft: false,
-                                noforwards: false,
-                                update_stickersets_order: false,
-                                invert_media: false,
-                                allow_paid_floodskip: false,
-                                peer: peer.into(),
-                                reply_to: Some(reply),
-                                media,
-                                message: text,
-                                random_id: next_random_id(),
-                                reply_markup: None,
-                                entities,
-                                schedule_date: None,
-                                schedule_repeat_period: None,
-                                send_as: None,
-                                quick_reply_shortcut: None,
-                                effect: None,
-                                allow_paid_stars: None,
-                                suggested_post: None,
-                            },
-                        )
-                        .await?
+                    if let Some(attachment) = &attachment {
+                        input = self.attach(&handle, input, attachment, &txn_id).await?;
                     }
-                };
-                sent_from_updates(&updates)?
-            }
-            None => {
-                // Plain chats keep grammers' send.
-                let mut input = InputMessage::new()
-                    .text(body.unwrap_or_default())
-                    .reply_to(reply_to);
-                if let Some(html) = formatted {
-                    let (_, entities) = grammers_client::parsers::parse_html_message(&html);
-                    if !entities.is_empty() {
-                        input = input.fmt_entities(entities);
-                    }
+                    let sent = self
+                        .call_with_timeout(&handle, handle.client.send_message(peer, input))
+                        .await?;
+                    let sent_at = mapping::raw_date(&sent.raw)
+                        .map(mapping::seconds_to_ms)
+                        .ok_or_else(|| ConnectorError::Protocol {
+                            message: "telegram accepted the message without a date".to_string(),
+                        })?;
+                    (sent.id(), sent_at)
                 }
-                if let Some(attachment) = &attachment {
-                    input = self.attach(&handle, input, attachment, &txn_id).await?;
-                }
-                let sent = self
-                    .call_with_timeout(&handle, handle.client.send_message(peer, input))
-                    .await?;
-                let sent_at = mapping::raw_date(&sent.raw)
-                    .map(mapping::seconds_to_ms)
-                    .ok_or_else(|| ConnectorError::Protocol {
-                        message: "telegram accepted the message without a date".to_string(),
-                    })?;
-                (sent.id(), sent_at)
             }
         };
         if id <= 0 {
@@ -2307,44 +2382,11 @@ impl Connector for TelegramConnector {
         self.require_login()?;
         let handle = self.client().await?;
         let pointer = mapping::decode_pointer(&media.remote_ref)?;
-        // A media pointer names the chat its message lives in, which is a topic id when the message
-        // is inside a forum topic. Telegram resolves files and message ids on the forum itself, so
-        // the suffix is stripped here as well as when the pointer is written: rows stored before
-        // that fix still carry a topic id.
-        let peer = self.resolve_forum_peer(&pointer.chat).await?.0;
-
-        let mut location = Some(mapping::pointer_location(&pointer, peer)?);
-        for attempt in 0..MAX_MEDIA_ATTEMPTS {
-            let current = location
-                .clone()
-                .ok_or_else(|| ConnectorError::InvalidInput {
-                    message: "the media message no longer carries a file".to_string(),
-                })?;
-            match self.download_once(&handle, &current, dest_path).await {
-                Ok(written) => return Ok(written),
-                Err(DownloadFailure::Io(error)) => {
-                    return Err(ConnectorError::InvalidInput {
-                        message: format!("cannot write {}: {error}", dest_path.display()),
-                    });
-                }
-                Err(DownloadFailure::Timeout) => {
-                    return Err(ConnectorError::Network {
-                        message: format!("downloading {} timed out", dest_path.display()),
-                    });
-                }
-                Err(DownloadFailure::Rpc(failure))
-                    if failure.is("FILE_REFERENCE_EXPIRED") && attempt + 1 < MAX_MEDIA_ATTEMPTS =>
-                {
-                    // Telegram rotated the file reference; re-read the message it came from.
-                    location = self.refreshed_location(&handle, &pointer, peer).await?;
-                }
-                Err(DownloadFailure::Rpc(failure)) => return Err(error::map_invocation(failure)),
-            }
-        }
-
-        Err(ConnectorError::InvalidInput {
-            message: "the media reference expired twice".to_string(),
-        })
+        let rpc = LiveMediaFetchRpc {
+            connector: self,
+            handle: &handle,
+        };
+        fetch_media_with(&rpc, &pointer, dest_path).await
     }
 
     async fn logout(&self) -> Result<(), ConnectorError> {
@@ -2646,8 +2688,32 @@ impl Shared {
         drop(dc_ids);
         *lock(&self.checkpoint) = None;
         *lock(&self.last_dc_keys) = self.current_dc_keys();
-        self.dirty.store(false, Ordering::SeqCst);
         self.set_logged_in(false);
+        lock(&self.sticker_cache).invalidate();
+        self.dirty.store(false, Ordering::SeqCst);
+    }
+
+    /// Captures the sticker-sync generation token under the cache lock, only while logged in.
+    ///
+    /// Called before any await in `sticker_library`, so an account replacement during the client
+    /// or RPC awaits bumps the generation and the stale result fails to commit.
+    fn begin_sticker_sync(&self) -> Result<(u64, StickerLibraryCache), ConnectorError> {
+        let mut cache = lock(&self.sticker_cache);
+        if !self.logged_in() {
+            return Err(ConnectorError::Unauthorized);
+        }
+        Ok(cache.begin_sync())
+    }
+
+    /// Commits a finished sticker sync, failing closed when superseded or logged out.
+    fn finish_sticker_sync(
+        &self,
+        generation: u64,
+        next_cache: StickerLibraryCache,
+    ) -> Result<(), ConnectorError> {
+        let mut cache = lock(&self.sticker_cache);
+        let logged_in = self.logged_in();
+        cache.finish_sync(generation, next_cache, logged_in)
     }
 
     /// Forgets everything the logged-out account left behind.
@@ -2668,8 +2734,9 @@ impl Shared {
         drop(dc_ids);
         *lock(&self.checkpoint) = None;
         lock(&self.last_dc_keys).clear();
-        self.dirty.store(false, Ordering::SeqCst);
         self.set_logged_in(false);
+        lock(&self.sticker_cache).invalidate();
+        self.dirty.store(false, Ordering::SeqCst);
     }
 }
 
@@ -2842,33 +2909,313 @@ pub(crate) fn next_random_id() -> i64 {
     now.wrapping_add(base)
 }
 
+/// Seam for [`fetch_media_with`], so the reference-refresh loop is testable without a network.
+trait MediaFetchRpc {
+    fn resolve_forum_peer(
+        &self,
+        remote_chat_id: &str,
+    ) -> impl Future<Output = Result<PeerRef, ConnectorError>> + Send;
+
+    fn download(
+        &self,
+        location: &MediaLocation,
+        dest: &Path,
+    ) -> impl Future<Output = Result<u64, DownloadFailure>> + Send;
+
+    fn refresh_sticker(
+        &self,
+        pointer: &MediaPointer,
+    ) -> impl Future<Output = Result<Option<MediaLocation>, ConnectorError>> + Send;
+
+    fn refresh_message(
+        &self,
+        pointer: &MediaPointer,
+        peer: PeerRef,
+    ) -> impl Future<Output = Result<Option<MediaLocation>, ConnectorError>> + Send;
+}
+
+struct LiveMediaFetchRpc<'a> {
+    connector: &'a TelegramConnector,
+    handle: &'a ClientHandle,
+}
+
+impl MediaFetchRpc for LiveMediaFetchRpc<'_> {
+    async fn resolve_forum_peer(&self, remote_chat_id: &str) -> Result<PeerRef, ConnectorError> {
+        self.connector
+            .resolve_forum_peer(remote_chat_id)
+            .await
+            .map(|(peer, _topic)| peer)
+    }
+
+    async fn download(
+        &self,
+        location: &MediaLocation,
+        dest: &Path,
+    ) -> Result<u64, DownloadFailure> {
+        self.connector
+            .download_once(self.handle, location, dest)
+            .await
+    }
+
+    async fn refresh_sticker(
+        &self,
+        pointer: &MediaPointer,
+    ) -> Result<Option<MediaLocation>, ConnectorError> {
+        self.connector
+            .refreshed_sticker_location(self.handle, pointer)
+            .await
+    }
+
+    async fn refresh_message(
+        &self,
+        pointer: &MediaPointer,
+        peer: PeerRef,
+    ) -> Result<Option<MediaLocation>, ConnectorError> {
+        self.connector
+            .refreshed_location(self.handle, pointer, peer)
+            .await
+    }
+}
+
+/// Downloads media, refreshing its file reference once on `FILE_REFERENCE_EXPIRED`.
+async fn fetch_media_with<R: MediaFetchRpc>(
+    rpc: &R,
+    pointer: &MediaPointer,
+    dest_path: &Path,
+) -> Result<u64, ConnectorError> {
+    // Pack stickers carry no chat/message and download directly via InputDocumentFileLocation.
+    // Every other media pointer names the chat its message lives in (stripping any topic suffix
+    // because Telegram resolves files and message ids on the forum itself).
+    let peer = if pointer.kind == PointerKind::Sticker {
+        None
+    } else {
+        Some(rpc.resolve_forum_peer(&pointer.chat).await?)
+    };
+
+    let mut location = Some(mapping::pointer_location(pointer, peer)?);
+    for attempt in 0..MAX_MEDIA_ATTEMPTS {
+        let current = location
+            .clone()
+            .ok_or_else(|| ConnectorError::InvalidInput {
+                message: "the media message no longer carries a file".to_string(),
+            })?;
+        match rpc.download(&current, dest_path).await {
+            Ok(written) => return Ok(written),
+            Err(DownloadFailure::Io(error)) => {
+                return Err(ConnectorError::InvalidInput {
+                    message: format!("cannot write {}: {error}", dest_path.display()),
+                });
+            }
+            Err(DownloadFailure::Timeout) => {
+                return Err(ConnectorError::Network {
+                    message: format!("downloading {} timed out", dest_path.display()),
+                });
+            }
+            Err(DownloadFailure::Rpc(failure))
+                if failure.is("FILE_REFERENCE_EXPIRED") && attempt + 1 < MAX_MEDIA_ATTEMPTS =>
+            {
+                location = if pointer.kind == PointerKind::Sticker {
+                    rpc.refresh_sticker(pointer).await?
+                } else {
+                    let peer = peer.expect("non-sticker media always resolves a peer");
+                    rpc.refresh_message(pointer, peer).await?
+                };
+            }
+            Err(DownloadFailure::Rpc(failure)) => return Err(error::map_invocation(failure)),
+        }
+    }
+
+    Err(ConnectorError::InvalidInput {
+        message: "the media reference expired twice".to_string(),
+    })
+}
+
+/// Live RPC adapter for [`stickers::sync_sticker_library`].
+struct LiveStickerLibraryRpc<'a> {
+    connector: &'a TelegramConnector,
+    handle: &'a ClientHandle,
+}
+
+impl StickerLibraryRpc for LiveStickerLibraryRpc<'_> {
+    async fn get_all_stickers(
+        &self,
+        hash: i64,
+    ) -> Result<tl::enums::messages::AllStickers, StickerRpcError> {
+        self.connector
+            .invoke_raw(
+                self.handle,
+                &tl::functions::messages::GetAllStickers { hash },
+            )
+            .await
+    }
+
+    async fn get_sticker_set(
+        &self,
+        stickerset: tl::enums::InputStickerSet,
+        hash: i32,
+    ) -> Result<tl::enums::messages::StickerSet, StickerRpcError> {
+        self.connector
+            .invoke_raw(
+                self.handle,
+                &tl::functions::messages::GetStickerSet { stickerset, hash },
+            )
+            .await
+    }
+
+    async fn get_faved_stickers(
+        &self,
+        hash: i64,
+    ) -> Result<tl::enums::messages::FavedStickers, StickerRpcError> {
+        self.connector
+            .invoke_raw(
+                self.handle,
+                &tl::functions::messages::GetFavedStickers { hash },
+            )
+            .await
+    }
+
+    async fn get_recent_stickers(
+        &self,
+        attached: bool,
+        hash: i64,
+    ) -> Result<tl::enums::messages::RecentStickers, StickerRpcError> {
+        self.connector
+            .invoke_raw(
+                self.handle,
+                &tl::functions::messages::GetRecentStickers { attached, hash },
+            )
+            .await
+    }
+}
+
+/// Live RPC adapter for [`stickers::send_sticker_media`].
+struct LiveStickerSendRpc<'a> {
+    connector: &'a TelegramConnector,
+    handle: &'a ClientHandle,
+    peer: PeerRef,
+    reply: Option<tl::enums::InputReplyTo>,
+    txn_id: &'a str,
+}
+
+impl StickerSendRpc for LiveStickerSendRpc<'_> {
+    async fn send_media(
+        &self,
+        media: tl::enums::InputMedia,
+    ) -> Result<(i32, i64), StickerRpcError> {
+        let updates = self
+            .connector
+            .invoke_raw(
+                self.handle,
+                &tl::functions::messages::SendMedia {
+                    silent: false,
+                    background: false,
+                    clear_draft: false,
+                    noforwards: false,
+                    update_stickersets_order: false,
+                    invert_media: false,
+                    allow_paid_floodskip: false,
+                    peer: self.peer.into(),
+                    reply_to: self.reply.clone(),
+                    media,
+                    message: String::new(),
+                    random_id: next_random_id(),
+                    reply_markup: None,
+                    entities: None,
+                    schedule_date: None,
+                    schedule_repeat_period: None,
+                    send_as: None,
+                    quick_reply_shortcut: None,
+                    effect: None,
+                    allow_paid_stars: None,
+                    suggested_post: None,
+                },
+            )
+            .await?;
+        sent_from_updates(&updates).map_err(StickerRpcError::Connector)
+    }
+
+    async fn get_sticker_set(
+        &self,
+        stickerset: tl::enums::InputStickerSet,
+    ) -> Result<tl::enums::messages::StickerSet, StickerRpcError> {
+        self.connector
+            .invoke_raw(
+                self.handle,
+                &tl::functions::messages::GetStickerSet {
+                    stickerset,
+                    hash: 0,
+                },
+            )
+            .await
+    }
+
+    async fn upload_sticker(
+        &self,
+        upload: &StickerUpload,
+    ) -> Result<tl::enums::InputFile, ConnectorError> {
+        let uploaded = self
+            .connector
+            .upload_attachment(self.handle, &upload.attachment, self.txn_id)
+            .await?;
+        Ok(uploaded.uploaded.raw)
+    }
+}
+
+/// Builds the TL reply header for raw sends in plain chats and forum topics.
+fn reply_to_input(topic: Option<i32>, reply_to: Option<i32>) -> Option<tl::enums::InputReplyTo> {
+    let reply_to_msg_id = match (topic, reply_to) {
+        (Some(topic_id), reply) => reply.unwrap_or(topic_id),
+        (None, Some(reply_id)) => reply_id,
+        (None, None) => return None,
+    };
+    Some(
+        tl::types::InputReplyToMessage {
+            reply_to_msg_id,
+            top_msg_id: topic,
+            reply_to_peer_id: None,
+            quote_text: None,
+            quote_entities: None,
+            quote_offset: None,
+            monoforum_peer_id: None,
+            todo_item_id: None,
+            poll_option: None,
+            quote_rich: None,
+        }
+        .into(),
+    )
+}
+
 /// The id and send date of a message a raw send created, from the updates Telegram answered with.
 fn sent_from_updates(updates: &tl::enums::Updates) -> Result<(i32, i64), ConnectorError> {
     match updates {
         tl::enums::Updates::UpdateShortSentMessage(sent) => {
             Ok((sent.id, mapping::seconds_to_ms(sent.date)))
         }
-        tl::enums::Updates::Updates(batch) => batch
-            .updates
-            .iter()
-            .find_map(|update| match update {
-                tl::enums::Update::NewMessage(new) => Some(new.message.clone()),
-                tl::enums::Update::NewChannelMessage(new) => Some(new.message.clone()),
-                _ => None,
-            })
-            .and_then(|raw| {
-                Some((
-                    mapping::message_id(&raw),
-                    mapping::seconds_to_ms(mapping::raw_date(&raw)?),
-                ))
-            })
-            .ok_or_else(|| ConnectorError::Protocol {
-                message: "telegram accepted the topic message without its update".to_string(),
-            }),
+        tl::enums::Updates::Updates(batch) => sent_from_update_list(&batch.updates),
+        tl::enums::Updates::Combined(batch) => sent_from_update_list(&batch.updates),
         _ => Err(ConnectorError::Protocol {
-            message: "telegram accepted the topic message without returning its id".to_string(),
+            message: "telegram accepted the message without returning its id".to_string(),
         }),
     }
+}
+
+fn sent_from_update_list(updates: &[tl::enums::Update]) -> Result<(i32, i64), ConnectorError> {
+    updates
+        .iter()
+        .find_map(|update| match update {
+            tl::enums::Update::NewMessage(new) => Some(&new.message),
+            tl::enums::Update::NewChannelMessage(new) => Some(&new.message),
+            _ => None,
+        })
+        .and_then(|raw| {
+            Some((
+                mapping::message_id(raw),
+                mapping::seconds_to_ms(mapping::raw_date(raw)?),
+            ))
+        })
+        .ok_or_else(|| ConnectorError::Protocol {
+            message: "telegram accepted the message without its update".to_string(),
+        })
 }
 
 /// An attachment uploaded to Telegram, with what its message needs to present it.
@@ -4052,7 +4399,9 @@ mod tests {
         connector.stop().await.expect("cleanup");
     }
 
-    #[tokio::test]
+    // Paused clock: tokio advances time only when every task is waiting, so the 15ms chunks always
+    // land inside the 35ms idle window, however loaded the CI runner is.
+    #[tokio::test(start_paused = true)]
     async fn idle_timeout_allows_progressing_transfer_and_aborts_stall() {
         // 1. A transfer whose total runtime (75ms) exceeds the idle timeout (35ms) MUST succeed as
         //    long as chunks keep ticking progress.
@@ -5028,5 +5377,333 @@ mod tests {
         let session = flushed.expect("stop() must flush deferred peers");
         let envelope = session::decode(session.as_bytes()).expect("valid blob");
         assert!(envelope.peers.contains_key("u9001"));
+    }
+
+    #[tokio::test]
+    async fn sticker_send_while_disconnected_returns_network_error() {
+        let connector = TelegramConnector::new(TelegramConfig::new(1, "0".repeat(32)));
+        connector.shared.set_logged_in(true);
+        connector.shared.insert_peer(PeerKindTag::User, 7, 123);
+
+        // Put the connector into the disconnected/restarting state: runner finished while pump is
+        // still alive, so `client()` rejects with a retryable Network error.
+        {
+            let mut inner = connector.inner.lock().await;
+            let _ = connector.spawn_pool(&mut inner);
+            let runtime = inner.pool.as_mut().expect("pool");
+            runtime.runner.abort();
+            runtime.pump = Some(tokio::spawn(std::future::pending::<()>()));
+        }
+        tokio::task::yield_now().await;
+
+        let pointer = mapping::encode_pointer(&MediaPointer {
+            kind: PointerKind::Sticker,
+            chat: String::new(),
+            msg: 0,
+            id: 777,
+            access_hash: 9_001,
+            file_reference: "AQID".to_string(),
+            dc_id: Some(2),
+            thumb: String::new(),
+            size: Some(4_096),
+            set: Some(mapping::StickerSetPointer {
+                id: 10,
+                access_hash: 20,
+            }),
+        });
+        let err = connector
+            .send(OutgoingMessage {
+                txn_id: "txn-offline-sticker".to_string(),
+                remote_chat_id: "u7".to_string(),
+                body: None,
+                formatted: None,
+                reply_to: None,
+                attachment: None,
+                sticker: Some(alloy_connector::OutgoingSticker {
+                    native_ref: Some(pointer),
+                    set_short_name: None,
+                    remote_id: None,
+                    catalogue_id: None,
+                    file: None,
+                    animated_webp: None,
+                    still: None,
+                    emoji: Some("⭐".to_string()),
+                    width: Some(512),
+                    height: Some(512),
+                }),
+            })
+            .await
+            .expect_err("disconnected sticker send must fail");
+
+        assert!(matches!(err, ConnectorError::Network { .. }), "got {err:?}");
+        assert!(err.is_retryable());
+    }
+
+    #[tokio::test]
+    async fn sticker_library_result_rejects_superseded_and_relogged_syncs() {
+        let connector = TelegramConnector::new(TelegramConfig::new(1, "0".repeat(32)));
+        assert_eq!(
+            connector
+                .shared
+                .begin_sticker_sync()
+                .expect_err("logged-out sync cannot start"),
+            ConnectorError::Unauthorized
+        );
+        connector.shared.set_logged_in(true);
+
+        let (slow, _) = connector.shared.begin_sticker_sync().expect("logged in");
+        let (fast, _) = connector.shared.begin_sticker_sync().expect("logged in");
+        connector
+            .shared
+            .finish_sticker_sync(fast, StickerLibraryCache::with_all_hash_for_test(2))
+            .expect("newer sync commits");
+        let err = connector
+            .shared
+            .finish_sticker_sync(slow, StickerLibraryCache::with_all_hash_for_test(1))
+            .expect_err("slower sync must fail even while still logged in");
+        assert!(matches!(err, ConnectorError::Network { .. }), "got {err:?}");
+        assert_eq!(
+            lock(&connector.shared.sticker_cache).all_hash_for_test(),
+            2,
+            "the newer cache must stay committed"
+        );
+
+        // Invalidate and log another account in before the old sync finishes.
+        let (inflight, _) = connector.shared.begin_sticker_sync().expect("logged in");
+        connector.shared.wipe();
+        connector.shared.set_logged_in(true);
+        let err = connector
+            .shared
+            .finish_sticker_sync(inflight, StickerLibraryCache::with_all_hash_for_test(9))
+            .expect_err("sync from the old account must fail after wipe and relogin");
+        assert!(matches!(err, ConnectorError::Network { .. }), "got {err:?}");
+        assert_eq!(
+            lock(&connector.shared.sticker_cache).all_hash_for_test(),
+            0,
+            "the wiped account cache must stay empty"
+        );
+
+        // Account restore + relogin must also reject an in-flight sync from the prior account.
+        let (inflight, _) = connector.shared.begin_sticker_sync().expect("logged in");
+        let blob = connector.shared.blob().await.expect("session blob");
+        let envelope = session::decode(blob.as_bytes()).expect("valid envelope");
+        connector.shared.load(&envelope);
+        connector.shared.set_logged_in(true);
+        let err = connector
+            .shared
+            .finish_sticker_sync(inflight, StickerLibraryCache::with_all_hash_for_test(9))
+            .expect_err("sync from the prior account must fail after restore and relogin");
+        assert!(matches!(err, ConnectorError::Network { .. }), "got {err:?}");
+        assert_eq!(
+            lock(&connector.shared.sticker_cache).all_hash_for_test(),
+            0,
+            "the restored account cache must stay empty"
+        );
+    }
+
+    #[tokio::test]
+    async fn logout_and_account_load_invalidate_inflight_sticker_sync() {
+        let connector = TelegramConnector::new(TelegramConfig::new(1, "0".repeat(32)));
+        let (generation, _) = lock(&connector.shared.sticker_cache).begin_sync();
+        connector.shared.wipe();
+        assert!(
+            !lock(&connector.shared.sticker_cache)
+                .commit_sync(generation, stickers::StickerLibraryCache::default()),
+            "a sync finishing after logout must not commit"
+        );
+
+        let blob = connector.shared.blob().await.expect("session blob");
+        let envelope = session::decode(blob.as_bytes()).expect("valid envelope");
+        let (generation, _) = lock(&connector.shared.sticker_cache).begin_sync();
+        connector.shared.load(&envelope);
+        assert!(
+            !lock(&connector.shared.sticker_cache)
+                .commit_sync(generation, stickers::StickerLibraryCache::default()),
+            "a sync finishing after account restore must not commit"
+        );
+    }
+
+    struct FakeMediaFetchRpc {
+        results: StdMutex<Vec<Result<u64, DownloadFailure>>>,
+        refreshes: StdMutex<Vec<Option<MediaLocation>>>,
+        downloads: StdMutex<Vec<MediaLocation>>,
+        set_refresh_calls: AtomicUsize,
+        message_refresh_calls: AtomicUsize,
+        peer_resolutions: AtomicUsize,
+    }
+
+    impl FakeMediaFetchRpc {
+        fn new(
+            results: Vec<Result<u64, DownloadFailure>>,
+            refreshes: Vec<Option<MediaLocation>>,
+        ) -> Self {
+            Self {
+                results: StdMutex::new(results),
+                refreshes: StdMutex::new(refreshes),
+                downloads: StdMutex::new(Vec::new()),
+                set_refresh_calls: AtomicUsize::new(0),
+                message_refresh_calls: AtomicUsize::new(0),
+                peer_resolutions: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl MediaFetchRpc for FakeMediaFetchRpc {
+        async fn resolve_forum_peer(
+            &self,
+            _remote_chat_id: &str,
+        ) -> Result<PeerRef, ConnectorError> {
+            self.peer_resolutions.fetch_add(1, Ordering::SeqCst);
+            Ok(mapping::peer_ref("u1", 1).expect("valid test peer"))
+        }
+
+        async fn download(
+            &self,
+            location: &MediaLocation,
+            _dest: &Path,
+        ) -> Result<u64, DownloadFailure> {
+            self.downloads.lock().unwrap().push(location.clone());
+            self.results.lock().unwrap().remove(0)
+        }
+
+        async fn refresh_sticker(
+            &self,
+            _pointer: &MediaPointer,
+        ) -> Result<Option<MediaLocation>, ConnectorError> {
+            self.set_refresh_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.refreshes.lock().unwrap().remove(0))
+        }
+
+        async fn refresh_message(
+            &self,
+            _pointer: &MediaPointer,
+            _peer: PeerRef,
+        ) -> Result<Option<MediaLocation>, ConnectorError> {
+            self.message_refresh_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.refreshes.lock().unwrap().remove(0))
+        }
+    }
+
+    fn expired_reference() -> InvocationError {
+        InvocationError::Rpc(RpcError {
+            code: 400,
+            name: "FILE_REFERENCE_EXPIRED".to_string(),
+            value: None,
+            caused_by: None,
+        })
+    }
+
+    fn sticker_media_pointer(file_reference: &[u8]) -> MediaPointer {
+        use base64::Engine as _;
+        MediaPointer {
+            kind: PointerKind::Sticker,
+            chat: String::new(),
+            msg: 0,
+            id: 777,
+            access_hash: 9_001,
+            file_reference: base64::engine::general_purpose::STANDARD.encode(file_reference),
+            dc_id: Some(2),
+            thumb: String::new(),
+            size: Some(4_096),
+            set: Some(mapping::StickerSetPointer {
+                id: 10,
+                access_hash: 20,
+            }),
+        }
+    }
+
+    fn location_file_reference(location: &MediaLocation) -> Vec<u8> {
+        let tl::enums::InputFileLocation::InputDocumentFileLocation(doc) = &location.location
+        else {
+            panic!("expected document file location");
+        };
+        doc.file_reference.clone()
+    }
+
+    #[tokio::test]
+    async fn fetch_media_refreshes_expired_sticker_reference_and_retries_once() {
+        let pointer = sticker_media_pointer(&[1, 2, 3]);
+        let fresh_location =
+            mapping::pointer_location(&sticker_media_pointer(&[9, 9]), None).expect("fresh loc");
+        let rpc = FakeMediaFetchRpc::new(
+            vec![Err(DownloadFailure::Rpc(expired_reference())), Ok(4_096)],
+            vec![Some(fresh_location)],
+        );
+
+        let written = fetch_media_with(&rpc, &pointer, Path::new("/tmp/unused-sticker.webp"))
+            .await
+            .expect("second download with fresh reference succeeds");
+        assert_eq!(written, 4_096);
+        assert_eq!(rpc.set_refresh_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rpc.message_refresh_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(rpc.peer_resolutions.load(Ordering::SeqCst), 0);
+        let downloads = rpc.downloads.lock().unwrap();
+        assert_eq!(downloads.len(), 2);
+        assert_eq!(location_file_reference(&downloads[0]), vec![1, 2, 3]);
+        assert_eq!(location_file_reference(&downloads[1]), vec![9, 9]);
+    }
+
+    #[tokio::test]
+    async fn fetch_media_double_expired_sticker_fails_without_looping() {
+        let pointer = sticker_media_pointer(&[1, 2, 3]);
+        let fresh_location =
+            mapping::pointer_location(&sticker_media_pointer(&[9, 9]), None).expect("fresh loc");
+        let rpc = FakeMediaFetchRpc::new(
+            vec![
+                Err(DownloadFailure::Rpc(expired_reference())),
+                Err(DownloadFailure::Rpc(expired_reference())),
+            ],
+            vec![Some(fresh_location)],
+        );
+
+        let err = fetch_media_with(&rpc, &pointer, Path::new("/tmp/unused-sticker.webp"))
+            .await
+            .expect_err("second expiry must fail");
+        assert!(
+            matches!(err, ConnectorError::InvalidInput { .. }),
+            "got {err:?}"
+        );
+        assert_eq!(rpc.set_refresh_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rpc.message_refresh_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(rpc.peer_resolutions.load(Ordering::SeqCst), 0);
+        let downloads = rpc.downloads.lock().unwrap();
+        assert_eq!(downloads.len(), 2);
+        assert_eq!(location_file_reference(&downloads[1]), vec![9, 9]);
+    }
+
+    #[tokio::test]
+    async fn sticker_library_requires_login() {
+        let connector = TelegramConnector::new(TelegramConfig::new(1, "0".repeat(32)));
+        let err = connector
+            .sticker_library()
+            .await
+            .expect_err("logged-out sticker_library must fail");
+        assert_eq!(err, ConnectorError::Unauthorized);
+    }
+
+    #[test]
+    fn reply_to_input_handles_plain_and_forum_topic_replies() {
+        assert!(reply_to_input(None, None).is_none());
+
+        let Some(tl::enums::InputReplyTo::Message(plain)) = reply_to_input(None, Some(42)) else {
+            panic!("expected plain reply");
+        };
+        assert_eq!(plain.reply_to_msg_id, 42);
+        assert_eq!(plain.top_msg_id, None);
+
+        let Some(tl::enums::InputReplyTo::Message(topic_root)) = reply_to_input(Some(10), None)
+        else {
+            panic!("expected topic root reply");
+        };
+        assert_eq!(topic_root.reply_to_msg_id, 10);
+        assert_eq!(topic_root.top_msg_id, Some(10));
+
+        let Some(tl::enums::InputReplyTo::Message(topic_reply)) =
+            reply_to_input(Some(10), Some(99))
+        else {
+            panic!("expected topic reply");
+        };
+        assert_eq!(topic_reply.reply_to_msg_id, 99);
+        assert_eq!(topic_reply.top_msg_id, Some(10));
     }
 }

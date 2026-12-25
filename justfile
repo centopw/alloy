@@ -76,6 +76,18 @@ sidecar-android:
     cp ../../apps/alloy/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/liballoymeta.so \
       ../../apps/alloy/src-tauri/binaries/alloy-meta-aarch64-linux-android
 
+# While editing: only the UI tests that depend on these files (paths relative to apps/alloy/ui)
+t +files:
+    cd {{UI_DIR}} && ../../../scripts/once.sh ./node_modules/.bin/vitest related --run --reporter=dot {{files}}
+
+# UI types and translations
+types:
+    cd {{UI_DIR}} && ../../../scripts/once.sh sh -c './node_modules/.bin/svelte-kit sync && ./node_modules/.bin/svelte-check --tsconfig ./tsconfig.json && node scripts/check-i18n.mjs'
+
+# Before handing over a finished round: types, translations and every UI test, once per state of the tree
+gate-ui: types
+    cd {{UI_DIR}} && ../../../scripts/once.sh ./node_modules/.bin/vitest run --reporter=dot
+
 # Run complete local CI validation suite
 ci:
     cargo fmt --all -- --check
@@ -149,6 +161,11 @@ android-debug target="aarch64": sidecar-android
 perf-ui:
     pnpm -C apps/alloy/ui build
     node apps/alloy/ui/scripts/measure-scroll-perf.mjs
+
+# Check that WebKit releases video decoder memory when video elements leave the page (macOS, needs ffmpeg)
+webkit-media-memory:
+    @if [ "$(uname -s)" != "Darwin" ]; then echo "webkit-media-memory requires macOS"; exit 1; fi
+    swift scripts/webkit-media-memory/check.swift scripts/webkit-media-memory
 
 # Measure cold start and idle RSS of the release desktop app on macOS (method: docs/plan/08-delivery-p1.md section 2.1)
 perf-desktop binary="target/release/alloy-app" runs="5":

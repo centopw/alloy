@@ -19,6 +19,7 @@ use crate::events::ConnectorEvent;
 use crate::login::{LoginInput, LoginStep};
 use crate::types::{
     MediaRef, Network, RemoteChat, RemoteMember, RemoteMessage, RemoteUser, SessionBlob,
+    StickerLibrary,
 };
 
 /// Exclusive boundary for a history request.
@@ -57,6 +58,32 @@ pub struct LocalAttachment {
     pub duration_ms: Option<u32>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutgoingSticker {
+    #[serde(default)]
+    pub native_ref: Option<String>,
+    #[serde(default)]
+    pub set_short_name: Option<String>,
+    /// The sticker's stable network id (Telegram: the document id), so a send by set short name
+    /// picks exactly this sticker from the fetched set instead of guessing by emoji.
+    #[serde(default)]
+    pub remote_id: Option<String>,
+    #[serde(default)]
+    pub catalogue_id: Option<String>,
+    #[serde(default)]
+    pub file: Option<LocalAttachment>,
+    #[serde(default)]
+    pub animated_webp: Option<LocalAttachment>,
+    #[serde(default)]
+    pub still: Option<LocalAttachment>,
+    #[serde(default)]
+    pub emoji: Option<String>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+}
+
 /// A message the host asks the connector to send.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutgoingMessage {
@@ -64,7 +91,7 @@ pub struct OutgoingMessage {
     pub txn_id: String,
     /// Target chat.
     pub remote_chat_id: String,
-    /// Plain-text body. `None` only when `attachment` is present.
+    /// Plain-text body. `None` for attachment or sticker sends.
     pub body: Option<String>,
     /// Formatted body, when the target supports it (`Capabilities::formatted_text`).
     pub formatted: Option<String>,
@@ -72,6 +99,8 @@ pub struct OutgoingMessage {
     pub reply_to: Option<String>,
     /// Media to upload with the message.
     pub attachment: Option<LocalAttachment>,
+    #[serde(default)]
+    pub sticker: Option<OutgoingSticker>,
 }
 
 /// What the network returned for an accepted send.
@@ -253,6 +282,10 @@ pub trait Connector: Send + Sync {
     /// The returned [`SendAck`] must repeat the caller's `txn_id`, and the echo delivered as
     /// [`ConnectorEvent::Message`] must carry it too. The echo may arrive before or after the ack.
     async fn send(&self, message: OutgoingMessage) -> Result<SendAck, ConnectorError>;
+
+    async fn sticker_library(&self) -> Result<StickerLibrary, ConnectorError> {
+        Ok(StickerLibrary::default())
+    }
 
     /// Edits a message this account sent. `formatted` replaces the formatted body when the network
     /// supports it. Fails with `NotSupported` when [`Capabilities::edit`] is false or the edit

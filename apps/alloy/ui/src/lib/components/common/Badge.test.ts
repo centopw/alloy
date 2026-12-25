@@ -37,6 +37,14 @@ describe('Badge', () => {
     expect(badge?.getAttribute('aria-hidden')).toBe('true');
   });
 
+  it('supports the solid copper rail variant', () => {
+    const root = render({ count: 12, variant: 'solid' });
+    const badge = root.querySelector('.alloy-badge');
+
+    expect(badge?.textContent?.trim()).toBe('12');
+    expect(badge?.getAttribute('data-variant')).toBe('solid');
+  });
+
   it('does not render when count is zero or undefined', () => {
     expect(render({ count: 0 }).querySelector('.alloy-badge')).toBeNull();
     expect(render({ count: undefined }).querySelector('.alloy-badge')).toBeNull();

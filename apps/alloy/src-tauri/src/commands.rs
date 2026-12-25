@@ -122,6 +122,7 @@ mod tests {
             .expect("insert account");
         let chat_id = store
             .upsert_chat(ChatUpsert {
+                stickers_as_photos: false,
                 account_id: account.account_id,
                 remote_chat_id: "chat".to_string(),
                 kind: ChatKind::Direct,

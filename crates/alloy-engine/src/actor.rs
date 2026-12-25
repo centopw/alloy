@@ -222,6 +222,10 @@ async fn apply(
             )
             .await
         }
+        ConnectorEvent::StickersChanged => {
+            runtime.sticker_sync.notify_one();
+            Ok(())
+        }
         ConnectorEvent::SessionUpdated { session } => ctx
             .store
             .put_secret(&account_id, session.as_bytes())
@@ -286,6 +290,7 @@ pub(crate) async fn apply_chat(
     let chat_id = ctx
         .store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: chat.stickers_as_photos,
             account_id: account_id.to_string(),
             remote_chat_id: chat.remote_chat_id.clone(),
             kind: convert::chat_kind_connector_to_store(chat.kind),
@@ -858,6 +863,7 @@ pub(crate) async fn ensure_chat(
     let chat_id = ctx
         .store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: account_id.to_string(),
             remote_chat_id: remote_chat_id.to_string(),
             kind,
@@ -877,8 +883,9 @@ pub(crate) async fn ensure_chat(
         .ok_or_else(|| EngineError::internal_error("chat vanished after upsert"))
 }
 
-fn media_ref_to_new_media(account_id: &str, media: &MediaRef) -> NewMedia {
+pub(crate) fn media_ref_to_new_media(account_id: &str, media: &MediaRef) -> NewMedia {
     NewMedia {
+        catalogue_sticker_id: media.catalogue_sticker_id.clone(),
         account_id: account_id.to_string(),
         remote_ref: media.remote_ref.clone(),
         mime: Some(media.mime.clone()),

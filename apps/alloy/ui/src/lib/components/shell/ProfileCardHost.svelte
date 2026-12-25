@@ -144,16 +144,19 @@
 {/if}
 
 <style>
+  /* Desktop floating layer (DESIGN.md Tier 3): opaque card surface, a hairline rim and the only drop
+     shadow, so the card cannot dissolve into the white conversation card behind it. The phone draws
+     the same card inside BottomSheet, which already carries that rim and shadow. */
   .host {
     position: fixed;
     z-index: var(--alloy-z-popover, 100);
     box-sizing: border-box;
     max-height: calc(100vh - 2 * var(--alloy-spacing-scale-2));
     overflow: auto;
-    background: var(--alloy-color-surface-elevated);
+    background: var(--alloy-card-surface);
     color: var(--alloy-color-text-primary);
-    border: 1px solid var(--alloy-color-border-hairline);
-    border-radius: var(--alloy-radii-xl);
+    border: 1px solid var(--alloy-color-border-floating, var(--alloy-color-border-subtle));
+    border-radius: var(--alloy-card-radius);
     box-shadow: var(--alloy-elevation-lg);
   }
 

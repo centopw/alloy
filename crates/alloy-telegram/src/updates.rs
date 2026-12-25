@@ -862,6 +862,13 @@ async fn handle_raw(shared: &Shared, update: &tl::enums::Update) {
             let chat = mapping::encode_peer(PeerKindTag::Channel, change.channel_id);
             emit_message_pins(shared, &chat, &change.messages, change.pinned).await;
         }
+        tl::enums::Update::StickerSets(_)
+        | tl::enums::Update::NewStickerSet(_)
+        | tl::enums::Update::StickerSetsOrder(_)
+        | tl::enums::Update::RecentStickers
+        | tl::enums::Update::FavedStickers => {
+            shared.emit(ConnectorEvent::StickersChanged).await;
+        }
         // The outstanding QR token changed because another client asked for one. The host refreshes
         // by submitting `QrRefresh`, which always re-exports, so nothing is forwarded here.
         tl::enums::Update::LoginToken => debug!("telegram login token changed"),
@@ -1826,5 +1833,43 @@ mod tests {
                 let _ = task.await;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn sticker_updates_emit_stickers_changed() {
+        let connector =
+            crate::TelegramConnector::new(crate::TelegramConfig::new(1, "0".repeat(32)));
+        let shared = Arc::clone(connector.shared());
+        let (tx, mut rx) = mpsc::channel(16);
+        shared.set_sink(Some(tx));
+
+        let set = tl::enums::messages::StickerSet::NotModified;
+        let raw_updates = vec![
+            tl::enums::Update::StickerSets(tl::types::UpdateStickerSets {
+                masks: false,
+                emojis: false,
+            }),
+            tl::enums::Update::NewStickerSet(tl::types::UpdateNewStickerSet { stickerset: set }),
+            tl::enums::Update::StickerSetsOrder(tl::types::UpdateStickerSetsOrder {
+                masks: false,
+                emojis: false,
+                order: vec![1, 2],
+            }),
+            tl::enums::Update::RecentStickers,
+            tl::enums::Update::FavedStickers,
+        ];
+
+        for update in &raw_updates {
+            handle_raw(&shared, update).await;
+        }
+
+        let mut received = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            received.push(event);
+        }
+        assert_eq!(
+            received,
+            vec![ConnectorEvent::StickersChanged; raw_updates.len()]
+        );
     }
 }

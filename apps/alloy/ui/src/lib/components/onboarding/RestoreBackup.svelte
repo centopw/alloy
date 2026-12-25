@@ -122,8 +122,6 @@
     margin: 0;
     font-size: var(--alloy-typography-size-xs);
     font-weight: var(--alloy-typography-weight-semibold);
-    letter-spacing: var(--alloy-letter-spacing-caps, 0.08em);
-    text-transform: uppercase;
     color: var(--alloy-color-accent-primary);
   }
   h3 {

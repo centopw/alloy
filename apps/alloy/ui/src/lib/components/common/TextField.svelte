@@ -55,9 +55,9 @@
     width: 100%;
     height: var(--alloy-layout-control-height);
     padding: 0 var(--alloy-spacing-scale-3);
-    border: 1px solid var(--alloy-color-border-prominent);
+    border: 1px solid transparent;
     border-radius: var(--alloy-radii-md);
-    background: var(--alloy-color-surface-elevated);
+    background: var(--alloy-field-surface);
     color: var(--alloy-color-text-primary);
     font-family: var(--alloy-typography-font-family-sans);
     font-size: var(--alloy-typography-size-sm);
@@ -65,12 +65,14 @@
     appearance: none;
     -webkit-appearance: none;
     outline: none;
-    transition: border-color var(--alloy-motion-duration-fast) ease;
+    transition:
+      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      border-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent);
   }
 
   @media (hover: hover) {
     .text-field:not(:disabled):not(:focus):not(.invalid):not([aria-invalid='true']):hover {
-      border-color: var(--alloy-color-accent-primary);
+      background: var(--alloy-color-surface-hover);
     }
   }
 
@@ -80,8 +82,7 @@
 
   .text-field:focus-visible {
     outline: 2px solid var(--alloy-color-accent-primary);
-    outline-offset: 1px;
-    border-color: var(--alloy-color-accent-primary);
+    outline-offset: 0;
   }
 
   .text-field:disabled {

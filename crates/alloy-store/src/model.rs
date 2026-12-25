@@ -182,6 +182,8 @@ pub struct ChatRecord {
     /// Whether this chat is a forum container whose topics are its conversations.
     #[serde(default)]
     pub is_forum: bool,
+    #[serde(default)]
+    pub stickers_as_photos: bool,
 }
 
 /// Remote chat fields that sync may refresh. User-owned flags (pin, archive, draft, ...) are never
@@ -199,6 +201,7 @@ pub struct ChatUpsert {
     pub parent_remote_chat_id: Option<String>,
     /// Whether this chat is a forum container.
     pub is_forum: bool,
+    pub stickers_as_photos: bool,
 }
 
 /// User-owned chat state. `None` keeps the stored value; `Some(None)` clears a nullable column.
@@ -297,6 +300,7 @@ pub struct MediaRecord {
     pub thumbnail_mime: Option<String>,
     /// The cached thumbnail file, separate from `local_path`.
     pub thumbnail_path: Option<String>,
+    pub catalogue_sticker_id: Option<String>,
 }
 
 /// Metadata a connector reports for a `MediaRef`. `insert_media` dedupes on
@@ -313,6 +317,7 @@ pub struct NewMedia {
     pub file_name: Option<String>,
     pub thumbnail_ref: Option<String>,
     pub thumbnail_mime: Option<String>,
+    pub catalogue_sticker_id: Option<String>,
 }
 
 /// One chat whose archived media is still stored behind a plain HTTP(S) reference.
@@ -508,6 +513,71 @@ pub(crate) fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or_default()
+}
+
+text_enum!(StickerFormat { Static => "static", Lottie => "lottie", Video => "video" });
+text_enum!(StickerPackKind { TelegramSet => "telegram_set", TelegramFavourites => "telegram_favourites", TelegramRecent => "telegram_recent", Saved => "saved" });
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StickerRecord {
+    pub sticker_id: String,
+    pub pack_id: String,
+    pub position: i64,
+    pub remote_id: Option<String>,
+    pub emoji: Option<String>,
+    pub format: StickerFormat,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub native_ref: Option<String>,
+    pub native_account_id: Option<String>,
+    pub catalogue_id: Option<String>,
+    pub media_id: Option<String>,
+    pub file_path: Option<String>,
+    pub animated_path: Option<String>,
+    pub still_path: Option<String>,
+    pub created_at: i64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StickerPackRecord {
+    pub pack_id: String,
+    pub account_id: Option<String>,
+    pub kind: StickerPackKind,
+    pub remote_set_id: Option<String>,
+    pub short_name: Option<String>,
+    pub title: String,
+    pub position: i64,
+    pub remote_hash: Option<String>,
+    pub stickers: Vec<StickerRecord>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPackSticker {
+    pub remote_id: String,
+    pub native_ref: String,
+    pub media_id: Option<String>,
+    pub emoji: Option<String>,
+    pub format: StickerFormat,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewStickerPack {
+    pub kind: StickerPackKind,
+    pub remote_set_id: Option<String>,
+    pub short_name: Option<String>,
+    pub title: String,
+    pub position: i64,
+    pub remote_hash: Option<String>,
+    pub stickers: Vec<NewPackSticker>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSavedSticker {
+    pub native_ref: Option<String>,
+    pub native_account_id: Option<String>,
+    pub catalogue_id: Option<String>,
+    pub file_path: String,
+    pub emoji: Option<String>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub format: StickerFormat,
 }
 
 #[cfg(test)]

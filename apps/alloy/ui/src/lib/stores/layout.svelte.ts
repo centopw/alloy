@@ -3,10 +3,11 @@
  * limits on every write and on every load, so a stale or hand-edited value cannot break the layout.
  */
 
-export const LAYOUT_STORAGE_KEY = 'alloy.layout.v1';
+export const LEGACY_LAYOUT_STORAGE_KEY = 'alloy.layout.v1';
+export const LAYOUT_STORAGE_KEY = 'alloy.layout.v2';
 
 export const LAYOUT_LIMITS = {
-  sidebarWidth: { min: 200, max: 320, default: 240 },
+  sidebarWidth: { min: 280, max: 440, default: 348 },
   detailsWidth: { min: 320, max: 420, default: 380 },
 } as const;
 
@@ -72,37 +73,62 @@ export class LayoutStore {
     this.sidebarCollapsed = false;
     try {
       this.#storage?.removeItem(LAYOUT_STORAGE_KEY);
+      this.#storage?.removeItem(LEGACY_LAYOUT_STORAGE_KEY);
     } catch (err) {
       console.warn('[layout] could not clear stored layout', err);
     }
   }
 
   #load(): void {
-    const raw = this.#read();
-    if (raw === null) return;
+    const raw = this.#read(LAYOUT_STORAGE_KEY);
+    if (raw !== null) {
+      const data = this.#parse(raw);
+      if (!data) return;
+      this.sidebarWidth = clampLayoutWidth(
+        'sidebarWidth',
+        typeof data.sidebarWidth === 'number' ? data.sidebarWidth : Number.NaN,
+      );
+      this.detailsWidth = clampLayoutWidth(
+        'detailsWidth',
+        typeof data.detailsWidth === 'number' ? data.detailsWidth : Number.NaN,
+      );
+      this.sidebarCollapsed = data.sidebarCollapsed === true;
+      return;
+    }
+
+    // Carry over detailsWidth and sidebarCollapsed from v1 while upgrading the old narrow chat
+    // list width to the Copper Fluent default.
+    const legacyRaw = this.#read(LEGACY_LAYOUT_STORAGE_KEY);
+    if (legacyRaw === null) return;
+    const legacy = this.#parse(legacyRaw);
+    if (!legacy) return;
+    this.sidebarWidth = LAYOUT_LIMITS.sidebarWidth.default;
+    this.detailsWidth = clampLayoutWidth(
+      'detailsWidth',
+      typeof legacy.detailsWidth === 'number' ? legacy.detailsWidth : Number.NaN,
+    );
+    this.sidebarCollapsed = legacy.sidebarCollapsed === true;
+    this.#write();
+  }
+
+  #parse(raw: string): Partial<Record<LayoutKey | 'sidebarCollapsed', unknown>> | null {
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
     } catch {
       console.warn('[layout] ignoring corrupt stored layout');
-      return;
+      return null;
     }
-    if (typeof parsed !== 'object' || parsed === null) return;
-    const data = parsed as Partial<Record<LayoutKey | 'sidebarCollapsed', unknown>>;
-    this.sidebarWidth = clampLayoutWidth(
-      'sidebarWidth',
-      typeof data.sidebarWidth === 'number' ? data.sidebarWidth : Number.NaN,
-    );
-    this.detailsWidth = clampLayoutWidth(
-      'detailsWidth',
-      typeof data.detailsWidth === 'number' ? data.detailsWidth : Number.NaN,
-    );
-    this.sidebarCollapsed = data.sidebarCollapsed === true;
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      console.warn('[layout] ignoring corrupt stored layout');
+      return null;
+    }
+    return parsed as Partial<Record<LayoutKey | 'sidebarCollapsed', unknown>>;
   }
 
-  #read(): string | null {
+  #read(key: string): string | null {
     try {
-      return this.#storage?.getItem(LAYOUT_STORAGE_KEY) ?? null;
+      return this.#storage?.getItem(key) ?? null;
     } catch (err) {
       console.warn('[layout] could not read stored layout', err);
       return null;

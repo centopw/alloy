@@ -16,6 +16,7 @@
     tooltip?: string;
     title?: string;
     shortcut?: string;
+    pressed?: boolean;
     disabled?: boolean;
     type?: 'button' | 'submit' | 'reset';
     el?: HTMLButtonElement | null;
@@ -33,6 +34,7 @@
     tooltip,
     title,
     shortcut,
+    pressed,
     disabled = false,
     type = 'button',
     el = $bindable(null),
@@ -54,6 +56,7 @@
   {type}
   {disabled}
   aria-label={ariaLabel}
+  aria-pressed={pressed}
   {title}
   data-tooltip={tooltip}
   data-shortcut={shortcut}
@@ -77,19 +80,19 @@
     cursor: pointer;
     touch-action: manipulation;
     transition:
-      background-color var(--alloy-motion-duration-fast, 150ms) var(--alloy-motion-easing-ease, ease),
-      color var(--alloy-motion-duration-fast, 150ms) var(--alloy-motion-easing-ease, ease),
-      transform var(--alloy-motion-duration-instant, 75ms) var(--alloy-motion-easing-ease, ease);
+      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      transform var(--alloy-motion-duration-instant) var(--alloy-motion-easing-fluent);
   }
 
   .size-sm {
-    width: 28px;
-    height: 28px;
+    width: var(--alloy-layout-control-height-sm);
+    height: var(--alloy-layout-control-height-sm);
   }
 
   .size-md {
-    width: 32px;
-    height: 32px;
+    width: var(--alloy-layout-control-height);
+    height: var(--alloy-layout-control-height);
   }
 
   .size-lg {
@@ -97,6 +100,7 @@
     height: 40px;
   }
 
+  /* Copper Fluent soft square (12px radius via --alloy-radii-md). */
   .shape-rounded {
     border-radius: var(--alloy-radii-md);
   }
@@ -106,8 +110,7 @@
   }
 
   .variant-surface {
-    border: 1px solid var(--alloy-color-border-hairline);
-    background: var(--alloy-color-surface-elevated);
+    background: var(--alloy-field-surface);
     color: var(--alloy-color-text-primary);
   }
 
@@ -122,7 +125,7 @@
 
   @media (hover: hover) {
     .variant-ghost:not(:disabled):hover {
-      background: var(--alloy-color-surface-subtle);
+      background: var(--alloy-field-surface);
       color: var(--alloy-color-text-primary);
     }
 
@@ -131,18 +134,21 @@
     }
 
     .variant-danger:not(:disabled):hover {
-      background: var(--alloy-color-surface-subtle);
+      background: var(--alloy-field-surface);
       color: var(--alloy-color-status-error);
     }
   }
 
-  .alloy-icon-button:active:not(:disabled) {
-    background: var(--alloy-color-surface-hover);
+  .alloy-icon-button:not(:disabled):where(:active, [aria-pressed='true']) {
+    background: var(--alloy-nav-active-surface);
     color: var(--alloy-color-text-primary);
+  }
+
+  .alloy-icon-button:active:not(:disabled) {
     transform: scale(0.95);
   }
 
-  .variant-danger:active:not(:disabled) {
+  .variant-danger:not(:disabled):where(:active, [aria-pressed='true']) {
     color: var(--alloy-color-status-error);
   }
 

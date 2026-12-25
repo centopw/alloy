@@ -378,6 +378,7 @@ async fn emit_connection_then_chat(
     connector
         .emit_event(ConnectorEvent::ChatUpserted {
             chat: RemoteChat {
+                stickers_as_photos: false,
                 remote_chat_id: remote_chat_id.to_string(),
                 kind: alloy_connector::ChatKind::Direct,
                 title: remote_chat_id.to_string(),
@@ -504,6 +505,7 @@ async fn stopping_an_account_waits_for_its_tasks_to_end() {
     let chat_id = h
         .store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: record.account_id.clone(),
             remote_chat_id: "remote-chat-1".to_string(),
             kind: ChatKind::Direct,

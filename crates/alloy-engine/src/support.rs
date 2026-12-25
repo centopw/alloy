@@ -123,6 +123,11 @@ pub struct OutboxAttachment {
     pub duration_ms: Option<u32>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboxSticker {
+    pub sticker_id: String,
+}
+
 /// Everything needed to create one outgoing message: what the local echo shows, what the network
 /// receives, and the optional attachment whose bytes the connector uploads.
 #[derive(Debug, Clone)]
@@ -137,6 +142,8 @@ pub struct OutgoingDraft {
     pub reply_to: Option<EventId>,
     pub txn_id: Option<String>,
     pub attachment: Option<OutboxAttachment>,
+    pub sticker: Option<OutboxSticker>,
+    pub media_id: Option<String>,
 }
 
 impl OutgoingDraft {
@@ -149,6 +156,8 @@ impl OutgoingDraft {
             reply_to: None,
             txn_id: None,
             attachment: None,
+            sticker: None,
+            media_id: None,
         }
     }
 }
@@ -191,7 +200,7 @@ pub async fn queue_message(
             body: draft.body.clone(),
             formatted: None,
             reply_to_message_id: draft.reply_to.as_ref().map(|event_id| event_id.0.clone()),
-            media_id: None,
+            media_id: draft.media_id,
             send_state: Some(SendState::Queued),
             extra: None,
         })
@@ -213,6 +222,7 @@ pub async fn queue_message(
         "body": draft.send_body,
         "reply_to_local": draft.reply_to.as_ref().map(|event_id| event_id.0.clone()),
         "attachment": draft.attachment,
+        "sticker": draft.sticker,
     });
     let queued = ctx
         .store

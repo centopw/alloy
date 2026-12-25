@@ -15,6 +15,7 @@ function room(
     kind: 'group',
     is_direct: false,
     unread_notifications: { highlight_count: 0, notification_count: p.unread ?? 0 },
+    stickers_as_photos: false,
     latest_event:
       p.ts === undefined ? null : { sender: 'user-a', timestamp_millis: p.ts, body: '' },
     last_activity_millis: p.activity ?? null,

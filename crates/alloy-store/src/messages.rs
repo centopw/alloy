@@ -156,6 +156,41 @@ impl Store {
         .await
     }
 
+    /// A late receipt can only lower the counters. Count and clamp under the same writer lock.
+    pub async fn mark_read_through(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+    ) -> Result<(), StoreError> {
+        let chat_id = chat_id.to_owned();
+        let message_id = message_id.to_owned();
+        self.with_conn(move |conn| {
+            let tx = conn.transaction()?;
+            let sent_at: i64 = tx.query_row(
+                "SELECT sent_at FROM messages WHERE chat_id = ?1 AND message_id = ?2",
+                rusqlite::params![chat_id, message_id],
+                |row| row.get(0),
+            )?;
+            let remaining: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM messages
+                 WHERE chat_id = ?1 AND is_own = 0 AND deleted_at IS NULL
+                   AND (sent_at, message_id) > (?2, ?3)",
+                rusqlite::params![chat_id, sent_at, message_id],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "UPDATE chats SET unread_count = MIN(unread_count, ?2),
+                    mention_count = MIN(mention_count, ?2),
+                    is_marked_unread = CASE WHEN ?2 = 0 THEN 0 ELSE is_marked_unread END
+                 WHERE chat_id = ?1",
+                rusqlite::params![chat_id, remaining],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn set_reaction(
         &self,
         message_id: &str,
@@ -408,7 +443,7 @@ impl Store {
                              sent_at = COALESCE(?4, sent_at, ?5),
                              body = COALESCE(NULLIF(body, ''), ?6),
                              formatted = COALESCE(formatted, ?7),
-                             media_id = COALESCE(media_id, ?8)
+                             media_id = COALESCE(?8, media_id)
                          WHERE message_id = ?1",
                         rusqlite::params![
                             &message_id,
@@ -741,11 +776,12 @@ pub(crate) fn update_message(
              is_own = ?5,
              sent_at = ?6,
              edited_at = COALESCE(?7, edited_at),
-             kind = ?8,
-             body = ?9,
+             kind = CASE WHEN is_own AND media_id IS NOT NULL AND ?12 IS NULL THEN kind ELSE ?8 END,
+             body = CASE WHEN is_own AND media_id IS NOT NULL AND ?9 IS NULL
+                         THEN COALESCE(NULLIF(?9, ''), body) ELSE ?9 END,
              formatted = ?10,
-             reply_to_message_id = ?11,
-             media_id = ?12,
+             reply_to_message_id = COALESCE(?11, reply_to_message_id),
+             media_id = CASE WHEN is_own THEN COALESCE(?12, media_id) ELSE ?12 END,
              send_state = COALESCE(?13, send_state),
              extra = COALESCE(?14, extra)
          WHERE message_id = ?1",

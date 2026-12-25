@@ -29,23 +29,23 @@
 
 /* shadcn-svelte's variable contract, aliased onto alloy-theme tokens. */
 :root {
-  /* ADR 0023: brand radii are 6px small, 10px control, 16px card; shadcn's base radius is the
+  /* Copper Fluent: 4-step radii 6px small, 12px control, 20px card; shadcn's base radius is the
      control radius. */
   --radius: var(--alloy-radii-md);
 
-  --background: var(--alloy-color-surface-canvas);
+  --background: var(--alloy-shell-canvas);
   --foreground: var(--alloy-color-text-primary);
 
-  --card: var(--alloy-color-surface-panel);
+  --card: var(--alloy-card-surface);
   --card-foreground: var(--alloy-color-text-primary);
   --popover: var(--alloy-color-surface-elevated);
   --popover-foreground: var(--alloy-color-text-primary);
 
-  --primary: var(--alloy-color-accent-fill);
-  --primary-foreground: var(--alloy-color-text-on-accent);
-  --secondary: var(--alloy-color-surface-subtle);
+  --primary: var(--alloy-primary-fill);
+  --primary-foreground: var(--alloy-primary-text);
+  --secondary: var(--alloy-field-surface);
   --secondary-foreground: var(--alloy-color-text-primary);
-  --muted: var(--alloy-color-surface-subtle);
+  --muted: var(--alloy-field-surface);
   --muted-foreground: var(--alloy-color-text-secondary);
   --accent: var(--alloy-color-surface-hover);
   --accent-foreground: var(--alloy-color-text-primary);
@@ -63,10 +63,10 @@
   --chart-4: var(--alloy-color-user-4);
   --chart-5: var(--alloy-color-user-5);
 
-  --sidebar: var(--alloy-color-surface-panel);
+  --sidebar: var(--alloy-card-surface);
   --sidebar-foreground: var(--alloy-color-text-primary);
-  --sidebar-primary: var(--alloy-color-accent-fill);
-  --sidebar-primary-foreground: var(--alloy-color-text-on-accent);
+  --sidebar-primary: var(--alloy-selected-surface);
+  --sidebar-primary-foreground: var(--alloy-selected-text);
   --sidebar-accent: var(--alloy-color-surface-hover);
   --sidebar-accent-foreground: var(--alloy-color-text-primary);
   --sidebar-border: var(--alloy-color-border-subtle);

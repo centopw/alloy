@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.8.0 (pre-release)
+
+### Added
+- **A navigation rail on desktop.** The left edge now holds your views (All, Unread, Direct, Groups, Archive), your networks and your tags, with Theme and Settings at the bottom. Networks and tags combine with a view, so "Unread" plus "Telegram" shows only unread Telegram chats. Active filters appear as chips above the chat list, and each can be removed on its own. Right-click a tag to rename, recolour, move or delete it.
+- **A useful start screen.** With no chat open, Alloy shows the chats waiting for you, unfinished drafts and the state of your connected accounts.
+- **Light, Dark or System** is now one switch in Settings > Appearance.
+
+### Changed
+- **A new look.** The chat list, conversation, message field and details are separate rounded cards on a quiet background. Copper marks the selected chat, your own messages and unread counts; each screen keeps one filled button. All 12 themes stay and use the new layout.
+- **Chat details are grouped into cards** for the chat itself, shared media, files and members.
+- **Settings fill the window beside the rail.** Choosing a view or filter in the rail returns you to your chats.
+- **Phones** show networks and tags in one row above the chat list, with Chats, Settings and Theme at the bottom.
+- **The chat list starts a little wider.** Alloy resets its width once; the width of chat details is kept.
+
+### Fixed
+- **The newest message stays in view** when you open chat details or resize the window. When you have scrolled up, your place is kept.
+- **Letters are no longer cut off at the bottom** in pinned messages, reply quotes and sender names, including Vietnamese text.
+- **Easier to read and to use from the keyboard.** Text on your own messages, unread times and hovered cards is legible in every theme, menus show which item has focus, and Tab no longer reaches controls hidden behind Settings.
+
+## 0.7.1 (pre-release)
+
+### Fixed
+- Preserve pasted image previews and captions after queued uploads finish, including files without a declared MIME type.
+- Keep chat position and unread state consistent when reopening rooms or reading an individual message.
+- Render plain links safely and retain accessible names for attachment and reaction controls.
+
+## 0.7.0 (pre-release)
+
+### Added
+- **Send stickers on Telegram and Messenger.** The smiley in the message field opens a panel beside the chat, where chat info opens, with Emoji and Stickers tabs. Stickers shows your Telegram sticker packs, Telegram favourites, a Recent row shared by all your accounts, and a Saved pack that lives on this device. Search by emoji. On phones the panel opens as a sheet from the bottom. Opening chat info closes it, and the other way round.
+- **Your Telegram packs come with you.** Alloy syncs the packs installed on each Telegram account, with favourites and recents, and checks for changes cheaply when nothing has changed. A sticker from one Telegram account's pack can be sent from another account and keeps its animation.
+- **Save a sticker from a message, or import your own.** Right-click a sticker in a chat and choose Save sticker to add it to Saved. The + at the end of the pack strip imports a PNG, WebP or JPEG as a sticker. Saved and imported stickers are your data: they stay in Alloy's data folder even when the media cache is cleared.
+- **Animated stickers reach Messenger.** Messenger's encrypted chats accept animated WebP stickers, so Alloy converts a Telegram animated or video sticker once, keeps the result and reuses it. On macOS a video sticker goes as a still image, because the system's web engine loses its transparency; the panel says so the first time.
+- **Plain Messenger chats get photos.** Messenger accepts only its own catalogue stickers in unencrypted chats and groups, so other stickers arrive there as photos. The panel tells you before you send.
+
+### Changed
+- **The sticker panel stays light with large libraries.** Only the stickers on screen are drawn, and only the one you point at or focus animates. A library of 200 packs opens and searches without slowing the window.
+- **A new database migration (0010)** adds sticker packs, the Saved pack and the Recent list, and marks which Messenger chats turn stickers into photos. It runs once on first start and does not change existing data.
+
+### Security
+- **Vite 8.4.4** for the development server's remote-code advisory (GHSA-p4f5-76q4-ffq7). It affects only `pnpm dev`, not the app you install.
+
+## 0.6.9 (pre-release)
+
+### Fixed
+- **Alloy no longer grows to gigabytes of memory.** The webview kept every video sticker, video and voice note it had played, even after you scrolled past it, at about 7 MB each. A day in sticker-heavy chats reached 5.7 GB. Each player is now released as soon as it leaves the screen, so memory stays near what is on screen. Measured in the same WebKit engine: scrolling past 900 video stickers with a video and a voice note used 4 GB before and 35 MB after.
+- **Photos use far less memory.** Messenger photos from encrypted chats had no preview, so a small tile loaded the full photo. Alloy now makes a preview of at most 800 px when the network gives none or a too-large one. Telegram profile pictures load at the small size.
+- **Sent messages no longer stay on "Sending".** After you reopened a chat, a message you sent could stay on "Sending" while another message in the list was overwritten with its copy. Reactions, edits and deletes could hit the wrong message too.
+- **Line breaks in formatted messages are kept.** A message with a mention, link or bold text was shown on one line.
+- **Older encrypted Messenger chats lose their "username" title.** Chats stored before 0.6.8 are named from your contacts when Alloy starts.
+
+## 0.6.8 (pre-release)
+
+### Added
+- **An expanded editor for long messages.** The Expand button in the message field opens a large editor over the conversation. It edits the same draft, with the formatting toolbar (lists, indent, outdent, bold, quote and the rest). X or Esc closes it and keeps the text. On phones it is a full-screen sheet.
+- **Animated stickers play.** Telegram's animated (.tgs) stickers play through a lazily loaded player, and video (.webm) stickers loop silently. A sticker that cannot play shows its still preview. Reduced motion pauses them.
+- **Telegram @username mentions stand out and open the person's card.** A mention of a chat member is highlighted in their name colour, in messages and in reply quotes, and clicking it opens the same profile card as their avatar.
+
+### Changed
+- **The message field sits below the chat, at full width.** The rounded chat card now frames only the conversation. The message field sits under it on the window background, exactly as wide as the card, with no box. A thin underline shows while you type. Forum topics work the same way. Phones stay edge to edge.
+- **Tab indents any line.** Tab indents the line or selection in the message field, list item or plain text, and Shift+Tab outdents, without leaving the field. Tab still leaves an empty field, and Esc then Tab leaves a filled one.
+- **Motion.** The sidebar slides between the full list and the avatar rail, the message field's underline grows in on focus and fades on blur, and the expanded editor opens and closes with a short reveal. Reduced motion turns all of it off.
+- **Reply quotes are compact.** A quoted reply is a coloured bar, the sender's name and one line, only as wide as it needs, in messages and above the message field.
+- **Messenger uses its own blue.** Messenger's mark and labels change from salmon to Facebook Blue (#0866FF), the colour of Meta's Messenger icon since February 2025, with a text shade that stays readable in every theme. Telegram's colour is unchanged.
+- **A quieter focus outline.** The message list and the chat pane show a thin grey outline when focused, instead of a thick copper frame.
+
+### Fixed
+- **Encrypted Messenger chats no longer say "username".** Messenger sends "username" as the name of people seen only in encrypted chats, so 0.6.7's fix had no name to use. Alloy now treats it as no name and looks the person up once per session, one lookup at a time, and stops looking if Messenger rate-limits it.
+- **Telegram usernames are stored.** A new database migration (0009) adds each member's username, so mentions can be matched to people. It runs once on first start and does not change existing data.
+
 ## 0.6.7 (pre-release)
 
 ### Fixed

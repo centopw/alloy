@@ -30,6 +30,7 @@ pub mod projection;
 pub mod registry;
 pub mod router;
 pub mod sink;
+pub mod stickers;
 pub mod support;
 pub mod sweep;
 pub mod sync;

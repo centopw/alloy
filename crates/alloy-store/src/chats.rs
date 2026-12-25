@@ -19,12 +19,13 @@ impl Store {
             let chat_id: String = tx.query_row(
                 "INSERT INTO chats
                      (chat_id, account_id, remote_chat_id, kind, title, avatar_media_id,
-                      last_message_id, last_activity_at, parent_remote_chat_id, is_forum)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                      last_message_id, last_activity_at, parent_remote_chat_id, is_forum, stickers_as_photos)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT (account_id, remote_chat_id) DO UPDATE SET
                      kind = excluded.kind,
                      parent_remote_chat_id = COALESCE(excluded.parent_remote_chat_id, chats.parent_remote_chat_id),
                      is_forum = excluded.is_forum OR chats.is_forum,
+                     stickers_as_photos = excluded.stickers_as_photos,
                      title = COALESCE(excluded.title, chats.title),
                      avatar_media_id = COALESCE(excluded.avatar_media_id, chats.avatar_media_id),
                      last_message_id = COALESCE(excluded.last_message_id, chats.last_message_id),
@@ -46,7 +47,8 @@ impl Store {
                     chat.last_message_id,
                     chat.last_activity_at,
                     chat.parent_remote_chat_id,
-                    chat.is_forum
+                    chat.is_forum,
+                    chat.stickers_as_photos
                 ],
                 |row| row.get(0),
             )?;

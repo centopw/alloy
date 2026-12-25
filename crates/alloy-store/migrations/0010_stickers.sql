@@ -1,0 +1,5 @@
+CREATE TABLE sticker_packs (pack_id TEXT PRIMARY KEY, account_id TEXT REFERENCES accounts ON DELETE CASCADE, kind TEXT NOT NULL CHECK(kind IN ('telegram_set','telegram_favourites','telegram_recent','saved')), remote_set_id TEXT, short_name TEXT, title TEXT NOT NULL, position INTEGER NOT NULL, remote_hash TEXT, UNIQUE(account_id,kind,remote_set_id));
+CREATE TABLE stickers (sticker_id TEXT PRIMARY KEY, pack_id TEXT NOT NULL REFERENCES sticker_packs ON DELETE CASCADE, position INTEGER NOT NULL, remote_id TEXT, emoji TEXT, format TEXT CHECK(format IN ('static','lottie','video')), width INTEGER, height INTEGER, native_ref TEXT, native_account_id TEXT REFERENCES accounts ON DELETE SET NULL, catalogue_id TEXT, media_id TEXT, file_path TEXT, animated_path TEXT, still_path TEXT, created_at INTEGER NOT NULL);
+CREATE TABLE sticker_recent (sticker_id TEXT PRIMARY KEY REFERENCES stickers ON DELETE CASCADE, used_at INTEGER NOT NULL);
+ALTER TABLE chats ADD COLUMN stickers_as_photos INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE media ADD COLUMN catalogue_sticker_id TEXT;

@@ -54,6 +54,7 @@ struct SendPayload {
     /// the parent may still be on its way out when the user replies to it.
     reply_to_local: Option<String>,
     attachment: Option<OutboxAttachment>,
+    sticker: Option<crate::support::OutboxSticker>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -207,6 +208,18 @@ pub async fn run(ctx: EngineContext, runtime: Arc<AccountRuntime>) {
         if batch_full {
             continue;
         }
+        // A row scheduled earlier may not have been due yet when this batch's wake fired; ask the
+        // store for the earliest pending retry so it is never forgotten until the idle recheck.
+        match ctx.store.next_pending_outbox_at(&runtime.account_id).await {
+            Ok(Some(next)) => {
+                let wake = instant_at(next);
+                next_wake = Some(next_wake.map_or(wake, |scheduled| scheduled.min(wake)));
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(account = %runtime.account_id, error = %err, "cannot read the next outbox retry time");
+            }
+        }
 
         match next_wake.take() {
             Some(wake) => {
@@ -321,7 +334,31 @@ async fn send(
         None => None,
     };
 
+    let sticker = if let Some(queued) = payload.sticker {
+        let record = ctx
+            .store
+            .get_sticker(&queued.sticker_id)
+            .await
+            .map_err(store_failure)?
+            .ok_or_else(|| fatal("the queued sticker was removed"))?;
+        Some(
+            crate::stickers::outgoing_sticker(ctx, &record, &runtime.account_id)
+                .await
+                .map_err(|err| match err.code.as_str() {
+                    "network_error" | "unavailable" | "rate_limited" => retry_in(
+                        &ConnectorError::Network {
+                            message: err.message,
+                        },
+                        item.attempts,
+                    ),
+                    _ => fatal(err.message),
+                })?,
+        )
+    } else {
+        None
+    };
     let outgoing = OutgoingMessage {
+        sticker,
         txn_id: item.txn_id.clone(),
         remote_chat_id: remote_chat_id.to_string(),
         body: payload.body,

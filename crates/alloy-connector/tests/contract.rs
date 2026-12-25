@@ -38,6 +38,7 @@ fn direct_chat() -> RemoteChat {
         is_muted: false,
         parent_remote_chat_id: None,
         is_forum: false,
+        stickers_as_photos: false,
     }
 }
 
@@ -61,6 +62,7 @@ fn text_message() -> RemoteMessage {
         formatted: Some("<b>look</b>".to_string()),
         reply_to_remote_msg_id: None,
         media: Some(MediaRef {
+            catalogue_sticker_id: None,
             remote_ref: "remote-ref".to_string(),
             mime: "image/png".to_string(),
             size_bytes: Some(1024),
@@ -115,6 +117,7 @@ fn outgoing(txn_id: &str) -> OutgoingMessage {
         formatted: None,
         reply_to: None,
         attachment: None,
+        sticker: None,
     }
 }
 
@@ -164,6 +167,7 @@ fn media_ref_thumbnail_is_additive_and_nested() {
     assert_eq!(old.thumbnail, None);
 
     let full = MediaRef {
+        catalogue_sticker_id: None,
         remote_ref: "photo-1".to_string(),
         mime: "image/jpeg".to_string(),
         size_bytes: Some(2048),
@@ -172,6 +176,7 @@ fn media_ref_thumbnail_is_additive_and_nested() {
         duration_ms: None,
         file_name: Some("photo.jpg".to_string()),
         thumbnail: Some(Box::new(MediaRef {
+            catalogue_sticker_id: None,
             remote_ref: "photo-1:thumb:bytes=0-1024".to_string(),
             mime: "image/jpeg".to_string(),
             size_bytes: Some(1024),
@@ -225,6 +230,9 @@ fn every_frame_variant_round_trips() {
             error: Some(ConnectorError::RateLimited {
                 retry_after_ms: 1500,
             }),
+        },
+        Frame::Event {
+            event: ConnectorEvent::StickersChanged,
         },
         Frame::Event {
             event: ConnectorEvent::Connection {
@@ -1259,6 +1267,7 @@ async fn react_emits_events_and_enforces_the_per_user_limit() {
 async fn fetch_media_writes_the_requested_file() {
     let connector = logged_in().await;
     let media = MediaRef {
+        catalogue_sticker_id: None,
         remote_ref: "remote-ref".to_string(),
         mime: "image/png".to_string(),
         size_bytes: None,
@@ -1365,6 +1374,7 @@ async fn send_to_a_topic_echoes_the_topic_id() {
     next_event(&mut events).await;
 
     let message = OutgoingMessage {
+        sticker: None,
         remote_chat_id: FAKE_TOPIC_GENERAL.to_string(),
         ..outgoing("txn-topic")
     };
@@ -1385,4 +1395,72 @@ async fn send_to_a_topic_echoes_the_topic_id() {
         .await
         .unwrap();
     assert_eq!(history.items[0].remote_msg_id, ack.remote_msg_id);
+}
+
+#[test]
+fn outgoing_message_without_sticker_still_parses() {
+    let message: OutgoingMessage =
+        serde_json::from_str(r#"{"txn_id":"1","remote_chat_id":"2"}"#).unwrap();
+    assert_eq!(message.sticker, None);
+}
+
+#[test]
+fn remote_chat_without_flag_defaults_false() {
+    let chat: RemoteChat = serde_json::from_value(serde_json::json!({
+        "remote_chat_id":"1","title":"Copper","kind":"group","last_activity_at":0,
+        "unread_count":0,"is_pinned":false,"is_archived":false,"is_muted":false
+    }))
+    .unwrap();
+    assert!(!chat.stickers_as_photos);
+}
+
+#[test]
+fn media_ref_without_catalogue_id_parses() {
+    let media: MediaRef =
+        serde_json::from_str(r#"{"remote_ref":"1","mime":"image/webp"}"#).unwrap();
+    assert_eq!(media.catalogue_sticker_id, None);
+}
+
+#[tokio::test]
+async fn fake_connector_returns_empty_library() {
+    assert!(
+        FakeConnector::new()
+            .sticker_library()
+            .await
+            .unwrap()
+            .packs
+            .is_empty()
+    );
+}
+
+#[test]
+fn sidecar_omits_empty_sticker_fields() {
+    use alloy_connector::{OutgoingSticker, StickerLibrary};
+    use serde_json::json;
+    let Frame::Event{event:ConnectorEvent::ChatUpserted{chat}}=decode_frame(r#"{"type":"event","event":{"type":"chat_upserted","chat":{"remote_chat_id":"1","kind":"group","title":"Copper","last_activity_at":0,"unread_count":0,"is_pinned":false,"is_archived":false,"is_muted":false}}}"#).unwrap() else {panic!("expected chat")};
+    assert!(!chat.stickers_as_photos);
+    let Frame::Event{event:ConnectorEvent::Message{message}}=decode_frame(r#"{"type":"event","event":{"type":"message","message":{"remote_chat_id":"1","remote_msg_id":"2","sender_remote_id":"3","is_own":false,"sent_at":1,"kind":"sticker","media":{"remote_ref":"4","mime":"image/webp"}}}}"#).unwrap() else {panic!("expected message")};
+    assert_eq!(message.media.unwrap().catalogue_sticker_id, None);
+    let outgoing: OutgoingSticker = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(outgoing.native_ref, None);
+    for result in [
+        json!({}),
+        json!({"packs":[{"kind":"set","title":"Empty"},{"kind":"recent","title":"Recent","stickers":[{"remote_id":"1","remote_ref":"2","media":{"remote_ref":"2","mime":"image/webp"},"format":"static"}]}]}),
+    ] {
+        let wire = json!({"type":"response","id":1,"result":result});
+        let Frame::Response {
+            result: Some(value),
+            ..
+        } = decode_frame(&wire.to_string()).unwrap()
+        else {
+            panic!("expected response")
+        };
+        let library: StickerLibrary = serde_json::from_value(value).unwrap();
+        if result.get("packs").is_none() {
+            assert!(library.packs.is_empty());
+        } else {
+            assert!(library.packs[0].stickers.is_empty());
+            assert_eq!(library.packs[1].stickers[0].emoji, None);
+        }
+    }
 }

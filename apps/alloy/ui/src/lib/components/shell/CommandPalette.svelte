@@ -288,9 +288,10 @@
     flex-direction: column;
     width: min(520px, 92vw);
     max-height: 82dvh;
-    background: var(--alloy-color-surface-elevated);
-    border: 1px solid var(--alloy-color-border-hairline);
-    border-radius: var(--alloy-radii-xl);
+    /* Tier 3 floating layer: the card surface keeps a hairline rim and the only drop shadow. */
+    background: var(--alloy-card-surface);
+    border: 1px solid var(--alloy-color-border-floating, var(--alloy-color-border-subtle));
+    border-radius: var(--alloy-card-radius);
     box-shadow: var(--alloy-elevation-lg);
     overflow: hidden;
   }
@@ -300,7 +301,7 @@
     flex-shrink: 0;
     gap: var(--alloy-spacing-scale-2);
     padding-left: var(--alloy-layout-gutter);
-    border-bottom: 1px solid var(--alloy-color-border-hairline);
+    border-bottom: 1px solid var(--alloy-color-border-subtle);
   }
   .search-icon {
     display: inline-flex;
@@ -340,14 +341,12 @@
     padding: var(--alloy-spacing-scale-2) var(--alloy-layout-row-pad-x) var(--alloy-spacing-scale-1);
     font-size: var(--alloy-typography-size-xs);
     font-weight: var(--alloy-typography-weight-semibold);
-    letter-spacing: var(--alloy-letter-spacing-caps);
-    text-transform: uppercase;
     color: var(--alloy-color-text-muted);
   }
   .section-count {
     padding: 1px var(--alloy-spacing-scale-1);
     border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-surface-subtle);
+    background: var(--alloy-field-surface);
     font-size: var(--alloy-typography-size-xs);
     font-weight: var(--alloy-typography-weight-semibold);
     letter-spacing: 0;
@@ -428,11 +427,11 @@
   }
   .option.sel,
   .option:active {
-    background: var(--alloy-color-surface-hover);
+    background: var(--alloy-nav-active-surface);
   }
   @media (hover: hover) {
     .option:hover {
-      background: var(--alloy-color-surface-hover);
+      background: var(--alloy-nav-active-surface);
     }
   }
   .none {
@@ -447,7 +446,7 @@
     align-items: center;
     gap: var(--alloy-spacing-scale-4);
     padding: var(--alloy-spacing-scale-2) var(--alloy-layout-gutter);
-    border-top: 1px solid var(--alloy-color-border-hairline);
+    border-top: 1px solid var(--alloy-color-border-subtle);
     color: var(--alloy-color-text-muted);
     font-size: var(--alloy-typography-size-xs);
   }
@@ -475,12 +474,12 @@
   }
   @media (hover: hover) {
     .back:hover {
-      background: var(--alloy-color-surface-subtle);
+      background: var(--alloy-color-surface-hover);
       color: var(--alloy-color-text-primary);
     }
   }
   .back:active {
-    background: var(--alloy-color-surface-hover);
+    background: var(--alloy-field-surface);
     color: var(--alloy-color-text-primary);
   }
   .back:focus-visible {

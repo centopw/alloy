@@ -33,6 +33,9 @@ appearance-pure-black-background = Nền đen thuần
 appearance-send-and-show-read-receipts = Gửi và hiển thị xác nhận đã đọc
 appearance-text-and-time = Chữ và thời gian
 appearance-theme = Chủ đề
+appearance-theme-dark = Tối
+appearance-theme-light = Sáng
+appearance-theme-system = Hệ thống
 appearance-time-format = Định dạng thời gian
 appearance-turn-on-dark-mode-first = Hãy bật chế độ tối trước.
 attachment-preview-add-a-caption = Thêm chú thích...
@@ -129,6 +132,8 @@ composer-hide-emoji-picker = Ẩn bảng chọn emoji
 composer-https = https://
 composer-insert-emoji = Chèn emoji
 composer-link-address = Địa chỉ liên kết
+composer-expanded-tab-hint = Nhấn Tab để thụt lề. Nhấn Esc để thu gọn trình soạn thảo.
+composer-tab-hint = Nhấn Tab để thụt lề. Nhấn Esc rồi Tab để rời ô nhập.
 composer-list-bulleted = Danh sách dấu đầu dòng
 composer-list-indent = Thụt lề vào
 composer-list-numbered = Danh sách đánh số
@@ -571,11 +576,24 @@ sidebar-sort-by-tag = Theo nhãn
 sidebar-sort-name = Tên
 sidebar-sort-rooms = Sắp xếp phòng
 sidebar-sort-unread-first = Chưa đọc trước
+sidebar-tag-delete-message = Xóa nhãn “{ $name }” khỏi { $count ->
+    [one] { $count } cuộc trò chuyện?
+   *[other] { $count } cuộc trò chuyện?
+  }
 sidebar-tags = Nhãn
 sidebar-tags-label = Nhãn: { $tags }
 sidebar-unpin-from-top = Bỏ ghim khỏi đầu
 sidebar-unread = chưa đọc
 sidebar-untagged = Không có nhãn
+tag-colour-amber = Hổ phách
+tag-colour-blue = Xanh dương
+tag-colour-green = Xanh lá
+tag-colour-grey = Xám
+tag-colour-orange = Cam
+tag-colour-pink = Hồng
+tag-colour-red = Đỏ
+tag-colour-teal = Xanh mòng két
+tag-colour-violet = Tím
 tag-edit-dialog-colour = Màu
 tag-edit-dialog-edit-tag = Sửa nhãn
 tag-edit-dialog-name = Tên
@@ -1138,3 +1156,58 @@ sync-error-auth-failed = Máy chủ từ chối mã truy cập.
 sync-error-invalid-argument = Một trường không hợp lệ. Hãy kiểm tra và thử lại.
 
 sync-error-sync-failed = Đồng bộ thất bại. Hãy thử lại.
+composer-emoji-and-stickers = Biểu cảm và nhãn dán
+message-row-save-sticker = Lưu nhãn dán
+sticker-panel-title = Biểu cảm và nhãn dán
+sticker-panel-tabs = Thẻ bộ chọn
+sticker-panel-tab-emoji = Biểu cảm
+sticker-panel-tab-stickers = Nhãn dán
+sticker-panel-close = Đóng bảng
+sticker-panel-search-placeholder = Tìm theo biểu cảm
+sticker-panel-search-label = Tìm nhãn dán theo biểu cảm
+sticker-panel-photos-note = Nhãn dán sẽ gửi dưới dạng ảnh trong cuộc trò chuyện này.
+sticker-panel-section-saved = Đã lưu
+sticker-panel-section-recent = Gần đây
+sticker-panel-section-favourites = Yêu thích
+sticker-panel-packs = Bộ nhãn dán
+sticker-panel-import = Nhập nhãn dán
+sticker-panel-remove = Xoá khỏi mục Đã lưu
+sticker-panel-empty = Chưa có nhãn dán nào.
+sticker-panel-no-matches = Không có nhãn dán nào khớp biểu cảm này.
+sticker-panel-loading = Đang tải nhãn dán…
+sticker-panel-converting = Đang chuyển đổi nhãn dán…
+sticker-panel-sent-as-still = Đã gửi dưới dạng ảnh tĩnh.
+sticker-panel-dismiss-error = Đóng thông báo lỗi
+sticker-panel-grid-label = Lưới nhãn dán
+rail-navigation = Điều hướng
+rail-views = Chế độ xem
+rail-networks = Mạng
+rail-tags = Nhãn
+rail-theme = Giao diện
+room-filter-groups = Nhóm
+sidebar-chat-count = { $count ->
+    [one] { $count } cuộc trò chuyện
+   *[other] { $count } cuộc trò chuyện
+  }
+sidebar-active-filters = Bộ lọc đang bật
+sidebar-phone-filters = Mạng và nhãn
+sidebar-clear-filters = Xóa bộ lọc
+sidebar-remove-filter = Bỏ bộ lọc { $filter }
+sidebar-filter-empty = Không có cuộc trò chuyện nào khớp bộ lọc này
+sidebar-sort = Sắp xếp cuộc trò chuyện
+inbox-start-waiting = { $count ->
+    [one] { $count } cuộc trò chuyện đang chờ bạn
+   *[other] { $count } cuộc trò chuyện đang chờ bạn
+  }
+inbox-start-all-read = Bạn đã xem hết rồi
+inbox-start-unread-total = { $count ->
+    [one] { $count } tin nhắn chưa đọc
+   *[other] { $count } tin nhắn chưa đọc
+  }
+inbox-start-open-chat = Mở { $name }
+inbox-start-drafts = Bản nháp chưa gửi
+inbox-start-drafts-note = Tiếp tục từ chỗ bạn dừng gõ.
+inbox-start-accounts = Tài khoản đã kết nối
+inbox-start-manage = Quản lý
+inbox-start-connected = Đã kết nối
+inbox-start-disconnected = Chưa kết nối

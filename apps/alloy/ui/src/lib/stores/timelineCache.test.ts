@@ -44,7 +44,7 @@ vi.mock('./subscription.js', () => ({
   },
 }));
 
-import { mergePinned, mergeTimelineReset, timelineStore, TIMELINE_CACHE_LIMIT } from './timeline.svelte';
+import { mergePinned, timelineStore, TIMELINE_CACHE_LIMIT } from './timeline.svelte';
 
 function item(id: string, ts: number, eventId: string | null = `$e${id}`): TimelineItemDto {
   return {
@@ -126,51 +126,6 @@ describe('mergePinned', () => {
   });
 });
 
-describe('mergeTimelineReset', () => {
-  it('keeps cached history older than the reset window, without duplicates', () => {
-    const cached = [item('a', 1), item('b', 2), item('c', 3)];
-    const reset = [item('c', 3), item('d', 4)];
-    expect(mergeTimelineReset(cached, reset).map((i) => i.internal_id)).toEqual(['a', 'b', 'c', 'd']);
-  });
-
-  it('keeps a local echo the reset does not know', () => {
-    const cached = [item('a', 1), item('echo', 9, null)];
-    const reset = [item('a', 1), item('b', 2)];
-    expect(mergeTimelineReset(cached, reset).map((i) => i.internal_id)).toEqual(['a', 'b', 'echo']);
-  });
-
-  it('does not resurrect a cached row that the reset moved or removed inside its window', () => {
-    const cached = [item('a', 1), item('b', 2)];
-    const reset = [item('a', 1)];
-    // b is newer than the reset's first item, so it is not "older history" and must not come back.
-    expect(mergeTimelineReset(cached, reset).map((i) => i.internal_id)).toEqual(['a']);
-  });
-
-  it('does not carry a cached day divider up as an unsent message', () => {
-    const cached = [divider('d1'), item('a', 1), divider('d2'), item('b', 2)];
-    const reset = [divider('d3'), item('b', 2)];
-    // d2 belongs to the window the reset replaces. Treating it as an echo re-emitted it after the
-    // newest message, which is the stack of empty day separators seen when a room is reopened.
-    expect(mergeTimelineReset(cached, reset).map((i) => i.internal_id)).toEqual(['a', 'd3', 'b']);
-  });
-
-  it('keeps older history when the reset opens with its day divider', () => {
-    const cached = [divider('d1'), item('a', 1), item('b', 2)];
-    const reset = [divider('d2'), item('b', 2)];
-    // The divider is first in the reset and timestamps as 0; measuring the window from it made every
-    // cached message look newer than the window and dropped the history. The cached divider itself is
-    // not carried over: only rows with an event id are, so older history arrives without its own
-    // header. Pre-existing, and separate from the trailing stack this fixes.
-    expect(mergeTimelineReset(cached, reset).map((i) => i.internal_id)).toEqual(['a', 'd2', 'b']);
-  });
-
-  it('keeps an unsent echo that sits among day dividers', () => {
-    const cached = [divider('d1'), item('a', 1), item('echo', 9, null)];
-    const reset = [divider('d2'), item('a', 1)];
-    expect(mergeTimelineReset(cached, reset).map((i) => i.internal_id)).toEqual(['d2', 'a', 'echo']);
-  });
-});
-
 describe('cached rooms', () => {
   it('restores the cached list, its start flag and its scroll offset', async () => {
     await timelineStore.open('!one:x');
@@ -205,5 +160,16 @@ describe('cached rooms', () => {
     await timelineStore.open('!one:x');
     expect(timelineStore.items).toEqual([]);
     expect(mocks.invoke.mock.calls.some(([c]) => c.action === 'CloseTimeline' && c.params.room_id === '!one:x')).toBe(true);
+  });
+});
+
+
+describe('unscrolled room return', () => {
+  it('does not restore offset zero as a deliberate scroll', async () => {
+    await timelineStore.open('silent');
+    timelineStore.items = [item('a', 1)];
+    await timelineStore.open('other');
+    await timelineStore.open('silent');
+    expect(timelineStore.pendingScroll).toBeNull();
   });
 });

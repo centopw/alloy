@@ -107,6 +107,7 @@ mod error;
 mod login;
 mod mapping;
 mod session;
+mod stickers;
 mod updates;
 mod voice;
 

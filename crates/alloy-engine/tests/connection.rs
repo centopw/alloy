@@ -1467,6 +1467,7 @@ async fn connector_sending_over_512_events_during_start_completes_and_retains_ev
         (0..count)
             .map(|i| ConnectorEvent::ChatUpserted {
                 chat: RemoteChat {
+                    stickers_as_photos: false,
                     remote_chat_id: format!("{prefix}-{i}"),
                     kind: alloy_connector::ChatKind::Direct,
                     title: format!("Chat {i}"),

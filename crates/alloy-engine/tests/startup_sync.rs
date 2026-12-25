@@ -468,6 +468,7 @@ async fn login(engine: &AppEngine) -> Account {
 
 fn chat(remote_chat_id: &str, title: &str, activity: i64) -> RemoteChat {
     RemoteChat {
+        stickers_as_photos: false,
         remote_chat_id: remote_chat_id.to_string(),
         kind: ChatKind::Direct,
         title: title.to_string(),
@@ -830,6 +831,7 @@ async fn a_restart_re_reads_topics_only_for_a_forum_that_moved() {
     harness.script.add_topics(
         "forum-1",
         vec![RemoteChat {
+            stickers_as_photos: false,
             parent_remote_chat_id: Some("forum-1".to_string()),
             ..chat("forum-1/t1", "One: General", 1_700_000_300_000)
         }],
@@ -837,6 +839,7 @@ async fn a_restart_re_reads_topics_only_for_a_forum_that_moved() {
     harness.script.add_topics(
         "forum-2",
         vec![RemoteChat {
+            stickers_as_photos: false,
             parent_remote_chat_id: Some("forum-2".to_string()),
             ..chat("forum-2/t1", "Two: General", 1_700_000_200_000)
         }],

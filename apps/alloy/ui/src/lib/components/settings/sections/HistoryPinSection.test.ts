@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import HistoryPinSection from './HistoryPinSection.svelte';
@@ -51,6 +53,24 @@ describe('HistoryPinSection', () => {
     expect(input!.maxLength).toBe(6);
     expect(input!.inputMode).toBe('numeric');
     expect(target.querySelector('button[type="submit"]')?.hasAttribute('disabled')).toBe(true);
+    unmount(component);
+  });
+
+  it('keeps the disabled Unlock history label legible on the sky card', () => {
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/lib/components/settings/sections/HistoryPinSection.svelte'),
+      'utf8'
+    );
+    const { target, component } = render({ pin_backup: true, enrolled: false });
+    const submit = target.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+
+    expect(submit.disabled).toBe(true);
+    // The shared disabled state halves the fill and the label (~2.2:1 here); this hook replaces it
+    // with muted text on the field surface, which clears 4.5:1 in every built-in theme.
+    expect(submit.classList.contains('pin-submit')).toBe(true);
+    expect(source).toMatch(
+      /:global\(\.pin-submit:disabled\) \{\s*opacity: 1;\s*background-color: var\(--alloy-field-surface\);\s*color: var\(--alloy-color-text-muted\);/
+    );
     unmount(component);
   });
 

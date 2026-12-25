@@ -203,6 +203,7 @@ const roomSummary = (
     id,
     unread_notifications: { notification_count: count, highlight_count: 0 },
     marked_unread: markedUnread,
+    stickers_as_photos: false,
     latest_event: { sender: '@bob:x', timestamp_millis: ts, body: 'hi' },
   }) as unknown as RoomSummary;
 

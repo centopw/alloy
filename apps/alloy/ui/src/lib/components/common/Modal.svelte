@@ -75,7 +75,7 @@
       <div class="header-side">
         {#if headerEnd}{@render headerEnd()}{/if}
         {#if closable}
-          <IconButton icon={X} shape="circle" ariaLabel={t('common-close')} onclick={onclose} />
+          <IconButton icon={X} shape="rounded" ariaLabel={t('common-close')} onclick={onclose} />
         {/if}
       </div>
     {/if}
@@ -146,12 +146,14 @@
     justify-content: space-between;
     align-items: center;
     height: var(--alloy-layout-header-height);
-    padding: 0 var(--alloy-layout-gutter);
-    border-bottom: 1px solid var(--alloy-color-border-hairline);
+    padding: 0 var(--alloy-spacing-scale-5);
+    border-bottom: 1px solid var(--alloy-color-border-subtle);
   }
   h2 {
     margin: 0;
     font-size: var(--alloy-typography-size-lg);
+    font-weight: var(--alloy-typography-weight-bold);
+    letter-spacing: -0.015em;
   }
   /* Controls a dialog adds to its own header. */
   .header-side {
@@ -162,7 +164,7 @@
   .content {
     flex: 1 1 auto;
     min-height: 0;
-    padding: var(--alloy-layout-gutter);
+    padding: var(--alloy-spacing-scale-5);
     overflow-y: auto;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;

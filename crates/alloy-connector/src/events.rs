@@ -55,14 +55,22 @@ pub enum ConnectionState {
 #[allow(clippy::large_enum_variant)]
 pub enum ConnectorEvent {
     /// Connection state changed.
-    Connection { state: ConnectionState },
+    Connection {
+        state: ConnectionState,
+    },
     /// A chat appeared or its metadata changed (title, avatar, unread count, pin, mute, archive).
-    ChatUpserted { chat: RemoteChat },
+    ChatUpserted {
+        chat: RemoteChat,
+    },
     /// A chat disappeared (left, deleted, or no longer visible to the account).
-    ChatRemoved { remote_chat_id: String },
+    ChatRemoved {
+        remote_chat_id: String,
+    },
     /// A new message. Echoes of locally sent messages carry the same `txn_id` as the
     /// [`crate::OutgoingMessage`] they answer.
-    Message { message: RemoteMessage },
+    Message {
+        message: RemoteMessage,
+    },
     /// A known message was edited. The full body replaces the stored one; `edited_at` moves.
     MessageEdited {
         remote_chat_id: String,
@@ -84,7 +92,9 @@ pub enum ConnectorEvent {
     },
     /// The network reported the full pinned list, top to bottom. Every chat named is pinned in
     /// that order; a chat the host had pinned on this network and is not named here is unpinned.
-    PinnedChatsReordered { remote_chat_ids: Vec<String> },
+    PinnedChatsReordered {
+        remote_chat_ids: Vec<String>,
+    },
     /// A message was pinned or unpinned in its chat.
     MessagePinned {
         remote_chat_id: String,
@@ -124,5 +134,8 @@ pub enum ConnectorEvent {
     },
     /// The connector rotated its own credentials. The host must persist this blob, replacing the
     /// previous one, or the next launch will need a fresh login.
-    SessionUpdated { session: SessionBlob },
+    SessionUpdated {
+        session: SessionBlob,
+    },
+    StickersChanged,
 }

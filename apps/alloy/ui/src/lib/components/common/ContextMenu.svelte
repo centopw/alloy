@@ -820,15 +820,15 @@
     z-index: 110;
     min-width: 180px;
     max-width: 280px;
-    padding: 5px; /* token-audit: menu inset, tighter than the 8px step */
-    border: 1px solid var(--alloy-color-border-hairline);
-    border-radius: var(--alloy-radii-xl);
+    padding: 6px; /* token-audit: menu inset, concentric with 12px items inside 20px card panel */
+    border: 1px solid var(--alloy-color-border-floating, var(--alloy-color-border-subtle));
+    border-radius: var(--alloy-card-radius);
     background: var(--alloy-color-surface-elevated);
     box-shadow: var(--alloy-elevation-lg);
     color: var(--alloy-color-text-primary);
     font-family: var(--alloy-typography-font-family-sans);
-    font-size: var(--alloy-typography-size-base);
-    font-weight: var(--alloy-typography-weight-regular);
+    font-size: var(--alloy-typography-size-sm);
+    font-weight: var(--alloy-typography-weight-medium);
     line-height: var(--alloy-typography-line-height-normal);
   }
 
@@ -860,15 +860,22 @@
     gap: var(--alloy-spacing-scale-2);
     height: 34px;
     padding: 0 10px; /* token-audit: row inset, sized by the menu row not the layout grid */
-    border-radius: var(--alloy-radii-lg);
+    border-radius: var(--alloy-radii-md);
     cursor: pointer;
     user-select: none;
     white-space: nowrap;
     outline: none;
+    transition: background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent);
   }
 
   .item:focus {
     background: var(--alloy-color-surface-hover);
+  }
+
+  .item:focus-visible {
+    background: var(--alloy-color-surface-hover);
+    outline: 2px solid var(--alloy-color-text-link);
+    outline-offset: -2px;
   }
 
   .item.danger {
@@ -958,7 +965,7 @@
     padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2)
       calc(var(--alloy-spacing-scale-2) + var(--alloy-safe-area-bottom));
     border: 0;
-    border-radius: var(--alloy-radii-lg) var(--alloy-radii-lg) 0 0;
+    border-radius: var(--alloy-card-radius) var(--alloy-card-radius) 0 0;
     box-shadow: var(--alloy-elevation-lg);
     animation: alloy-action-sheet-up var(--alloy-motion-duration-normal) var(--alloy-motion-easing-enter, ease-out) backwards;
   }
@@ -1017,9 +1024,9 @@
     gap: var(--alloy-spacing-scale-2);
     padding: var(--alloy-spacing-scale-3) var(--alloy-spacing-scale-4)
       calc(var(--alloy-spacing-scale-3) + var(--alloy-safe-area-bottom));
-    background: var(--alloy-color-surface-panel);
+    background: var(--alloy-card-surface);
     border-top: 1px solid var(--alloy-color-border-subtle);
-    border-radius: var(--alloy-radii-lg) var(--alloy-radii-lg) 0 0;
+    border-radius: var(--alloy-card-radius) var(--alloy-card-radius) 0 0;
     box-shadow: var(--alloy-elevation-lg);
     animation: alloy-action-sheet-up var(--alloy-motion-duration-normal) var(--alloy-motion-easing-enter, ease-out) backwards;
   }

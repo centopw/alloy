@@ -80,6 +80,7 @@ impl Harness {
         let chat_id = self
             .store
             .upsert_chat(ChatUpsert {
+                stickers_as_photos: false,
                 account_id: self.account_id.0.clone(),
                 remote_chat_id: title.to_lowercase(),
                 kind: ChatKind::Direct,
@@ -311,6 +312,7 @@ async fn a_chat_stored_while_the_room_list_snapshot_is_read_still_arrives() {
         Box::pin(async move {
             ctx.store
                 .upsert_chat(ChatUpsert {
+                    stickers_as_photos: false,
                     account_id: ctx
                         .store
                         .get_chat(&hook_room)
@@ -362,6 +364,68 @@ async fn a_chat_stored_while_the_room_list_snapshot_is_read_still_arrives() {
 }
 
 #[tokio::test]
+async fn reopen_includes_the_cached_anchor_up_to_200_messages() {
+    let harness = Harness::new().await;
+    let room = harness.add_chat("Reopen").await;
+    let mut ids = Vec::new();
+    for i in 0..205 {
+        ids.push(harness.add_message(&room, &i.to_string()).await.message_id);
+    }
+    // All timestamps tie, so the store breaks ties by message id.
+    ids.sort();
+    let mut events = harness.events();
+    for (anchor, start) in [(125, 125), (0, 5)] {
+        let id = alloy_protocol::EventId(ids[anchor].clone());
+        let sub = subscribe_timeline_with(&harness.ctx, &room, Some(id), None)
+            .await
+            .unwrap();
+        let EngineEvent::TimelineDiff {
+            subscription_id,
+            diff,
+            ..
+        } = events.recv().await.unwrap()
+        else {
+            panic!("expected timeline");
+        };
+        assert_eq!(subscription_id, sub);
+        let VectorDiffDto::Reset { values } = *diff else {
+            panic!("expected reset")
+        };
+        assert!(matches!(
+            values[0].content,
+            TimelineItemContent::DayDivider { .. }
+        ));
+        assert_eq!(
+            values[1..]
+                .iter()
+                .map(|row| row.internal_id.clone())
+                .collect::<Vec<_>>(),
+            ids[start..]
+        );
+        let window = harness.ctx.timelines.get(&room.0).await.unwrap();
+        assert_eq!(*window.items.lock().await, values);
+
+        // Replay the real same-day prepend, including the shared leading divider.
+        let mut replay = values;
+        assert_eq!(
+            paginate_backwards(&harness.ctx, &room, 2).await.unwrap(),
+            None
+        );
+        for index in 1..=2 {
+            let EngineEvent::TimelineDiff { diff, .. } = events.try_recv().expect("page diff")
+            else {
+                panic!("expected timeline");
+            };
+            assert!(matches!(*diff, VectorDiffDto::Insert { index: i, .. } if i == index));
+            apply_diffs(&mut replay, &[*diff]);
+        }
+        assert_eq!(replay[1].internal_id, ids[start - 2]);
+        assert_eq!(replay[2].internal_id, ids[start - 1]);
+        assert_eq!(*window.items.lock().await, replay);
+    }
+}
+
+#[tokio::test]
 async fn a_message_stored_while_the_timeline_snapshot_is_read_still_arrives() {
     let harness = Harness::new().await;
     let room = harness.add_chat("Ada Lovelace").await;
@@ -396,7 +460,7 @@ async fn a_message_stored_while_the_timeline_snapshot_is_read_still_arrives() {
         })
     }));
 
-    let subscription = subscribe_timeline_with(&harness.ctx, &room, hook)
+    let subscription = subscribe_timeline_with(&harness.ctx, &room, None, hook)
         .await
         .expect("open the timeline");
 
@@ -455,7 +519,7 @@ fn row(id: &'static str, value: u32) -> Row {
     Row { id, value }
 }
 
-fn apply_diffs(current: &mut Vec<Row>, diffs: &[VectorDiffDto<Row>]) {
+fn apply_diffs<T: Clone + std::fmt::Debug>(current: &mut Vec<T>, diffs: &[VectorDiffDto<T>]) {
     for diff in diffs {
         match diff {
             VectorDiffDto::Reset { values } => *current = values.clone(),
@@ -949,6 +1013,7 @@ async fn paginate_backwards_does_not_block_live_updates_or_resend_and_avoids_req
     let chat_id = harness
         .store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: harness.account_id.0.clone(),
             remote_chat_id: "backfill-room".to_string(),
             kind: ChatKind::Direct,
@@ -1148,6 +1213,7 @@ async fn unanchored_backfill_deduplicates_live_messages_arriving_in_flight() {
     let chat_id = harness
         .store
         .upsert_chat(ChatUpsert {
+            stickers_as_photos: false,
             account_id: harness.account_id.0.clone(),
             remote_chat_id: "empty-room".to_string(),
             kind: ChatKind::Direct,
@@ -1269,6 +1335,7 @@ async fn map_messages_preserves_text_media_replies_and_missing_media_fallback() 
     let old_media_id = harness
         .store
         .insert_media(NewMedia {
+            catalogue_sticker_id: None,
             account_id: harness.account_id.0.clone(),
             remote_ref: "old-photo".to_string(),
             mime: Some("image/jpeg".to_string()),
@@ -1331,6 +1398,7 @@ async fn map_messages_preserves_text_media_replies_and_missing_media_fallback() 
     let page_media_id = harness
         .store
         .insert_media(NewMedia {
+            catalogue_sticker_id: None,
             account_id: harness.account_id.0.clone(),
             remote_ref: "page-photo".to_string(),
             mime: Some("image/png".to_string()),
@@ -1510,6 +1578,7 @@ async fn map_messages_and_room_media_use_constant_store_queries() {
         let old_mid = harness
             .store
             .insert_media(NewMedia {
+                catalogue_sticker_id: None,
                 account_id: harness.account_id.0.clone(),
                 remote_ref: format!("{title}-old-media"),
                 mime: Some("image/jpeg".to_string()),
@@ -1550,6 +1619,7 @@ async fn map_messages_and_room_media_use_constant_store_queries() {
             let mid = harness
                 .store
                 .insert_media(NewMedia {
+                    catalogue_sticker_id: None,
                     account_id: harness.account_id.0.clone(),
                     remote_ref: format!("{title}-media-{i}"),
                     mime: Some("image/png".to_string()),
@@ -1690,6 +1760,7 @@ async fn bench_200_message_room_with_replies_and_media() {
             let mid = harness
                 .store
                 .insert_media(NewMedia {
+                    catalogue_sticker_id: None,
                     account_id: harness.account_id.0.clone(),
                     remote_ref: format!("old-media-{i}"),
                     mime: Some("image/jpeg".to_string()),
@@ -1737,6 +1808,7 @@ async fn bench_200_message_room_with_replies_and_media() {
         let mid = harness
             .store
             .insert_media(NewMedia {
+                catalogue_sticker_id: None,
                 account_id: harness.account_id.0.clone(),
                 remote_ref: format!("page-media-{i}"),
                 mime: Some("image/png".to_string()),

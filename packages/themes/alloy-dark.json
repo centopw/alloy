@@ -9,51 +9,51 @@
   "tokens": {
     "color": {
       "surface": {
-        "canvas": "#17191c",
-        "subtle": "#1e2024",
-        "panel": "#222427",
-        "elevated": "#282b2f",
-        "hover": "#2d3035",
-        "active": "#34383e"
+        "canvas": "#111316",
+        "subtle": "#252931",
+        "panel": "#1c1f24",
+        "elevated": "#242830",
+        "hover": "#2c313b",
+        "active": "#252a33"
       },
-      "background": "#17191c",
+      "background": "#111316",
       "text": {
-        "primary": "#f5f5f2",
-        "secondary": "#c2c4c6",
-        "muted": "#9a9ea3",
+        "primary": "#f3f4f6",
+        "secondary": "#a1a9b5",
+        "muted": "#a1a9b5",
         "link": "#e8a66a",
         "on_accent": "#17191c"
       },
       "accent": {
         "primary": "#e8a66a",
         "secondary": "#f0be91",
-        "subtle": "#3a2d22",
+        "subtle": "#3d2e20",
         "hover": "#f0b985",
         "fill": "#e8a66a"
       },
       "status": {
-        "online": "#5fb98a",
-        "away": "#e0a64e",
-        "busy": "#ef8380",
-        "offline": "#9a9ea3",
-        "error": "#ef8380",
-        "warning": "#e0a64e",
-        "info": "#5db8e3",
-        "success": "#5fb98a",
+        "online": "#6fd4a4",
+        "away": "#f0b27a",
+        "busy": "#f9857d",
+        "offline": "#a1a9b5",
+        "error": "#f9857d",
+        "warning": "#f0b27a",
+        "info": "#7cb8f7",
+        "success": "#6fd4a4",
         "mention": "#e8a66a",
         "draft_bg": "#2b2520",
         "sending_bg": "#362b21",
-        "failed_bg": "#3d2224",
-        "sent_bg": "#1f3028"
+        "failed_bg": "#3b2023",
+        "sent_bg": "#1b3328"
       },
       "bubble": {
         "own": {
-          "background": "#443223",
-          "text": "#f5f5f2"
+          "background": "#e8a66a",
+          "text": "#17191c"
         },
         "other": {
-          "background": "#222427",
-          "text": "#f5f5f2"
+          "background": "#252931",
+          "text": "#f3f4f6"
         }
       },
       "user": {
@@ -71,16 +71,16 @@
         "12": "#22d3ee"
       },
       "border": {
-        "subtle": "#2e3034",
-        "prominent": "#747679",
-        "floating": "#36393e",
-        "hairline": "#2e3034"
+        "subtle": "#2f343d",
+        "prominent": "#787f8a",
+        "floating": "#363b45",
+        "hairline": "#2f343d"
       },
       "source": {
         "telegram": "#269bd0",
         "telegram_text": "#5cbce8",
-        "messenger": "#e87776",
-        "messenger_text": "#f29a99"
+        "messenger": "#0866FF",
+        "messenger_text": "#3c87ff"
       },
       "scrim": "#000000b3"
     },
@@ -145,10 +145,10 @@
     "radii": {
       "none": "0px",
       "sm": "6px",
-      "md": "10px",
-      "lg": "10px",
-      "xl": "16px",
-      "2xl": "16px",
+      "md": "12px",
+      "lg": "12px",
+      "xl": "20px",
+      "2xl": "20px",
       "full": "9999px"
     },
     "elevation": {

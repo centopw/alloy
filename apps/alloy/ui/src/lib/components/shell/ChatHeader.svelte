@@ -50,7 +50,7 @@
     const source = room.avatar;
     let cancelled = false;
     avatarSrc = null;
-    void resolveAvatar(source, 32).then((url) => {
+    void resolveAvatar(source, 44).then((url) => {
       if (!cancelled) avatarSrc = url;
     });
     return () => {
@@ -94,7 +94,7 @@
 </script>
 
 {#snippet avatarEl()}
-  <Avatar userId={roomId} displayName={title} src={avatarSrc} size="sm" shape="rounded" decorative />
+  <Avatar userId={roomId} displayName={title} src={avatarSrc} size={44} shape="circle" decorative />
 {/snippet}
 
 <header class="head" data-tauri-drag-region use:contextmenu={headerMenu}>
@@ -109,11 +109,11 @@
       onclick={() => ui.toggleRoomInfo()}
     >
       <span class="avatar-slot">{@render avatarEl()}</span>
-      <!-- The identity is one block: the name, then the one subtitle line directly under it, so the
-           two lines share a left edge on every viewport. -->
+      <!-- The identity is one block: the large bold name, then the network + member/topic meta
+           directly under it, so both lines share a left edge on every viewport. -->
       <span class="identity-text">
-        <span class="title-line">
-          <span class="title">{title}</span>
+        <span class="title">{title}</span>
+        <span class="meta">
           <!-- Source identification (ADR 0023): the platform's own glyph beside its name. The glyph
                is decorative — the name is the label, so assistive tech announces the source once. -->
           <span class="net" data-network={room.network}>
@@ -122,11 +122,12 @@
             </span>
             <span class="net-name">{networkName(room.network)}</span>
           </span>
+          {#if subtitle}
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <!-- A topic reads topic over forum; a forum shows its topic count instead. -->
+            <span class="sub">{subtitle}</span>
+          {/if}
         </span>
-        {#if subtitle}
-          <!-- A topic reads topic over forum; a forum shows its topic count instead. -->
-          <span class="sub">{subtitle}</span>
-        {/if}
       </span>
       <span class="sr-only">, {t('chat-header-room-info-2')}</span>
     </button>
@@ -172,17 +173,17 @@
 
 <style>
   /* One row, one rail: the header starts where the conversation's bubbles start, so the identity,
-     the pinned bar and the composer all share a left edge. */
+     the pinned bar and the composer all share a left edge. No hairline under the header. */
   .head {
     display: flex;
     align-items: center;
     gap: var(--alloy-spacing-scale-2);
     flex-shrink: 0;
     min-width: 0;
-    height: var(--alloy-layout-header-height);
-    padding: 0 var(--conversation-rail, var(--alloy-layout-gutter)) 0
+    min-height: 64px;
+    padding: var(--alloy-spacing-scale-3) var(--conversation-rail, var(--alloy-layout-gutter))
+      var(--alloy-spacing-scale-2)
       max(var(--conversation-rail, var(--alloy-layout-gutter)), var(--chat-header-lead, 0px));
-    border-bottom: 1px solid var(--alloy-chat-rim);
     background: transparent;
   }
   .heading {
@@ -201,17 +202,17 @@
     outline-offset: -2px;
     border-radius: var(--alloy-radii-sm);
   }
-  /* The identity is a block: avatar column and a two-line text column. It hugs its content so the
-     rest of the `h1` stays a drag region and the window can still be moved from its own header. */
+  /* The identity is a block: 44px avatar column and a two-line text column. It hugs its content so
+     the rest of the `h1` stays a drag region and the window can still be moved from its header. */
   .identity {
     display: flex;
     flex: 0 1 auto;
     align-items: center;
     gap: var(--alloy-spacing-scale-3);
     min-width: 0;
-    height: 100%;
     padding: 0;
     border: 0;
+    border-radius: var(--alloy-radii-md);
     background: transparent;
     color: inherit;
     font: inherit;
@@ -226,78 +227,66 @@
     display: flex;
     flex-direction: column;
     justify-content: center;
+    gap: 2px;
     min-width: 0;
   }
   .identity:hover .title {
     text-decoration: underline;
+    text-underline-offset: 2px;
   }
   .identity:focus-visible {
     outline: 2px solid var(--alloy-color-accent-primary);
     outline-offset: 2px;
-  }
-  .title-line {
-    display: flex;
-    align-items: center;
-    gap: var(--alloy-spacing-scale-2);
-    min-width: 0;
   }
   .title {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--alloy-font-size-title);
-    font-weight: var(--alloy-typography-weight-semibold);
-    line-height: 20px;
-    letter-spacing: -0.01em;
+    font-size: var(--alloy-typography-size-xl);
+    font-weight: var(--alloy-typography-weight-bold);
+    line-height: var(--alloy-typography-line-height-tight);
+    letter-spacing: -0.02em;
     color: var(--alloy-color-text-primary);
   }
-  /* Source identification (ADR 0023): the platform glyph plus its name, never colour alone. */
+  /* Quiet single metadata line under the title: network glyph + name, optional dot + member count. */
+  .meta {
+    display: flex;
+    align-items: center;
+    gap: 6px; /* token-audit: optical spacing between network label, dot separator and count */
+    min-width: 0;
+    font-size: var(--alloy-typography-size-sm);
+    line-height: var(--alloy-typography-line-height-tight);
+    color: var(--alloy-color-text-secondary);
+  }
   .net {
     flex: none;
     display: inline-flex;
     align-items: center;
     gap: 5px; /* token-audit: optical spacing between the 13px source glyph and its label */
-    padding: 2px var(--alloy-spacing-scale-2);
-    border: 1px solid var(--alloy-chat-rim);
-    border-radius: var(--alloy-radii-full);
-    background: var(--alloy-color-surface-subtle);
     color: var(--alloy-color-text-secondary);
-    font-size: var(--alloy-typography-size-xs);
-    font-weight: var(--alloy-typography-weight-medium);
-    line-height: 1;
+    font-weight: var(--alloy-typography-weight-regular);
   }
   .net-icon {
     display: flex;
     flex: none;
-    color: var(--alloy-color-text-muted);
+    color: var(--alloy-color-text-secondary);
   }
   .net-icon :global(svg) {
     display: block;
   }
-  .net[data-network='telegram'] .net-icon {
-    color: var(--alloy-color-source-telegram);
+  .meta-sep {
+    flex: none;
+    color: var(--alloy-color-text-secondary);
   }
-  .net[data-network='telegram'] .net-name {
-    color: var(--alloy-color-source-telegram-text);
-  }
-  .net[data-network='messenger'] .net-icon {
-    color: var(--alloy-color-source-messenger);
-  }
-  .net[data-network='messenger'] .net-name {
-    color: var(--alloy-color-source-messenger-text);
-  }
-  /* The one subtitle line: the topic's forum, or a forum's topic count. It sits directly under the
-     title inside the same text column, so it shares the title's left edge on every viewport. */
+  /* The one subtitle: member count, topic's forum, or forum's topic count. */
   .sub {
     min-width: 0;
     margin: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--alloy-typography-size-sm);
-    line-height: var(--alloy-typography-line-height-tight);
-    color: var(--alloy-color-text-muted);
+    color: var(--alloy-color-text-secondary);
     text-align: left;
   }
   .actions {
@@ -311,21 +300,27 @@
     flex: none;
     display: grid;
     place-items: center;
-    width: 32px;
-    height: 32px;
+    width: var(--alloy-layout-control-height);
+    height: var(--alloy-layout-control-height);
     padding: 0;
     border: 0;
-    border-radius: var(--alloy-radii-full);
+    border-radius: var(--alloy-radii-md);
     background: transparent;
     color: var(--alloy-color-text-secondary);
     cursor: pointer;
+    transition:
+      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent);
   }
-  .icon:hover {
-    background: var(--alloy-color-surface-subtle);
-    color: var(--alloy-color-text-primary);
+  @media (hover: hover) {
+    .icon:hover {
+      background: var(--alloy-field-surface);
+      color: var(--alloy-color-text-primary);
+    }
   }
   .icon[aria-pressed='true'] {
-    color: var(--alloy-color-accent-primary);
+    background: var(--alloy-nav-active-surface);
+    color: var(--alloy-color-text-primary);
   }
   .icon:focus-visible {
     outline: 2px solid var(--alloy-color-accent-primary);
@@ -334,36 +329,18 @@
   .back {
     display: none;
   }
-  /* Narrow layouts show the room list as a separate pane, so the header needs a way back. */
+  /* Narrow layouts show the room list as a separate pane, so the header needs a way back.
+     Every control keeps the 44px touch target through --alloy-layout-control-height. */
   @media (max-width: 899px) {
     .back {
       display: grid;
     }
-  }
-  /* Phones: same 56px row, but every control keeps the 44px touch target the mobile guardrail
-     requires. The bar grows past 56px when the text scale is enlarged, so a 200% text/zoom check
-     never clips the room name into a fixed height (A11Y-03). */
-  @media (max-width: 899px) {
     .head {
-      height: auto;
       min-height: var(--alloy-layout-header-height);
-      padding: var(--alloy-spacing-scale-1) var(--conversation-rail, var(--alloy-layout-gutter));
+      padding: var(--alloy-spacing-scale-2) var(--conversation-rail, var(--alloy-layout-gutter));
     }
-    .icon,
-    .back {
-      width: 44px;
-      height: 44px;
-    }
-    /* Phones keep the glyph and drop the chip and its name: the room name owns the width it would
-       have taken, and the two 44px touch actions keep theirs. */
-    .net {
-      gap: 0;
-      padding: 0;
-      border: 0;
-      background: transparent;
-    }
-    .net-name {
-      display: none;
+    .identity {
+      gap: var(--alloy-spacing-scale-2);
     }
   }
 </style>

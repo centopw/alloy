@@ -48,7 +48,7 @@
   interface Props {
     open: boolean;
     onclose: () => void;
-    /** Page to show when the dialog opens (for example 'tags' from the room list's tag menu). */
+    /** Page to show when the settings view opens (for example 'tags' from the room list's tag menu). */
     initialSection?: SettingsSectionId;
   }
   let { open, onclose, initialSection }: Props = $props();
@@ -150,7 +150,6 @@
     }
   });
 
-  // Shared header band: the content column title matches the nav title for the selected section.
   const sectionLabel = $derived(allSections.find((item) => item.id === section)?.label ?? '');
   let mobileView = $state<'nav' | 'content'>('nav');
 
@@ -159,11 +158,10 @@
     mobileView = 'content';
   }
 
-  // Android Back closes the dialog; inside a section it first returns to the section list.
+  // Android Back closes settings; inside a section on phone it first returns to the section list.
   $effect(() => {
     if (!open) return;
-    // Opening on a specific page goes straight to it (on phones too); otherwise start at the list.
-    const rawTarget = untrack(() => initialSection);
+    const rawTarget = initialSection;
     const target = rawTarget ? normalizeSection(rawTarget) : undefined;
     if (target && untrack(() => allSections).some((item) => item.id === target)) {
       section = target;
@@ -179,7 +177,7 @@
   });
   let panel: HTMLElement | undefined = $state();
 
-  // Move focus into the dialog on open and return it to the opener on close.
+  // Move focus into the page/dialog on open and return it to the opener on close.
   $effect(() => {
     if (!open) return;
     const returnTo = document.activeElement as HTMLElement | null;
@@ -187,7 +185,8 @@
     return () => returnTo?.focus?.();
   });
 
-  // Escape closes; Tab stays inside the dialog while it is open.
+  // Escape closes on both desktop and phones. Tab trapping runs ONLY on phones (full-screen modal);
+  // on desktop (>= 900px) the navigation rail beside the page stays visible and keyboard-reachable.
   $effect(() => {
     if (!open) return;
     function onKey(e: KeyboardEvent) {
@@ -198,7 +197,7 @@
         onclose();
         return;
       }
-      if (e.key === 'Tab' && handleModalTabKey(e, panel, document.activeElement)) {
+      if (viewport.isPhone && e.key === 'Tab' && handleModalTabKey(e, panel, document.activeElement)) {
         e.preventDefault();
       }
     }
@@ -208,40 +207,38 @@
 </script>
 
 {#if open}
-  <!-- Backdrop click dismisses; keyboard users close with Escape or the close button. -->
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="backdrop"
+    class="settings-surface"
+    class:is-phone={viewport.isPhone}
+    data-settings-page
     use:portal
-    onclick={(e) => {
-      if (e.target === e.currentTarget) onclose();
-    }}
   >
     <div
       class="panel"
       data-view={mobileView}
       role="dialog"
-      aria-modal="true"
+      aria-modal={viewport.isPhone ? 'true' : undefined}
       aria-labelledby="settings-title"
       tabindex="-1"
       bind:this={panel}
     >
       <nav class="nav" aria-labelledby="settings-title">
         <header class="nav-header">
-          <h2 id="settings-title" class="nav-title">{t('common-settings')}</h2>
+          <h1 id="settings-title" class="nav-title">{t('common-settings')}</h1>
           <IconButton
             class="nav-close"
             icon={X}
-            shape="circle"
             ariaLabel={t('settings-dialog-close-settings')}
+            title={t('settings-dialog-close-settings')}
             onclick={onclose}
           />
         </header>
 
         {#each navGroups as group (group.label)}
           <div class="group">
-            <h3 class="group-label">{group.label}</h3>
+            {#if group.label}
+              <h2 class="group-label">{group.label}</h2>
+            {/if}
             {#each group.items as item (item.id)}
               <button
                 type="button"
@@ -250,10 +247,10 @@
                 onclick={() => openSection(item.id)}
               >
                 {#if item.icon}
-                  <span class="nav-icon"><Icon icon={item.icon} size={20} /></span>
+                  <span class="nav-icon" aria-hidden="true"><Icon icon={item.icon} size={20} /></span>
                 {/if}
                 <span class="nav-label">{item.label}</span>
-                <span class="nav-chevron"><Icon icon={ChevronRight} size={20} /></span>
+                <span class="nav-chevron" aria-hidden="true"><Icon icon={ChevronRight} size={20} /></span>
               </button>
             {/each}
           </div>
@@ -261,25 +258,30 @@
       </nav>
 
       <div class="content" role="region" aria-labelledby="settings-section-title">
-        <header class="header">
+        <header class="mobile-header">
           <IconButton
             class="back"
             icon={ChevronLeft}
-            shape="circle"
             ariaLabel={t('settings-dialog-back-to-settings')}
+            title={t('settings-dialog-back-to-settings')}
             onclick={() => (mobileView = 'nav')}
           />
-          <h2 id="settings-section-title" class="header-title">{sectionLabel}</h2>
-          <IconButton
-            class="close"
-            icon={X}
-            ariaLabel={t('settings-dialog-close-settings')}
-            onclick={onclose}
-          />
+          <h2 class="mobile-header-title">{sectionLabel}</h2>
         </header>
 
         <div class="scroll">
           <div class="column">
+            <header class="column-header">
+              <h2 id="settings-section-title" class="section-heading">{sectionLabel}</h2>
+              <IconButton
+                class="close"
+                icon={X}
+                ariaLabel={t('settings-dialog-close-settings')}
+                title={t('settings-dialog-close-settings')}
+                onclick={onclose}
+              />
+            </header>
+
             {#if section === 'account'}
               {#await loadAccount() then Account}
                 <Account {onclose} />
@@ -342,126 +344,149 @@
 {/if}
 
 <style>
-  .backdrop {
+  /* Desktop (>= 900px): page covering everything right of the navigation rail on the shell canvas,
+     with no scrim and no window-style dialog frame so the rail remains visible and clickable.
+     The left edge is the shell grid's own rail column — window margin, then the rail width — so it
+     starts where the rail's column ends instead of under the rail's active pill. */
+  .settings-surface {
     position: fixed;
-    inset: 0;
-    z-index: 60;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: calc(
+      var(--alloy-safe-area-left) + var(--alloy-shell-gap) + var(--alloy-layout-rail-width)
+    );
+    z-index: var(--alloy-z-modal);
     display: flex;
-    /* Under an overlay title bar the traffic lights float over the window's top-left corner, so the
-       panel starts below them instead of being drawn behind them. */
-    padding: max(var(--alloy-spacing-scale-4), calc(var(--alloy-titlebar-lights-inset) / 4 + 14px))
-      var(--alloy-spacing-scale-4) var(--alloy-spacing-scale-4);
-    background: var(--alloy-color-scrim);
+    background: var(--alloy-shell-canvas);
+    padding-top: max(0px, calc(var(--alloy-titlebar-lights-inset) / 4));
   }
+
   .panel {
     display: flex;
     width: 100%;
     height: 100%;
-    /* A settings window, not a second app: cap it so the 720px reading column sits in a
-       deliberate frame instead of floating in a full-bleed pane. */
-    max-width: 1040px;
-    max-height: 760px;
-    margin: auto;
+    min-width: 0;
+    min-height: 0;
     overflow: hidden;
-    background: var(--alloy-color-surface-elevated);
-    border: 1px solid var(--alloy-color-border-hairline);
-    border-radius: var(--alloy-radii-xl);
-    box-shadow: var(--alloy-elevation-lg);
+    background: transparent;
     outline: none;
   }
+
+  /* Quiet section navigation at the left on canvas. */
   .nav {
     display: flex;
     flex-direction: column;
-    gap: 0;
-    width: 240px;
+    gap: var(--alloy-spacing-scale-2);
+    width: 224px;
     min-height: 0;
     flex-shrink: 0;
-    padding: 0 var(--alloy-layout-gutter) var(--alloy-layout-gutter);
+    padding: var(--alloy-spacing-scale-5) var(--alloy-spacing-scale-3) var(--alloy-spacing-scale-6);
     overflow-y: auto;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     touch-action: pan-y;
-    background: color-mix(in srgb, var(--alloy-color-surface-panel) 42%, transparent);
-    border-right: 1px solid var(--alloy-color-border-hairline);
+    background: transparent;
   }
+
   .nav-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--alloy-spacing-scale-2);
-    min-height: var(--alloy-layout-header-height);
-    padding: 0 var(--alloy-spacing-scale-2);
+    padding: 0 var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2);
   }
+
   .nav-title {
     margin: 0;
     min-width: 0;
     overflow: hidden;
-    font-size: var(--alloy-font-size-title);
-    font-weight: var(--alloy-typography-weight-semibold);
+    font-size: var(--alloy-typography-size-xl);
+    font-weight: var(--alloy-typography-weight-bold);
+    letter-spacing: -0.02em;
     white-space: nowrap;
     text-overflow: ellipsis;
     color: var(--alloy-color-text-primary);
   }
+
   .group {
     display: flex;
     flex-direction: column;
-    gap: var(--alloy-spacing-scale-1);
+    gap: 2px;
   }
-  /* Groups are separated by air; the first one starts on the same 24px offset as the section
-     column, so the two panes' first rows line up under the shared header band. */
+
   .group + .group {
     margin-top: var(--alloy-spacing-scale-2);
   }
-  .group:first-of-type .group-label {
-    padding-top: var(--alloy-spacing-scale-6);
-  }
+
   .group-label {
     margin: 0;
-    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-1);
-    font-size: var(--alloy-typography-size-xs);
+    padding: var(--alloy-spacing-scale-1) var(--alloy-spacing-scale-2);
+    font-size: var(--alloy-font-size-meta);
     font-weight: var(--alloy-typography-weight-semibold);
-    letter-spacing: var(--alloy-letter-spacing-caps);
-    text-transform: uppercase;
     color: var(--alloy-color-text-muted);
   }
+
   .nav-item {
+    position: relative;
     display: flex;
     align-items: center;
     gap: var(--alloy-spacing-scale-2);
     width: 100%;
     min-height: var(--alloy-layout-control-height);
     margin: 0;
-    padding: var(--alloy-spacing-scale-2);
-    border: 1px solid transparent;
+    padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3);
+    border: 0;
     border-radius: var(--alloy-radii-md);
     background: transparent;
     font: inherit;
     font-size: var(--alloy-font-size-row);
+    font-weight: var(--alloy-typography-weight-medium);
     text-align: left;
     color: var(--alloy-color-text-secondary);
     cursor: pointer;
     transition:
-      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
-      color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-ease),
-      transform var(--alloy-motion-duration-instant) var(--alloy-motion-easing-ease);
+      background-color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent),
+      color var(--alloy-motion-duration-fast) var(--alloy-motion-easing-fluent);
   }
+
   @media (hover: hover) {
     .nav-item:hover {
-      background: var(--alloy-color-surface-subtle);
+      background: var(--alloy-color-surface-hover);
       color: var(--alloy-color-text-primary);
     }
   }
+
   .nav-item:active {
-    background: var(--alloy-color-surface-hover);
+    background: var(--alloy-nav-active-surface);
     color: var(--alloy-color-text-primary);
-    transform: scale(0.99);
   }
+
   .nav-item[aria-current='page'] {
-    border-color: color-mix(in srgb, var(--alloy-color-accent-primary) 26%, transparent);
-    background: color-mix(in srgb, var(--alloy-color-accent-primary) 14%, transparent);
+    background: var(--alloy-nav-active-surface);
     color: var(--alloy-color-text-primary);
-    font-weight: var(--alloy-typography-weight-medium);
+    font-weight: var(--alloy-typography-weight-semibold);
   }
+
+  .nav-item[aria-current='page']::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 50%;
+    width: 3px;
+    height: 18px;
+    transform: translateY(-50%);
+    border-radius: var(--alloy-radii-full);
+    background: var(--alloy-nav-indicator);
+  }
+
+  .nav-icon {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    color: inherit;
+  }
+
   .nav-label {
     flex: 1;
     min-width: 0;
@@ -469,10 +494,18 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+
+  .nav-chevron {
+    display: none;
+    flex-shrink: 0;
+    color: var(--alloy-color-text-muted);
+  }
+
   .nav-item:focus-visible {
     outline: 2px solid var(--alloy-color-accent-primary);
     outline-offset: 2px;
   }
+
   .content {
     display: flex;
     flex: 1;
@@ -483,28 +516,12 @@
     touch-action: pan-y;
     background: transparent;
   }
-  /* One measure, one gutter: the reading column is capped at 720px of content inside its 24px
-     side padding, and the header band above it uses the same 24px gutter, so the title, the
-     section headings and every row start on the same line whatever the scrollbar does. */
-  .header {
-    display: flex;
-    flex-shrink: 0;
-    align-items: center;
-    gap: var(--alloy-spacing-scale-2);
-    min-height: var(--alloy-layout-header-height);
-    padding: 0 var(--alloy-spacing-scale-6);
+
+  .mobile-header,
+  .nav-header :global(.nav-close) {
+    display: none;
   }
-  .header-title {
-    flex: 1;
-    min-width: 0;
-    margin: 0;
-    overflow: hidden;
-    font-size: var(--alloy-font-size-title);
-    font-weight: var(--alloy-typography-weight-semibold);
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    color: var(--alloy-color-text-primary);
-  }
+
   .scroll {
     flex: 1;
     min-height: 0;
@@ -512,107 +529,139 @@
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     touch-action: pan-y;
+    padding: var(--alloy-spacing-scale-5) var(--alloy-spacing-scale-6) var(--alloy-spacing-scale-7);
   }
-  .header :global(.back),
-  .nav-header :global(.nav-close) {
-    display: none;
-  }
-  .nav-icon,
-  .nav-chevron {
-    display: none;
-  }
-  @media (max-width: 899px) {
-    .backdrop {
-      padding: 0;
-      background: var(--alloy-color-surface-canvas);
-    }
-    .panel {
-      height: 100dvh;
-      max-width: none;
-      max-height: 100dvh;
-      margin: 0;
-      padding: var(--alloy-safe-area-top) var(--alloy-safe-area-right) 0 var(--alloy-safe-area-left);
-      border: 0;
-      border-radius: 0;
-      box-shadow: none;
-    }
-    .nav {
-      width: 100%;
-      gap: 0;
-      padding: 0 0 calc(var(--alloy-spacing-scale-4) + var(--alloy-safe-area-bottom));
-      background: var(--alloy-color-surface-panel);
-      border-right: 0;
-    }
-    .nav-header {
-      min-height: 56px;
-      padding: 0 var(--alloy-spacing-scale-2) 0 var(--alloy-layout-gutter);
-    }
-    .nav-header :global(.nav-close) {
-      display: inline-flex;
-    }
-    .group:first-of-type .group-label {
-      padding-top: var(--alloy-spacing-scale-4);
-    }
-    .group-label {
-      padding: var(--alloy-spacing-scale-4) var(--alloy-layout-gutter) var(--alloy-spacing-scale-2);
-    }
-    .nav-item {
-      gap: var(--alloy-spacing-scale-3);
-      min-height: 56px;
-      padding: 0 var(--alloy-layout-gutter);
-      border-bottom: 1px solid var(--alloy-color-border-subtle);
-      border-radius: 0;
-      color: var(--alloy-color-text-primary);
-    }
-    .nav-item:active {
-      background: var(--alloy-color-surface-hover);
-    }
-    .nav-icon,
-    .nav-chevron {
-      display: inline-flex;
-      flex-shrink: 0;
-    }
-    .nav-icon {
-      color: var(--alloy-color-text-secondary);
-    }
-    .nav-chevron {
-      color: var(--alloy-color-text-muted);
-    }
-    .panel[data-view='nav'] .content {
-      display: none;
-    }
-    .panel[data-view='content'] .nav {
-      display: none;
-    }
-    .header :global(.back) {
-      display: inline-flex;
-      color: var(--alloy-color-text-primary);
-    }
-    .header {
-      min-height: 56px;
-      padding: 0 var(--alloy-spacing-scale-2) 0 var(--alloy-spacing-scale-4);
-    }
-    .header :global(.close) {
-      display: none;
-    }
-    .scroll {
-      padding-bottom: var(--alloy-safe-area-bottom);
-    }
-    .column {
-      max-width: none;
-      margin: 0;
-      padding: var(--alloy-spacing-scale-6) var(--alloy-layout-gutter);
-    }
-  }
-  /* One measure, one gutter: the column is a 768px box carrying 24px side padding, so the reading
-     width is 720px and the header band's 24px gutter starts every title, heading and row on the
-     same line. */
+
+  /* One comfortable centred reading column (~720px) of rounded cards. */
   .column {
     display: flex;
     flex-direction: column;
-    gap: var(--alloy-spacing-scale-6);
-    max-width: 768px;
+    gap: var(--alloy-shell-gap);
+    width: 100%;
+    max-width: 720px;
+    margin-inline: auto;
+  }
+
+  .column-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--alloy-spacing-scale-3);
+    padding: var(--alloy-spacing-scale-1) 0 var(--alloy-spacing-scale-2);
+  }
+
+  .section-heading {
+    flex: 1;
+    min-width: 0;
     margin: 0;
-    padding: var(--alloy-spacing-scale-6);
+    font-size: var(--alloy-typography-size-xxl);
+    font-weight: var(--alloy-typography-weight-bold);
+    letter-spacing: -0.025em;
+    line-height: var(--alloy-typography-line-height-tight);
+    color: var(--alloy-color-text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  /* Phones (<= 899px): full-screen drill-down in Copper Fluent card look. */
+  @media (max-width: 899px) {
+    .settings-surface {
+      left: 0;
+      padding: 0;
+    }
+
+    .panel {
+      height: 100dvh;
+      max-height: 100dvh;
+      padding: var(--alloy-safe-area-top) var(--alloy-safe-area-right) 0 var(--alloy-safe-area-left);
+    }
+
+    .nav {
+      width: 100%;
+      padding: 0 var(--alloy-shell-gap) calc(var(--alloy-spacing-scale-5) + var(--alloy-safe-area-bottom));
+    }
+
+    .nav-header {
+      min-height: var(--alloy-layout-header-height);
+      padding: 0 var(--alloy-spacing-scale-1);
+    }
+
+    .nav-header :global(.nav-close) {
+      display: inline-flex;
+    }
+
+    .group {
+      padding: var(--alloy-spacing-scale-2);
+      border-radius: var(--alloy-card-radius);
+      background: var(--alloy-card-surface);
+    }
+
+    .group + .group {
+      margin-top: var(--alloy-shell-gap);
+    }
+
+    .group-label {
+      padding: var(--alloy-spacing-scale-2) var(--alloy-spacing-scale-3) var(--alloy-spacing-scale-1);
+    }
+
+    .nav-item {
+      gap: var(--alloy-spacing-scale-3);
+      min-height: 48px;
+      padding: 0 var(--alloy-spacing-scale-3);
+      color: var(--alloy-color-text-primary);
+    }
+
+    .nav-item[aria-current='page'] {
+      background: transparent;
+    }
+
+    .nav-item[aria-current='page']::before {
+      display: none;
+    }
+
+    .nav-chevron {
+      display: inline-flex;
+    }
+
+    .panel[data-view='nav'] .content {
+      display: none;
+    }
+
+    .panel[data-view='content'] .nav {
+      display: none;
+    }
+
+    .mobile-header {
+      display: flex;
+      align-items: center;
+      gap: var(--alloy-spacing-scale-2);
+      min-height: var(--alloy-layout-header-height);
+      padding: 0 var(--alloy-spacing-scale-3);
+      flex-shrink: 0;
+    }
+
+    .mobile-header-title {
+      flex: 1;
+      min-width: 0;
+      margin: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: var(--alloy-typography-size-xl);
+      font-weight: var(--alloy-typography-weight-bold);
+      color: var(--alloy-color-text-primary);
+    }
+
+    .column-header {
+      display: none;
+    }
+
+    .scroll {
+      padding: var(--alloy-spacing-scale-2) var(--alloy-shell-gap)
+        calc(var(--alloy-spacing-scale-5) + var(--alloy-safe-area-bottom));
+    }
+
+    .column {
+      max-width: none;
+    }
   }
 </style>

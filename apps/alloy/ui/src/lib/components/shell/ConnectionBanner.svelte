@@ -140,17 +140,20 @@
 {/if}
 
 <style>
+  /* A pastel status card above the shell, on the window canvas like every other card. */
   .banner {
     display: flex;
     align-items: center;
     justify-content: center;
     gap: var(--alloy-spacing-scale-3);
     flex-shrink: 0;
-    /* The shell drops its own top inset while this bar is shown, so the bar keeps clear of the status bar. */
-    padding: calc(var(--alloy-safe-area-top) + var(--alloy-spacing-scale-1)) var(--alloy-spacing-scale-3) var(--alloy-spacing-scale-1);
-    background: var(--alloy-color-surface-elevated);
-    border-bottom: 1px solid var(--alloy-color-border-hairline);
-    color: var(--alloy-color-text-secondary);
+    /* The shell keeps its own top inset while this card is shown, so clear the status bar here. */
+    margin: var(--alloy-shell-gap) var(--alloy-shell-gap) 0;
+    padding: calc(var(--alloy-safe-area-top, 0px) + var(--alloy-spacing-scale-2))
+      var(--alloy-spacing-scale-4);
+    border-radius: var(--alloy-card-radius);
+    background: var(--alloy-tint-coral);
+    color: var(--alloy-tint-coral-text-secondary);
     font-size: var(--alloy-typography-size-sm, 12px);
     text-align: center;
   }
@@ -164,7 +167,8 @@
     gap: var(--alloy-spacing-scale-2);
   }
   .error {
-    color: var(--alloy-color-status-error);
+    color: var(--alloy-tint-coral-text);
+    font-weight: var(--alloy-typography-weight-semibold);
   }
   .accounts {
     display: flex;

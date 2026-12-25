@@ -1,6 +1,7 @@
 import { client } from '../ipc/index.js';
 import type { MediaSource } from '../generated/index.js';
 import { localFileUrl } from '../platform/files';
+import { clearAvatarMediaIds, registerAvatarMediaId } from '../components/common/thumbnailGuard.js';
 
 /** Thumbnail sizes (CSS px at 1x) that avatar images are fetched at. */
 const BUCKETS = [32, 64, 128, 256] as const;
@@ -47,6 +48,7 @@ const inflight = new Map<string, Promise<string | null>>();
 export function resetAvatarCache(): void {
   settled.clear();
   inflight.clear();
+  if (import.meta.env.DEV) clearAvatarMediaIds();
 }
 
 async function load(source: MediaSource, px: number): Promise<string | null> {
@@ -77,6 +79,7 @@ export function avatarUrl(source: MediaSource, px: number): Promise<string | nul
 
   const request: Promise<string | null> = load(source, size)
     .then((url) => {
+      if (import.meta.env.DEV && url) registerAvatarMediaId(url, source.media_id);
       settled.set(key, {
         url,
         expiresAt: url === null ? Date.now() + AVATAR_FAILURE_TTL_MS : Number.POSITIVE_INFINITY,

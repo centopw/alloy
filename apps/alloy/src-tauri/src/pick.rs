@@ -794,6 +794,7 @@ mod tests {
         .expect("account row for the outbox foreign key");
         let chat_id =
             tauri::async_runtime::block_on(ctx.store.upsert_chat(alloy_store::ChatUpsert {
+                stickers_as_photos: false,
                 account_id: "account-1".to_owned(),
                 remote_chat_id: "chat-1".to_owned(),
                 kind: alloy_store::ChatKind::Direct,

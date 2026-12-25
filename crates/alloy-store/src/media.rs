@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 use crate::error::StoreError;
@@ -10,48 +10,54 @@ use crate::model::{ArchiveMediaRepairChat, MediaRecord, NewMedia};
 use crate::rows;
 use crate::{BATCH_CHUNK_SIZE, Store, dedupe_ids};
 
+pub(crate) fn upsert_media_cached(
+    conn: &Connection,
+    media: &NewMedia,
+) -> Result<String, StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO media
+             (media_id, account_id, remote_ref, mime, size_bytes, width, height,
+              duration_ms, file_name, thumbnail_ref, thumbnail_mime, catalogue_sticker_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         ON CONFLICT (account_id, remote_ref) DO UPDATE SET
+             mime = COALESCE(excluded.mime, media.mime),
+             size_bytes = COALESCE(excluded.size_bytes, media.size_bytes),
+             width = COALESCE(excluded.width, media.width),
+             height = COALESCE(excluded.height, media.height),
+             duration_ms = COALESCE(excluded.duration_ms, media.duration_ms),
+             file_name = COALESCE(excluded.file_name, media.file_name),
+             thumbnail_ref = COALESCE(excluded.thumbnail_ref, media.thumbnail_ref),
+             catalogue_sticker_id = COALESCE(excluded.catalogue_sticker_id, media.catalogue_sticker_id),
+             thumbnail_mime = COALESCE(excluded.thumbnail_mime, media.thumbnail_mime)
+         RETURNING media_id",
+    )?;
+    let media_id: String = stmt.query_row(
+        rusqlite::params![
+            Uuid::new_v4().to_string(),
+            media.account_id,
+            media.remote_ref,
+            media.mime,
+            media.size_bytes,
+            media.width,
+            media.height,
+            media.duration_ms,
+            media.file_name,
+            media.thumbnail_ref,
+            media.thumbnail_mime,
+            media.catalogue_sticker_id,
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(media_id)
+}
+
 impl Store {
     /// Insert a network media reference, or refresh the metadata of the row that already carries
     /// it. Identity is `(account_id, remote_ref)`, so two messages that reference the same file
     /// share one row and one download; the cache columns are never touched by an insert.
     pub async fn insert_media(&self, media: NewMedia) -> Result<String, StoreError> {
-        self.with_conn(move |conn| {
-            let media_id: String = conn.query_row(
-                "INSERT INTO media
-                     (media_id, account_id, remote_ref, mime, size_bytes, width, height,
-                      duration_ms, file_name, thumbnail_ref, thumbnail_mime)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                 ON CONFLICT (account_id, remote_ref) DO UPDATE SET
-                     mime = COALESCE(excluded.mime, media.mime),
-                     size_bytes = COALESCE(excluded.size_bytes, media.size_bytes),
-                     width = COALESCE(excluded.width, media.width),
-                     height = COALESCE(excluded.height, media.height),
-                     duration_ms = COALESCE(excluded.duration_ms, media.duration_ms),
-                     file_name = COALESCE(excluded.file_name, media.file_name),
-                     -- A re-sync that carries no thumbnail keeps the stored reference, so rows
-                     -- created before 0007 pick one up on the next sync; the cache columns are
-                     -- never touched by an insert.
-                     thumbnail_ref = COALESCE(excluded.thumbnail_ref, media.thumbnail_ref),
-                     thumbnail_mime = COALESCE(excluded.thumbnail_mime, media.thumbnail_mime)
-                 RETURNING media_id",
-                rusqlite::params![
-                    Uuid::new_v4().to_string(),
-                    media.account_id,
-                    media.remote_ref,
-                    media.mime,
-                    media.size_bytes,
-                    media.width,
-                    media.height,
-                    media.duration_ms,
-                    media.file_name,
-                    media.thumbnail_ref,
-                    media.thumbnail_mime
-                ],
-                |row| row.get(0),
-            )?;
-            Ok(media_id)
-        })
-        .await
+        self.with_conn(move |conn| upsert_media_cached(conn, &media))
+            .await
     }
 
     pub async fn get_media(&self, media_id: &str) -> Result<Option<MediaRecord>, StoreError> {

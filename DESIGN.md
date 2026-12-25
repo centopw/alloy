@@ -1,230 +1,207 @@
 ---
-name: Alloy Brand Kit v1.0 (ADR 0023 — Copper + Ink / Paper)
-adr: docs/decisions/0023-alloy-brand-kit.md
-token_source: crates/alloy-theme
+name: Copper Fluent
 colors:
-  alloy-dark:
-    surface-canvas: '#17191c'
-    surface-subtle: '#1e2024'
-    surface-panel: '#222427'
-    surface-elevated: '#282b2f'
-    surface-hover: '#2d3035'
-    surface-active: '#34383e'
-    text-primary: '#f5f5f2'
-    text-secondary: '#c2c4c6'
-    text-muted: '#9a9ea3'
-    text-link: '#e8a66a'
-    text-on-accent: '#17191c'
-    accent-primary: '#e8a66a'
-    accent-fill: '#e8a66a'
-    accent-hover: '#f0b985'
-    accent-subtle: '#3a2d22'
-    border-hairline: '#2e3034'
-    border-prominent: '#747679'
-    bubble-own-background: '#443223'
-    bubble-own-text: '#f5f5f2'
-    bubble-other-background: '#222427'
-    bubble-other-text: '#f5f5f2'
-    status-online: '#5fb98a'
-    status-warning: '#e0a64e'
-    status-error: '#ef8380'
-    status-info: '#5db8e3'
-    source-telegram: '#269bd0'
-    source-telegram-text: '#5cbce8'
-    source-messenger: '#e87776'
-    source-messenger-text: '#f29a99'
-  alloy-light:
-    surface-canvas: '#f5f5f2'
-    surface-subtle: '#efeeea'
-    surface-panel: '#ffffff'
-    surface-elevated: '#ffffff'
-    surface-hover: '#e6e5e0'
-    surface-active: '#dfded8'
-    text-primary: '#17191c'
-    text-secondary: '#4a4e53'
-    text-muted: '#62676c'
-    text-link: '#8a501d'
-    text-on-accent: '#17191c'
-    accent-primary: '#8a501d'
-    accent-fill: '#e8a66a'
-    accent-hover: '#d99557'
-    accent-subtle: '#fbeadb'
-    border-hairline: '#deddd8'
-    border-prominent: '#84868a'
-    bubble-own-background: '#f6dfcc'
-    bubble-own-text: '#17191c'
-    bubble-other-background: '#efeeea'
-    bubble-other-text: '#17191c'
-    source-telegram: '#269bd0'
-    source-telegram-text: '#17678f'
-    source-messenger: '#e87776'
-    source-messenger-text: '#a83b3a'
-  alloy-amoled:
-    surface-canvas: '#000000'
-    surface-subtle: '#0e0f11'
-    surface-panel: '#0a0b0c'
-    surface-elevated: '#16171a'
-    surface-hover: '#1c1e21'
-    surface-active: '#24262a'
-    border-hairline: '#1f2124'
-    border-prominent: '#646669'
-    bubble-other-background: '#16171a'
+  shell-canvas: '#ECEEF2'
+  card-surface: '#FFFFFF'
+  surface-subtle: '#F2F4F7'
+  surface-hover: '#E3E7EE'
+  nav-active: '#DFE4EC'
+  segment-track: '#E7EBF1'
+  text-primary: '#17191C'
+  text-secondary: '#565C66'
+  ink: '#17191C'
+  on-ink: '#FFFFFF'
+  copper: '#E8A66A'
+  copper-soft: '#F6DEC6'
+  selected-surface: '#E8A66A'
+  selected-text: '#17191C'
+  primary-fill: '#17191C'
+  primary-fill-hover: '#2C3036'
+  primary-text: '#FFFFFF'
+  badge-soft: '#F6DEC6'
+  pastel-mint: '#C4EBD4'
+  pastel-sky: '#D2E7FB'
+  pastel-coral: '#FAD8CE'
+  danger: '#B42318'
+  danger-soft: '#FDECEC'
+  bubble-other: '#F2F4F7'
+  bubble-own: '#E8A66A'
+  focus-ring: '#8A501D'
 typography:
-  sans: "'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
-  mono: "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace"
-  scale:
-    xs: 0.75rem    # 12px (caption, timestamps, metadata)
-    sm: 0.8125rem  # 13px (list rows, compact controls)
-    base: 0.875rem # 14px (body-small, composer, standard UI)
-    lg: 1rem       # 16px (primary reading body)
-    xl: 1.25rem    # 20px (H3 / section titles)
-    xxl: 1.75rem   # 28px (H2 / top-level headings)
-  chrome:
-    title: 0.9375rem   # 15px (header / brand label)
-    row: 0.8125rem     # 13px (sidebar row title)
-    preview: 0.75rem   # 12px (sidebar message preview)
-    meta: 0.75rem      # 12px (timestamps, badges)
-  lineHeight:
-    tight: 1.15
-    normal: 1.5
-    relaxed: 1.75
-radii:
-  none: 0px
-  sm: 6px      # bubble tail, compact pills
-  md: 10px     # controls, inputs, buttons, nested bubble cards
-  lg: 10px     # controls alias
-  xl: 16px     # bubbles, cards, floating shells / dialogs
-  2xl: 16px    # floating shells alias
-  full: 9999px # avatars, badges, status dots
+  display: { fontFamily: Inter, fontSize: 25px, fontWeight: '600', lineHeight: 32px, letterSpacing: -0.02em }
+  heading: { fontFamily: Inter, fontSize: 16px, fontWeight: '600', lineHeight: 24px, letterSpacing: -0.01em }
+  title: { fontFamily: Inter, fontSize: 15px, fontWeight: '600', lineHeight: 20px, letterSpacing: -0.01em }
+  body: { fontFamily: Inter, fontSize: 15px, fontWeight: '400', lineHeight: 22px, letterSpacing: 0em }
+  row: { fontFamily: Inter, fontSize: 13px, fontWeight: '400', lineHeight: 18px, letterSpacing: 0em }
+  preview: { fontFamily: Inter, fontSize: 12px, fontWeight: '400', lineHeight: 16px, letterSpacing: 0em }
+  meta: { fontFamily: Inter, fontSize: 12px, fontWeight: '500', lineHeight: 16px, letterSpacing: 0.01em }
+  code: { fontFamily: JetBrains Mono, fontSize: 12px, fontWeight: '400', lineHeight: 16px, letterSpacing: 0em }
+rounded:
+  card: 20px
+  bubble: 20px
+  bubble-tail: 6px
+  control: 12px
+  small: 6px
+  pill: 9999px
 spacing:
-  scale-1: 4px
-  scale-2: 8px
-  scale-3: 12px
-  scale-4: 16px
-  scale-5: 20px
-  scale-6: 24px
-  scale-7: 32px
-  scale-8: 40px
-layout:
-  rail-width: 56px
-  header-height-desktop: 52px
-  header-height-phone: 56px
-  touch-target-mobile: 44px
-  breakpoints:
-    phone: '<= 899px'
-    medium: '900px – 1099px'
-    wide: '>= 1100px'
-motion:
-  instant: 75ms
-  fast: 120ms
-  normal: 180ms
-  slow: 240ms
-  reduced: 0ms
-iconography:
-  library: Lucide
-  stroke-width: 1.75px
-  stroke-linecap: round
-  stroke-linejoin: round
+  gutter: 12px
+  space-1: 4px
+  space-2: 8px
+  space-3: 12px
+  space-4: 16px
+  space-5: 20px
+  space-6: 24px
 ---
-
-# Alloy Design System (ADR 0023)
-
-Alloy's visual identity is defined by **ADR 0023: Alloy Brand Kit v1.0** (`docs/decisions/0023-alloy-brand-kit.md`). `crates/alloy-theme` is the single source of truth for design tokens; `cargo run -p alloy-theme --bin gen-css` (`pnpm gen:themes` in `apps/alloy/ui`) compiles all 12 themes into `apps/alloy/ui/src/lib/theme/generated/themes.css` and `themes.json`.
 
 ## Brand & Style
 
-Alloy is a calm, neutral, multi-network messaging workspace anchored by **Ink** (`#17191C`) and **Paper** (`#F5F5F2`), with **Copper** (`#E8A66A`) reserved for selected controls, primary actions, unread emphasis, and own messages (~75% neutrals / 15% supporting surfaces / 10% Copper).
+Alloy is a calm client for personal Telegram and Messenger accounts, and the shell is a Fluent-like workspace: a neutral canvas with borderless white cards, one warm copper accent, and one filled primary action per screen.
 
-- **Tone:** Calm, legible, utilitarian, and distraction-free across both light and dark rooms.
-- **Visual Discipline:** Flat, opaque surfaces separated by crisp `1px` hairlines. No chromatic aurora backgrounds, no noise grain, no translucent glass panes, and no `backdrop-filter` blur (ADR 0023 supersedes ADR 0014's glass model).
-- **Accessibility:** Every shipped theme is checked automatically by `crates/alloy-theme` and `apps/alloy/ui/src/lib/theme/contrast-a11y.test.ts` for WCAG 2.1 AA contrast (`>= 4.5:1` for text and interactive labels, `>= 3:1` for prominent borders).
-- **No Decorative Emoji:** UI chrome uses crisp Lucide icons (`1.75px` stroke, round caps and joins) rather than decorative emoji (ADR 0001).
+- **Tone and discipline:** Calm and fluent; two surfaces only — canvas and card — plus soft tints that carry meaning, with no gradients, grain, `backdrop-filter` or card borders.
+- **Hierarchy:** Cards separate the jobs; inside a card, spacing and type weight do the work, and hairlines survive only as row dividers. Interaction is 150–180ms, hover a fill, selection copper.
 
-## Colors & Themes
+Every colour derives from the theme palette: all twelve themes take the same shell with no schema change, dark themes inverting the canvas/card pair and deep-tinting the pastels.
 
-### Shipped Themes (12 Total)
+## Colors
 
-Built-in Alloy themes carry the Copper + Ink / Paper brand identity:
-- **`alloy-light`** (`light`): Paper canvas (`#F5F5F2`), white raised chrome (`#FFFFFF`), subtle surface (`#EFEEEA`), Ink primary text (`#17191C`, 16.13:1 on Paper), Copper fill (`#E8A66A`) with Ink on-accent (`#17191C`, 8.47:1), Deep Copper (`#8A501D`) for links/focus rings (never raw Copper text on Paper), hairline (`#DEDDD8`), light Copper tint (`#FBEADB`) for selected rows, own bubble (`#F6DFCC` / `#17191C`), incoming bubble (`#EFEEEA` / `#17191C`).
-- **`alloy-dark`** (`dark`): Ink canvas (`#17191C`), raised chrome (`#222427`), subtle surface (`#1E2024`), elevated floating surface (`#282B2F`), Paper primary text (`#F5F5F2`, 16.13:1 on Ink), Copper accent (`#E8A66A`) with Ink on-accent (`#17191C`), hairline (`#2E3034`), warm Copper tint (`#3A2D22`) for selected rows, own bubble (`#443223` / `#F5F5F2`), incoming bubble (`#222427` / `#F5F5F2`).
-- **`alloy-amoled`** (`amoled`): True black canvas (`#000000`), `#0A0B0C` chrome, `#16171A` elevated/incoming bubbles, `#1F2124` hairlines, preserving Copper accents and Ink-on-Copper readability.
+### Surface Architecture & Foundations
+- **Shell Canvas (`#ECEEF2`):** The window background behind every card. Dark `#111316`; Pure black stays `#000000`.
+- **Card Surface (`#FFFFFF`):** Chat list, conversation, composer, details and settings cards, and the chat surface itself. Dark `#1C1F24`.
+- **Soft Surface (`#F2F4F7`):** Received bubbles, search fields, the pinned row, inset plates. Dark `#252931`.
+- **Hover / Active Fill (`#E3E7EE` hover, `#DFE4EC` active):** Pointer feedback on rows and quiet controls; the rail item selected or toggled on. Dark `#2C313B` hover, `#252A33` active.
 
-Nine additional community/palette themes ship alongside the built-ins (`catppuccin-mocha`, `cyber-amoled`, `dracula-night`, `emerald-forest`, `midnight-ocean`, `nord-frost`, `rose-pine`, `solarized-sand`, `tokyo-sunset`), all validated by the same 81-check WCAG AA contrast suite.
+### Structural Strokes & Dividers
+- **Row Divider (`rgba(23, 25, 28, 0.08)`):** The only line in the interface, and only inside a card between the rows of one group. Dark `rgba(255, 255, 255, 0.09)`.
+- **Divider on Copper (`rgba(23, 25, 28, 0.16)`):** Separates text from the status line inside a selected row or own message.
+- **Cards draw no border;** surface alone tells a card from the canvas.
+- **Focus Ring (`--alloy-color-accent-primary`: `#8A501D` light, `#E8A66A` dark):** a 2px ring, 2px offset; never removed, never colour-only.
 
-### Semantic Surface Tokens
+### Functional Accents
+- **Copper (`#E8A66A`):** Selection and warmth — selected chat row, own messages in the Alloy themes, the rail's active indicator, soft unread badges, the brand mark. It carries Ink text (`#17191C`); copper is never body text and white never sits on it.
+- **Primary Fill (`#17191C` light, `#F3F4F6` dark):** Exactly one filled button per screen — Send, Add account, the first-run action — with `on-ink` text.
+- **Mint (`#C4EBD4`), Sky (`#D2E7FB`), Coral (`#FAD8CE`):** Flat pastel cards only in the details panel, start screen and settings page, each with its text pair and a `-control`; dark themes use deep tints (`#1B3328`, `#1A2D40`, `#38221D`) and light text.
+- **Danger (`#B42318`, soft `#FDECEC`):** Failed sends and destructive confirmations; a failed message turns its own bubble pale red with the quiet status line inside it, never a red box beside it. Success (`#1D6847`) marks connected and delivered states with words.
 
-All components consume canonical `--alloy-color-*` tokens (no `--alloy-glass-*` or legacy prototype aliases):
-- **Canvas (`--alloy-color-surface-canvas`):** Central conversation stage and root background.
-- **Subtle (`--alloy-color-surface-subtle`):** Inset controls, composer fields, secondary pills, and code blocks.
-- **Panel / Chrome (`--alloy-color-surface-panel`):** Flat opaque navigation rail, room list sidebar, and room info inspector.
-- **Elevated (`--alloy-color-surface-elevated`):** Opaque floating layers — modals, popovers, context menus, command palette, pickers, and settings dialogs.
-- **Hover / Active (`--alloy-color-surface-hover`, `--alloy-color-surface-active`):** Interactive pointer hover and pressed states.
-- **Borders (`--alloy-color-border-hairline`, `--alloy-color-border-subtle`, `--alloy-color-border-prominent`):** `1px` panel partitions and accessible control outlines.
-- **Destructive Controls (`--alloy-danger-fill`, `--alloy-danger-text`):** Derived `color-mix(in srgb, var(--alloy-color-status-error) 70%, black)` paired with `#FFFFFF` so destructive buttons always clear 4.5:1 even when primary accent text is dark Ink.
-
-### Source Identification & Message States
-
-- **Network Sources:** Always paired as a coloured dot plus explicit platform name — never colour alone.
-  - **Telegram:** `#269BD0` dot, `#17678F` light / `#5CBCE8` dark text.
-  - **Messenger:** `#E87776` dot, `#A83B3A` light / `#F29A99` dark text.
-- **Message States:** Draft, Sending, Failed (with Retry/Discard), and Sent use plain words paired with mode-adapted semantic tints (`--alloy-color-status-{draft,sending,failed,sent}-bg`).
-- **Sender Name Palette:** Deterministic 12-color per-user palette (`--alloy-color-user-1..12`) for group conversation legibility.
+### Typography Hierarchy
+- **Text Primary (`#17191C` light, `#F3F4F6` dark):** Row names, message bodies, card titles, input text.
+- **Text Secondary (`#565C66` light, `#A1A9B5` dark):** Previews, subtitles, rail labels, timestamps.
+- **Muted / Draft (`#8F4212` light, `#F0B27A` dark):** Draft markers and quiet meta; a draft keeps the word "Draft:".
 
 ## Typography
 
-Fonts are bundled locally via Vite (`@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`) with zero external network font requests.
+Inter for the interface, JetBrains Mono for identifiers, code and labels; both bundled locally. Sizes run through the `--alloy-font-size-*` chrome tokens so the text-size preference scales them.
 
-### Scale (`rem` over 16px root baseline)
+### Functional Applications
+- **`display` (25px/600):** Page title in a card header — "Chats", "Settings", a room name on the phone.
+- **`heading` (16px/600) / `title` (15px/600):** Card headings, panel titles, and the open room's name.
+- **`body` (15px/400):** Message text and composer text.
+- **`row` (13px/400):** Chat names, list rows, settings values.
+- **`preview` (12px/400):** Last-message previews, secondary panel text, rail labels.
+- **`meta` (12px/500):** Timestamps, counts, status lines; caps labels use `--alloy-letter-spacing-caps`.
+- **`code` (12px/400 JetBrains Mono):** Inline code, message ids, network handles.
 
-`apps/alloy/ui/src/lib/tokens.css` expresses the type scale in `rem` so user `prefs.fontScale` scales the entire UI proportionally across every active theme:
+## Layout & Spacing
 
-| Token | Value | px at 100% | Role |
-| --- | --- | --- | --- |
-| `--alloy-typography-size-xs` | `0.75rem` | `12px` | Captions, timestamps, metadata, previews |
-| `--alloy-typography-size-sm` | `0.8125rem` | `13px` | Sidebar rows, compact controls, secondary labels |
-| `--alloy-typography-size-base` | `0.875rem` | `14px` | Standard UI body, composer text, inspector fields |
-| `--alloy-typography-size-lg` | `1rem` | `16px` | Primary reading body / expanded copy |
-| `--alloy-typography-size-xl` | `1.25rem` | `20px` | Section headings (H3) |
-| `--alloy-typography-size-xxl` | `1.75rem` | `28px` | Top-level view / onboarding headings (H2) |
+The window is a canvas with cards on it: a 12px gutter at the edge and between every card. No docked panes, no hairlines between regions.
 
-Chrome helper tokens: `--alloy-font-size-title` (`0.9375rem` / `15px`), `--alloy-font-size-row` (`0.8125rem` / `13px`), `--alloy-font-size-preview` (`0.75rem` / `12px`), `--alloy-font-size-meta` (`0.75rem` / `12px`). Line heights: `1.15` tight (headings), `1.5` normal (body), `1.75` relaxed.
+### Column Architecture (Desktop Layout)
+1. **Navigation Rail (Far Left):** 88px, on the canvas, no card. Brand mark, views, networks and tag toggles; theme and Settings at the bottom.
+2. **Chat List Card:** 280–440px, default 348, user-resizable: view title, chat count and sort, search, removable scope chips, rows.
+3. **Conversation Card:** Fluid, minimum 480px: header, pinned row, timeline.
+4. **Composer Card:** Below the conversation at exactly its width; with forum topics it docks under the whole card.
+5. **Details Card:** 320–420px when open (default 380, user-resizable), the third card in the row.
+6. **Settings:** Covers the area right of the rail while the rail stays active; one column of cards, maximum 720px.
 
-## Layout, Breakpoints & Spacing
+### Adaptive Behavior
+- **Desktop (≥900px):** Rail + chat list + conversation, plus the details card when open.
+- **Narrow (<900px):** No rail; the view switch, then one scrolling chip row of networks, tags and Group.
+- **Phone:** Single pane with the existing drill-down, the bottom bar's destinations, 44px targets, safe-area insets; the composer stays at the bottom of the chat pane.
+- **Reduced motion:** 0ms.
 
-Alloy uses a flush, edge-to-edge multi-pane workspace separated by `1px` hairlines (`--alloy-color-border-hairline`), with shared geometry defined in `apps/alloy/ui/src/lib/layout.css` and `apps/alloy/ui/src/lib/mobile.css`.
+### Internal Spacing Cadence
+- **12px:** Between cards and at the window edge.
+- **16–20px:** Inside a card: header padding, row padding, settings rows.
+- **8px:** Between a row's avatar and its text, between chips, inside quiet buttons.
+- **4px:** Between a name and its preview, between a message's text and its status line.
 
-### Column Architecture
-1. **Navigation Rail (Far Left):** `56px` wide (`--alloy-layout-rail-width: 56px`).
-2. **Room List Sidebar:** Docked panel separated by a `1px` hairline, with `16px` gutter (`--alloy-layout-gutter`), `8px` row inset, and `12px` horizontal row padding.
-3. **Conversation Timeline (Center):** Fluid reading column on `--alloy-color-surface-canvas` with `52px` desktop header (`56px` on phones) and sticky bottom composer.
-4. **Room Details / Search Inspector (Right):** Read-first collapsible panel on `--alloy-color-surface-panel`.
+## Elevation & Depth
 
-### Responsive Breakpoints (ADR 0002 / ADR 0005)
-- **Wide Desktop (`>= 1100px`):** Multi-pane shell with rail, sidebar, conversation, and docked inspector.
-- **Medium (`900px – 1099px`):** Rail + sidebar + conversation; inspector opens as an overlay drawer.
-- **Phone / Narrow (`<= 899px`):** Single-pane drill-down navigation with a `56px` bottom `MobileTabBar`, `44px` minimum touch targets (`--alloy-touch-target`), `16px` form inputs to prevent mobile browser zoom, and safe-area inset handling (`--alloy-safe-area-*`).
+### Elevation Tiers
+- **Tier 0 (Canvas):** The only background.
+- **Tier 1 (Cards):** 20px radius, no border, no shadow.
+- **Tier 2 (Inset plates):** Received bubbles, search, the pinned row, segmented tracks. 12px on controls, 20px on bubbles.
+- **Tier 3 (Floating layers):** Menus, dialogs, popovers, the command palette, tooltips: opaque card surface, a hairline border, the only drop shadow, portalled to the document body.
 
-### Spacing & Density
-4px base grid (`--alloy-spacing-scale-1..8`: `4, 8, 12, 16, 20, 24, 32, 40px`). Density presets (`[data-density="compact" | "normal" | "cozy"]`) adjust avatar size (`28 / 36 / 40px`), item padding (`4 / 8 / 12px`), and bubble padding (`12x8 / 14x10 / 16x12px`).
+## Shapes
 
-## Elevation, Radii & Motion
+One soft, fluent shape language: large radii on cards, small radii on controls, full pills for avatars and badges; a nested radius is at most its parent's minus the padding between them.
 
-### Flat Opaque Surface Architecture
-- **Docked Panes:** Flat opaque `surface-canvas` (conversation) and `surface-panel` (chrome), separated by `1px` `border-hairline` — no shadows, no backdrop blur.
-- **Floating Layers (Modals, Menus, Popovers, Pickers, Command Palette):** Opaque `surface-elevated` with a `1px solid var(--alloy-color-border-hairline)` frame, quiet drop shadow (`--alloy-elevation-md` or `--alloy-elevation-lg`), and dark scrim (`--alloy-color-scrim`) behind modals.
+### Corner Radii Guidelines
+- **20px (`--alloy-card-radius`, `--alloy-bubble-radius`):** Every card, text bubbles, bare pictures and albums, and floating shells.
+- **12px (`--alloy-radii-md`/`lg`, `--alloy-bubble-radius-nested`):** Buttons, fields, search, chips, chat rows including the selected one, rail items, settings rows, cards nested in a bubble.
+- **6px (`--alloy-radii-sm`):** Bubble tail, tooltips, inline code, keyboard keys.
+- **Pill (`--alloy-radii-full`):** Avatars — people, chats and groups alike are circles — badges, rail indicator, segmented thumbs.
+- **0:** The phone's flush pane junction.
 
-### Brand Radii (`6px / 10px / 16px / 9999px`)
-- **`--alloy-radii-none` (`0px`):** Docked structural panes and split dividers.
-- **`--alloy-radii-sm` (`6px`):** Message bubble tail corner (`--alloy-bubble-radius-tail`), compact chips/badges.
-- **`--alloy-radii-md` / `--alloy-radii-lg` (`10px`):** Interactive controls, inputs, buttons, nested cards inside bubbles (`--alloy-bubble-radius-nested`), and shadcn-svelte `--radius`.
-- **`--alloy-radii-xl` / `--alloy-radii-2xl` (`16px`):** Message bubbles (`--alloy-bubble-radius`), cards, and floating dialog/menu shells.
-- **`--alloy-radii-full` (`9999px`):** Avatars, unread count pills, status dots, and pill toggles.
+## Components
 
-### Motion & Reduced Motion
-- Durations: `75ms` instant, `120ms` fast, `180ms` normal, `240ms` slow.
-- `tokens.css` is the single source of truth for `@media (prefers-reduced-motion: reduce)` and `[data-reduced-motion="true"]`, collapsing all durations to `0ms` / `0.01ms` and disabling smooth scrolling.
+### Navigation Rail
+- **Dimensions:** 88px wide, full height, on the canvas, no card or divider; items stack 2px apart within a group and 12px between groups.
+- **Item:** 20px icon above a 12px label, 46px tall, 12px radius; hover and focus paint the active-navigation surface, and the selected view carries a 3px copper indicator on its leading edge.
+- **Groups:** Views (single choice) above networks and tag toggles; badges are chips, not solid dots.
+- **Bottom:** Theme toggle and Settings; Settings keeps the active treatment while open.
+- **Phones:** No rail; a view switch and one chip row (networks, tags, Group) above the chat list.
 
-## Token Discipline & Audits
+### Channels & Room List
+- **Card:** 20px radius, 20px padding. The header holds the view title (`display`), the chat count and one sort button (Newest, Unread, Name).
+- **Header state:** The active view names the list, and active networks and tags show as removable scope chips under the search ("Telegram ×"), so a filtered list explains itself. Tag grouping and the account scope sit in the sort and pane menu; phones show one chip row of networks and tags.
+- **Row:** 40px avatar, name in `row` at 600 weight, preview in text-secondary, time and unread badge on the right; the selected row is a solid copper fill with ink text and one target, and muted rooms keep the name in text-secondary with a muted bell.
 
-- `apps/alloy/ui/src/lib/tokens-audit.test.ts` enforces zero colour literals, zero non-zero `border-radius` literals, scale-aligned spacing, and zero deprecated `--alloy-glass-*`, `--alloy-brand-highlight`, or legacy prototype aliases across all shipped Svelte components and `tokens.css`.
-- `apps/alloy/ui/src/app.css` is the sole bridge from vendored shadcn-svelte/Bits UI primitives to `--alloy-*` tokens, using Tailwind v4 without Preflight and `@custom-variant dark` keyed off `data-theme`.
+### Message Timeline & Message Groups
+- **Header:** 44px avatar, room name (`display`), network dot with member count, notifications and details toggles.
+- **Pinned row:** A soft inset plate with the pin icon, author, a clamped excerpt and a close control.
+- **Bubbles:** Received on the soft surface, own solid copper with ink text in the Alloy themes, both 20px with a 6px sender-side tail; a 32px circle avatar sits on the sender side, and time and ticks sit inside the bubble bottom-right in `meta`.
+- **Replies:** The quote is the bubble's first band, not a second surface: a 3px sender-colour spine, a 6px radius, an 8% tint, the sender's name over a clamped excerpt, and a click that jumps to the original. `modern` and `irc` keep it above the text.
+- **Failed:** The bubble turns `status-failed-bg` with a soft `status-error` rim and the quiet status line inside it: alert icon, "Failed to send" · Retry (retryable only) · Discard (transaction only).
+- **Motion:** New messages fade in only when reduced motion is off.
+
+### Message Composer
+- **Card:** Its own card below the conversation, exactly its width, 20px radius, 20px padding; with forum topics it docks under the combined card.
+- **Field:** Soft surface, 12px radius, no border; focus draws the accent ring on the field, not a glow. The placeholder names the room ("Message Dev Circle").
+- **Controls:** Attach left, send right as the screen's filled primary button, disabled with a quiet fill until there is something to send.
+- **Attachment strip:** Staged pictures and videos keep thumbnails above the field in the same card, whose four corners stay.
+
+### Settings Page
+- **Placement:** Covers everything right of the rail, which stays visible and active; choosing a view, network or tag closes it and applies that filter, and the open chat stays mounted behind it. Phones use the whole screen.
+- **Cards:** Appearance (theme, density, text size as segmented controls) in a plain card, and connected accounts as a sky pastel card with the one filled primary action, Add account, and Log out per account; the server's Sync now lives in Devices & Sync.
+- **Rows:** Name and description left, control right — segmented tracks or quiet buttons, never full-width bars.
+- **Behavior:** Changes apply immediately; Esc or the rail's chat entry returns to the chat.
+
+### Room Details Card
+- **Placement:** The details column's wrapper is transparent and stacks separate cards; on phones a full-screen sheet from the conversation header.
+- **Content:** Mint identity card (large avatar, name, network and member count, topic, mute switch, close), sky shared-media card with its thumbnail grid, coral shared-files card, then a plain members card; a direct chat has none, an empty section no tinted card.
+- **Editing:** Read-first as in decision 0014; tags, search, pinned messages, links and chat background sit in the matching card.
+
+### Start Screen
+- **Layout:** Centered cards on the canvas: mint "N chats waiting for you" (up to four unread chats), coral drafts, sky accounts with their state; empty cards are hidden.
+- **Action:** The mint card's single filled button opens the first unread (recent chats when nothing is unread); Manage in the accounts card opens settings.
+
+### Rich Embed Cards & Code Blocks
+- **Card Shell:** Soft surface, 12px radius, no border; media fills the top with the card's radius.
+- **File rows:** A file-type glyph, name and size, and a download control; on copper bubbles they sit on a raised plate.
+- **Code Blocks:** A full-width soft plate with a `meta` language tag and a copy button; inline code is a 6px chip.
+
+### Filter Tags & Reaction Chips
+- **Chips:** Soft surface or transparent with a hairline, 12px radius, 28px tall, `preview` text; the active chip uses the active-navigation fill with ink text.
+- **Reactions:** Pills under the bubble, soft surface with a count; reacted-by-you uses the copper-soft tint with ink text.
+
+### Buttons
+- **Primary:** Near-black with white text on light themes, near-white with ink text on dark; 36px tall, 13px/600 label. Exactly one per screen.
+- **Secondary:** Field surface, no border, primary text; hover paints the hover surface.
+- **Quiet:** Transparent with primary text; hover fills the field surface; used for Retry and Sync now where it is not the page's primary action.
+- **Focus:** A 2px `--alloy-color-accent-primary` ring with a 2px offset on every button, never removed.
+
+### Modal Dialogs
+- **Backdrop:** A flat neutral scrim at 40%, no blur.
+- **Card Shell:** 20px radius, card surface, 24px padding, a hairline above the footer actions; 420–560px wide.
+- **Behavior:** Esc and outside click close, focus is trapped and returned, and the primary action is the only filled button.

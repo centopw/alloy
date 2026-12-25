@@ -123,13 +123,16 @@ fn test_builtin_themes_resolve_and_pass_contrast() {
         light.contrast_report.passes_aa,
         "alloy-light must pass WCAG AA"
     );
-    // Alloy brand kit v1.0 (ADR 0023): Paper canvas, white raised chrome, Ink dark canvas.
-    assert_eq!(light.get("color.surface.canvas"), Some("#f5f5f2"));
+    // Copper Fluent (Preview D): cool grey-white canvas, white borderless cards, deep dark canvas.
+    assert_eq!(light.get("color.surface.canvas"), Some("#eceef2"));
     assert_eq!(light.get("color.surface.panel"), Some("#ffffff"));
     assert_eq!(light.get("color.accent.fill"), Some("#e8a66a"));
     assert_eq!(light.get("color.text.on_accent"), Some("#17191c"));
+    assert_eq!(light.get("color.bubble.own.background"), Some("#e8a66a"));
+    assert_eq!(light.get("color.bubble.own.text"), Some("#17191c"));
+    assert_eq!(light.get("color.bubble.other.background"), Some("#f2f4f7"));
     assert_eq!(light.get("color.source.telegram"), Some("#269bd0"));
-    assert_eq!(light.get("color.source.messenger"), Some("#e87776"));
+    assert_eq!(light.get("color.source.messenger"), Some("#0866FF"));
     assert_eq!(light.get("icon.stroke_width"), Some("1.75"));
     assert_eq!(light.get("layout.message_style"), Some("bubble"));
 
@@ -138,16 +141,21 @@ fn test_builtin_themes_resolve_and_pass_contrast() {
         .expect("alloy-dark resolves");
     assert!(
         dark.contrast_report.passes_aa,
-        "alloy-dark must pass WCAG AA"
+        "alloy-dark must pass WCAG AA: {:?}",
+        dark.contrast_report.failures()
     );
-    assert_eq!(dark.get("color.surface.canvas"), Some("#17191c"));
-    assert_eq!(dark.get("color.surface.panel"), Some("#222427"));
+    assert_eq!(dark.get("color.surface.canvas"), Some("#111316"));
+    assert_eq!(dark.get("color.surface.panel"), Some("#1c1f24"));
+    assert_eq!(dark.get("color.bubble.own.background"), Some("#e8a66a"));
+    assert_eq!(dark.get("color.bubble.own.text"), Some("#17191c"));
+    assert_eq!(dark.get("color.bubble.other.background"), Some("#252931"));
     let amoled = resolver
         .resolve(&alloy_amoled())
         .expect("alloy-amoled resolves");
     assert!(
         amoled.contrast_report.passes_aa,
-        "alloy-amoled must pass WCAG AA"
+        "alloy-amoled must pass WCAG AA: {:?}",
+        amoled.contrast_report.failures()
     );
     assert_eq!(amoled.get("color.surface.canvas"), Some("#000000"));
 }
@@ -211,7 +219,7 @@ fn test_extends_and_deep_merge() {
     let resolved = resolver.resolve(&child).expect("Child must resolve");
 
     // Inherited from alloy-dark base
-    assert_eq!(resolved.get("color.surface.canvas"), Some("#17191c"));
+    assert_eq!(resolved.get("color.surface.canvas"), Some("#111316"));
     assert_eq!(
         resolved.get("typography.font_family.sans"),
         Some("'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif")
@@ -236,7 +244,7 @@ fn test_css_vars_snapshot_assertion() {
     assert!(css.ends_with("}\n"));
 
     // Verify stable token paths converted to CSS variables
-    assert!(css.contains("  --alloy-color-surface-canvas: #f5f5f2;\n"));
+    assert!(css.contains("  --alloy-color-surface-canvas: #eceef2;\n"));
     assert!(css.contains("  --alloy-color-text-primary: #17191c;\n"));
     assert!(css.contains("  --alloy-color-accent-primary: #8a501d;\n"));
     assert!(css.contains("  --alloy-color-accent-fill: #e8a66a;\n"));
@@ -245,9 +253,9 @@ fn test_css_vars_snapshot_assertion() {
     assert!(css.contains("  --alloy-typography-size-base: 14px;\n"));
     assert!(css.contains("  --alloy-spacing-density: normal;\n"));
     assert!(css.contains("  --alloy-radii-sm: 6px;\n"));
-    assert!(css.contains("  --alloy-radii-md: 10px;\n"));
-    assert!(css.contains("  --alloy-radii-xl: 16px;\n"));
-    assert!(css.contains("  --alloy-radii-2xl: 16px;\n"));
+    assert!(css.contains("  --alloy-radii-md: 12px;\n"));
+    assert!(css.contains("  --alloy-radii-xl: 20px;\n"));
+    assert!(css.contains("  --alloy-radii-2xl: 20px;\n"));
     assert!(css.contains("  --alloy-icon-stroke-width: 1.75;\n"));
     assert!(css.contains("  --alloy-layout-message-style: bubble;\n"));
     assert!(css.contains("  --alloy-layout-avatar-shape: circle;\n"));
@@ -490,6 +498,7 @@ fn test_extended_contrast_pairs_are_reported() {
         "text_link_on_elevated",
         "text_link_on_hover",
         "text_on_accent_mention_badge",
+        "selected_text_secondary_on_accent_fill",
         "text_on_accent_danger_fill",
         "bubble_own_meta_on_background",
         "avatar_initials_user_1",
@@ -651,6 +660,26 @@ fn test_destructive_fill_label_regression_is_caught() {
     assert!(
         failures.contains(&"text_on_accent_danger_fill".to_string()),
         "danger button label below 4.5:1 must fail, got {:?}",
+        failures
+    );
+}
+
+#[test]
+fn test_selected_text_secondary_regression_is_caught() {
+    let failures = light_failures(|theme| {
+        if let Some(color) = &mut theme.tokens.color {
+            if let Some(accent) = &mut color.accent {
+                // Mid-blue where pure white clears 4.5:1 (~4.87:1) but 84% secondary text drops below 4.5:1.
+                accent.fill = Some("#0077b6".into());
+            }
+            if let Some(text) = &mut color.text {
+                text.on_accent = Some("#ffffff".into());
+            }
+        }
+    });
+    assert!(
+        failures.contains(&"selected_text_secondary_on_accent_fill".to_string()),
+        "selected secondary text below 4.5:1 must fail, got {:?}",
         failures
     );
 }

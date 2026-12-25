@@ -109,15 +109,13 @@ func kindForAttachment(ref *MediaRef, msg *table.LSInsertMessage) string {
 	if msg.IsAdminMessage {
 		return "system"
 	}
+	if msg.StickerId != 0 {
+		return "sticker"
+	}
 	if ref == nil {
-		if msg.StickerId != 0 {
-			return "sticker"
-		}
 		return "text"
 	}
 	switch {
-	case ref.Mime == "image/webp" && msg.StickerId != 0:
-		return "sticker"
 	case len(ref.Mime) >= 6 && ref.Mime[:6] == "image/":
 		return "image"
 	case len(ref.Mime) >= 6 && ref.Mime[:6] == "video/":
@@ -157,6 +155,19 @@ func (m *Messenger) messageFromRowLocked(row *table.LSInsertMessage, refs map[st
 		reply = &row.ReplySourceId
 	}
 	ref := refs[row.MessageId]
+	if row.StickerId != 0 {
+		stickerID := strconv.FormatInt(row.StickerId, 10)
+		if ref != nil {
+			cloned := *ref
+			cloned.CatalogueStickerID = &stickerID
+			ref = &cloned
+		} else {
+			ref = &MediaRef{
+				Mime:               "image/webp",
+				CatalogueStickerID: &stickerID,
+			}
+		}
+	}
 	msg := RemoteMessage{
 		RemoteChatID:       chatID,
 		RemoteMsgID:        row.MessageId,
@@ -335,7 +346,7 @@ func (m *Messenger) messageEventsLocked(tbl *table.LSTable) []any {
 			// Encrypted content arrives over the E2EE client; the table only has a stub.
 			return
 		}
-		if previous := m.messages[row.MessageId]; previous != nil {
+		if previous := m.messages[row.MessageId]; previous != nil && previous.emitted {
 			if row.Text != "" && previous.Text != row.Text {
 				body := row.Text
 				editedAt := row.TimestampMs
@@ -349,7 +360,11 @@ func (m *Messenger) messageEventsLocked(tbl *table.LSTable) []any {
 			return
 		}
 		msg, meta := m.messageFromRowLocked(row, refs)
+		meta.emitted = true
 		m.rememberMessageLocked(row.MessageId, meta)
+		if row.OfflineThreadingId != "" {
+			m.forgetTxnLocked(row.OfflineThreadingId)
+		}
 		events = append(events, NewMessageEvent(msg))
 	}
 

@@ -106,6 +106,7 @@ const ROOM = {
   muted_until: null,
   pinned: false,
   parent_id: null,
+  stickers_as_photos: false,
   latest_event: null,
   tags: [],
 } as unknown as RoomSummary;
@@ -156,34 +157,60 @@ beforeEach(() => {
   (refreshStore as { busy: boolean }).busy = false;
 });
 
+/** The name a browser computes from content: text outside aria-hidden subtrees, collapsed. */
+function visibleName(el: HTMLElement): string {
+  const parts: string[] = [];
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      parts.push(node.textContent ?? '');
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const element = node as Element;
+    if (element.getAttribute('aria-hidden') === 'true') return;
+    for (const child of element.childNodes) walk(child);
+  };
+  for (const child of el.childNodes) walk(child);
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+/** The filter/sort menu lives in the pane's overflow menu now that the rail owns the filters. */
+function openOptions(target: HTMLElement): MenuAction[] {
+  press(target, '.head .pane-more');
+  const submenu = menuRows(contextMenu.items).find((item) => item.id === 'options')?.submenu;
+  const items = (typeof submenu?.items === 'function' ? submenu.items() : submenu?.items) ?? [];
+  return menuRows(items as MenuItem[]);
+}
+
 describe('sidebar top rows', () => {
-  it('renders the quiet top bar and Alloy mark leading the search row without desktop headings', () => {
+  it('names the view, counts its chats and keeps the search row free of the old strip', () => {
     const { target, component } = render();
     expect(target.querySelectorAll('.head .network')).toHaveLength(0);
     expect(target.querySelector('.head .pane-more')).not.toBeNull();
-    expect(target.querySelector('.brand-bar')).toBeNull();
 
+    // BUILD.md (Copper Fluent) replaces the quiet bar with a big heading and a count.
+    const heading = target.querySelector<HTMLElement>('.head .view-title')!;
+    expect(heading.textContent?.trim()).toBe('Chats');
+    expect(heading.tagName).toBe('H1');
+    expect(target.querySelector('.head .chat-count')?.textContent?.trim()).toBe('1 chat');
+    expect(target.querySelector('.head .sort-open')?.getAttribute('aria-label')).toBe('Sort chats');
+
+    // The rail carries the Alloy mark; the list card has one search field and no filter glyph.
     const searchRow = target.querySelector<HTMLElement>('.search-row')!;
     expect(searchRow).not.toBeNull();
-    expect([...searchRow.children].map((el) => el.classList[0])).toEqual(['brand-mark', 'search', 'filter-open']);
-
-    const brandMark = searchRow.querySelector<HTMLElement>('.brand-mark')!;
-    expect(brandMark.getAttribute('aria-hidden')).toBe('true');
-    expect(brandMark.closest('button')).toBeNull();
-    const markSvg = brandMark.querySelector<SVGSVGElement>('svg.alloy-mark');
-    expect(markSvg).not.toBeNull();
-    expect(markSvg?.getAttribute('aria-hidden')).toBe('true');
-
-    expect(target.querySelector('h1, h2')).toBeNull();
+    expect([...searchRow.children].map((el) => el.classList[0])).toEqual(['search']);
+    expect(target.querySelector('.brand-mark')).toBeNull();
+    expect(target.querySelector('.filter-open')).toBeNull();
+    expect(target.querySelector('.filter-context')).toBeNull();
+    expect(target.querySelector('.tag-filter')).toBeNull();
     dispose(component, target);
   });
 
-  it('puts the network filter inside the filter menu, updates active state and resets cleanly', () => {
+  it('puts the network filter inside the options menu and shows the choice as a removable chip', () => {
     const { target, component } = render();
     roomsStore.accountFilter = 'account-9';
-    press(target, '.search-row .filter-open');
 
-    const networkItems = menuRows(contextMenu.items).filter((item) => item.id.startsWith('network-'));
+    const networkItems = openOptions(target).filter((item) => item.id.startsWith('network-'));
     expect(networkItems.map((item) => item.id)).toEqual(['network-all', 'network-telegram', 'network-messenger']);
     expect(networkItems.map((item) => item.label)).toEqual(['All networks', 'Telegram', 'Messenger']);
 
@@ -193,27 +220,25 @@ describe('sidebar top rows', () => {
     expect(roomsStore.networkFilter).toBe('telegram');
     expect(roomsStore.accountFilter).toBeNull();
 
-    const filterBtn = target.querySelector<HTMLButtonElement>('.search-row .filter-open')!;
-    expect(filterBtn.classList.contains('on')).toBe(true);
-    expect(filterBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(filterBtn.getAttribute('aria-label')).toContain('Telegram');
-    expect(target.querySelector('.filter-dot')).not.toBeNull();
-    expect(target.querySelector('.filter-context-label')?.textContent?.trim()).toBe('Telegram');
+    const chip = target.querySelector<HTMLButtonElement>('.filter-chips .filter-chip')!;
+    expect(chip.querySelector('.chip-label')?.textContent?.trim()).toBe('Telegram');
+    // The visible name stays the accessible name; the hover text names the action.
+    expect(chip.getAttribute('data-tooltip')).toBe('Remove filter Telegram');
+    expect(accessibleName(chip)).toContain('Telegram');
 
     // Reopening the menu shows Telegram checked in the network group.
-    press(target, '.search-row .filter-open');
-    const reopened = menuRows(contextMenu.items).filter((item) => item.id.startsWith('network-'));
+    const reopened = openOptions(target).filter((item) => item.id.startsWith('network-'));
     expect(reopened.map((item) => item.selected)).toEqual([false, true, false]);
 
-    // Combining a room filter and a network filter shows both and resets both in one press.
+    // The view lives in the rail, so clearing the chip leaves the view and the list untouched.
     roomsStore.filter = 'unread';
     flushSync();
-    expect(target.querySelector('.filter-context-label')?.textContent?.trim()).toBe('Unread · Telegram');
-    press(target, '.filter-reset');
-    expect(roomsStore.filter).toBe('all');
+    expect(target.querySelectorAll('.filter-chips .filter-chip')).toHaveLength(1);
+    chip.click();
+    flushSync();
     expect(roomsStore.networkFilter).toBeNull();
     expect(roomsStore.accountFilter).toBeNull();
-    expect(filterBtn.classList.contains('on')).toBe(false);
+    expect(roomsStore.filter).toBe('unread');
     dispose(component, target);
   });
 
@@ -222,48 +247,101 @@ describe('sidebar top rows', () => {
     const input = target.querySelector('.search input');
     expect(input?.getAttribute('placeholder')).toBe('Search');
     expect(input?.getAttribute('aria-label')).toBe('Search rooms and messages');
-    expect(target.querySelectorAll('.search-row .filter-open')).toHaveLength(1);
+    expect(target.querySelectorAll('.head .sort-open')).toHaveLength(1);
     dispose(component, target);
   });
 
-  it('relabels the filter menu network group and sort menu on a live locale switch', async () => {
+  it('relabels the options menu network group and sort menu on a live locale switch', async () => {
     const { target, component } = render();
-    await setLocale('vi');
+    try {
+      await setLocale('vi');
+      flushSync();
+      expect(target.querySelector('.search input')?.getAttribute('placeholder')).toBe('Tìm kiếm');
+      const items = openOptions(target);
+      const networkItems = items.filter((item) => item.id.startsWith('network-'));
+      expect(networkItems.map((item) => item.label)).toEqual(['Tất cả mạng', 'Telegram', 'Messenger']);
+      const submenu = items.find((item) => item.id === 'sort')?.submenu;
+      const sortItems = (typeof submenu?.items === 'function' ? submenu.items() : submenu?.items) ?? [];
+      expect(menuRows(sortItems).map((item) => item.label)).toContain('Theo nhãn');
+    } finally {
+      await setLocale('en');
+      flushSync();
+      dispose(component, target);
+    }
+  });
+
+  it('names the active filter on a chip and clears it in one press', () => {
+    roomsStore.networkFilter = 'telegram';
+    const { target, component } = render();
+    const chip = target.querySelector<HTMLButtonElement>('.filter-chip')!;
+    expect(chip.querySelector('.chip-label')?.textContent?.trim()).toBe('Telegram');
+    chip.click();
     flushSync();
-    expect(target.querySelector('.search input')?.getAttribute('placeholder')).toBe('Tìm kiếm');
-    press(target, '.search-row .filter-open');
-    const networkItems = menuRows(contextMenu.items).filter((item) => item.id.startsWith('network-'));
-    expect(networkItems.map((item) => item.label)).toEqual(['Tất cả mạng', 'Telegram', 'Messenger']);
-    const submenu = menuRows(contextMenu.items).find((item) => item.id === 'sort')?.submenu;
-    const sortItems = (typeof submenu?.items === 'function' ? submenu.items() : submenu?.items) ?? [];
-    expect(menuRows(sortItems).map((item) => item.label)).toContain('Theo nhãn');
-    await setLocale('en');
-    flushSync();
+    expect(roomsStore.networkFilter).toBeNull();
+    expect(target.querySelector('.filter-chip')).toBeNull();
     dispose(component, target);
   });
 
-  it('names the active filter and widens it back to all in one press', () => {
+  it('tells a screen reader the chip removes its own filter, not every filter at once', () => {
     roomsStore.filter = 'unread';
+    roomsStore.networkFilter = 'telegram';
+    roomsStore.accounts = [
+      { id: 'a1', network: 'telegram', display_name: 'Mara' },
+    ] as unknown as typeof roomsStore.accounts;
     const { target, component } = render();
-    expect(target.querySelector('.filter-context-label')?.textContent?.trim()).toBe('Unread');
-    press(target, '.filter-reset');
+
+    const chips = [...target.querySelectorAll<HTMLButtonElement>('.filter-chips .filter-chip')];
+    expect(chips.map((c) => c.querySelector('.chip-label')?.textContent?.trim())).toEqual([
+      'Telegram',
+    ]);
+    for (const chip of chips) {
+      // "Clear filters" (plural) promised more than the one press does; the X removes this chip.
+      expect(visibleName(chip)).toBe('Telegram Remove');
+      expect(visibleName(chip)).not.toContain('Clear filters');
+    }
+    // The empty view still offers the one control that does clear everything.
+    roomsStore.networkFilter = null;
+    roomsStore.accountFilter = 'a1';
+    flushSync();
+    expect(target.querySelector('.filter-chips .filter-chip .chip-label')?.textContent?.trim()).toBe('Mara');
+    roomsStore.filter = 'all';
+    roomsStore.query = 'nothing-matches-this';
+    flushSync();
+    expect(target.querySelector('.filter-empty button')?.textContent).toContain('Clear filters');
+    dispose(component, target);
+  });
+
+  it('offers Clear filters when the view and filters match nothing', () => {
+    roomsStore.filter = 'archive';
+    roomsStore.networkFilter = 'telegram';
+    const { target, component } = render();
+    const empty = target.querySelector<HTMLElement>('.filter-empty')!;
+    expect(empty.querySelector('.empty')?.textContent?.trim()).toBe('No chats match these filters');
+    empty.querySelector('button')!.click();
+    flushSync();
     expect(roomsStore.filter).toBe('all');
+    expect(roomsStore.networkFilter).toBeNull();
     dispose(component, target);
   });
 
   it('keeps the unread count on the filter row it belongs to', () => {
     const { target, component } = render();
-    press(target, '.search-row .filter-open');
-    expect(menuRows(contextMenu.items).find((item) => item.id === 'filter-unread')?.label).toBe('Unread (1)');
+    const items = openOptions(target);
+    expect(items.find((item) => item.id === 'filter-unread')?.label).toBe('Unread (1)');
     dispose(component, target);
   });
 
   it('moves refresh, add account and settings into the one overflow menu', () => {
     const { target, component } = render();
     press(target, '.head .pane-more');
-    expect(menuRows(contextMenu.items).map((item) => item.id)).toEqual(['refresh', 'add-account', 'settings']);
-    const [refresh, addAccount, settings] = menuRows(contextMenu.items);
-    expect(refresh.label).toBe('Refresh (R)');
+    expect(menuRows(contextMenu.items).map((item) => item.id)).toEqual([
+      'refresh',
+      'options',
+      'add-account',
+      'settings',
+    ]);
+    const [, , addAccount, settings] = menuRows(contextMenu.items);
+    expect(menuRows(contextMenu.items)[0].label).toBe('Refresh (R)');
     addAccount.onselect?.();
     settings.onselect?.();
     expect(mocks.openAddAccount).toHaveBeenCalledOnce();
@@ -279,12 +357,87 @@ describe('sidebar top rows', () => {
     dispose(component, target);
   });
 
-  it('keeps the phone heading readable without painting it', () => {
+  it('paints the phone heading and the view segments the rail cannot offer', () => {
     (viewport as { isPhone: boolean }).isPhone = true;
     const { target, component } = render();
     const heading = target.querySelector('h1');
     expect(heading?.textContent?.trim()).toBe('Chats');
-    expect(heading?.classList.contains('visually-hidden')).toBe(true);
+    expect(heading?.classList.contains('visually-hidden')).toBe(false);
+    const segments = [...target.querySelectorAll<HTMLButtonElement>('.view-segments .segment')];
+    expect(segments.map((b) => b.textContent?.trim())).toEqual([
+      'All',
+      'Unread',
+      'Direct',
+      'Groups',
+      'Archive',
+    ]);
+    expect(segments[0].getAttribute('aria-current')).toBe('page');
+    dispose(component, target);
+  });
+
+  it('offers networks, tags and Group on one phone chip row and skips the duplicate filter row', () => {
+    (viewport as { isPhone: boolean }).isPhone = true;
+    roomsStore.accounts = [
+      { id: 'a1', network: 'telegram', display_name: 'TG' },
+      { id: 'a2', network: 'messenger', display_name: 'FB' },
+    ] as unknown as typeof roomsStore.accounts;
+    mocks.tagDefs = [
+      { id: 'work', name: 'Work', colour: 'blue', order: 0 },
+      { id: 'family', name: 'Family', colour: 'green', order: 1 },
+    ];
+    roomsStore.rooms = [{ ...ROOM, tags: ['work'] }];
+    const { target, component } = render();
+
+    // Two filter rows above the list, not three: the view segments and one merged chip strip.
+    expect(target.querySelectorAll('.view-segments')).toHaveLength(1);
+    expect(target.querySelectorAll('.tag-filter')).toHaveLength(1);
+    expect(target.querySelectorAll('.filter-chips')).toHaveLength(0);
+
+    const strip = target.querySelector<HTMLElement>('.tag-filter')!;
+    expect(strip.getAttribute('role')).toBe('toolbar');
+    expect(strip.getAttribute('aria-label')).toBe('Networks and tags');
+    // The glyph is decoration behind the chip's own label; read the visible label here.
+    expect(
+      [...strip.querySelectorAll('button')].map((b) =>
+        (b.querySelector('.chip-label')?.textContent ?? b.textContent)?.replace(/\s+/g, ' ').trim()
+      )
+    ).toEqual(['Telegram', 'Messenger', 'Work 1', 'Family 0', 'Group']);
+
+    // The strip's own chip carries the pressed state, so no removable network chip repeats it.
+    press(strip, '.filter-chip', 0);
+    expect(roomsStore.networkFilter).toBe('telegram');
+    expect(target.querySelectorAll('.filter-chips')).toHaveLength(0);
+    expect(target.querySelector('.tag-filter .filter-chip')?.getAttribute('aria-pressed')).toBe(
+      'true'
+    );
+
+    // An account filter has no chip in the strip, so the removable row still names and clears it.
+    roomsStore.networkFilter = null;
+    roomsStore.accountFilter = 'a2';
+    flushSync();
+    const accountRow = target.querySelector<HTMLElement>('.filter-chips');
+    expect(accountRow?.textContent).toContain('FB');
+    dispose(component, target);
+  });
+
+  it('names a phone network chip once, not once from the glyph and once from the label', () => {
+    (viewport as { isPhone: boolean }).isPhone = true;
+    roomsStore.accounts = [
+      { id: 'a1', network: 'telegram', display_name: 'TG' },
+      { id: 'a2', network: 'messenger', display_name: 'FB' },
+    ] as unknown as typeof roomsStore.accounts;
+    const { target, component } = render();
+
+    const chips = [...target.querySelectorAll<HTMLButtonElement>('.tag-filter .filter-chip')];
+    expect(chips.map((c) => c.querySelector('.chip-label')?.textContent?.trim())).toEqual([
+      'Telegram',
+      'Messenger',
+    ]);
+    // The glyph carries its own role=img name, so it must be hidden or every chip announces twice.
+    for (const chip of chips) {
+      expect(chip.querySelector('svg[role="img"]')?.closest('[aria-hidden="true"]')).not.toBeNull();
+      expect(visibleName(chip)).toBe(chip.querySelector('.chip-label')?.textContent?.trim());
+    }
     dispose(component, target);
   });
 });
@@ -331,14 +484,18 @@ describe('sidebar virtualization and pre-indexed lookups', () => {
       { id: 'family', name: 'Family', colour: 'green', order: 1 },
     ];
     roomsStore.rooms = makeSyntheticRooms(500);
+    // Tag chips live on the phone list now (the rail owns tags on desktop), so read them there.
+    (viewport as { isPhone: boolean }).isPhone = true;
     const { target, component } = render();
 
     const mountedRows = target.querySelectorAll('button.row');
     expect(mountedRows.length).toBeGreaterThan(0);
     expect(mountedRows.length).toBeLessThan(50);
 
-    // Avatar lookups only fire for mounted rows, not for all 500 rooms.
-    expect(mocks.resolveAvatar.mock.calls.length).toBe(mountedRows.length);
+    // Avatar lookups only fire for mounted rows, not for all 500 rooms. The list can remeasure a
+    // row once at the new density height before its first lookup settles, so allow the second pass.
+    expect(mocks.resolveAvatar.mock.calls.length).toBeGreaterThanOrEqual(mountedRows.length);
+    expect(mocks.resolveAvatar.mock.calls.length).toBeLessThanOrEqual(mountedRows.length * 2);
 
     // Pre-computed tag chip counts reflect all 500 rooms in one pass.
     const chips = [...target.querySelectorAll('.tag-filter button')].map((b) => b.textContent?.replace(/\s+/g, ' ').trim());
@@ -642,10 +799,10 @@ describe('sidebar compact avatar rail', () => {
     dispose(component, target);
   });
 
-  it('clears hidden search and list filters when entering compact rail so the rail is never silently narrowed', () => {
+  it('keeps filters when entering the compact rail but clears the search the rail hides', () => {
     mocks.tagDefs = [{ id: 'work', name: 'Work', colour: 'blue', order: 0 }];
     roomsStore.rooms = [
-      { ...ROOM, id: 'bob', name: 'Bob', tags: ['work'], archived: false, last_activity_millis: 300 },
+      { ...ROOM, id: 'bob', name: 'Bob', tags: ['work'], archived: true, account_id: 'a1', last_activity_millis: 300 },
       {
         ...ROOM,
         id: 'alice',
@@ -667,20 +824,21 @@ describe('sidebar compact avatar rail', () => {
 
     const { target, component } = render({ compact: true });
     expect(roomsStore.query).toBe('');
-    expect(roomsStore.tagFilter).toBeNull();
-    expect(roomsStore.filter).toBe('all');
-    expect(roomsStore.networkFilter).toBeNull();
-    expect(roomsStore.accountFilter).toBeNull();
+    // The navigation rail shows and clears these even while the list is collapsed (BUILD.md).
+    expect(roomsStore.tagFilter).toBe('work');
+    expect(roomsStore.filter).toBe('archive');
+    expect(roomsStore.networkFilter).toBe('telegram');
+    expect(roomsStore.accountFilter).toBe('a1');
 
     const ids = [...target.querySelectorAll<HTMLButtonElement>('button.row.compact-row')].map(
       (b) => b.getAttribute('data-room-id'),
     );
-    expect(ids).toEqual(['bob', 'alice']);
+    expect(ids).toEqual(['bob']);
 
-    // Read, unpinned chat still gets both its accessible name and a hover tooltip.
-    const aliceBtn = target.querySelector<HTMLButtonElement>('button.row.compact-row[data-room-id="alice"]')!;
-    expect(accessibleName(aliceBtn)).toBe('Alice');
-    expect(tooltipText(aliceBtn)).toBe('Alice');
+    // The surviving row still gets both its accessible name and a hover tooltip.
+    const bobBtn = target.querySelector<HTMLButtonElement>('button.row.compact-row[data-room-id="bob"]')!;
+    expect(accessibleName(bobBtn)).toBe('Bob, 3 unread');
+    expect(tooltipText(bobBtn)).toBe('Bob');
     dispose(component, target);
   });
 });
