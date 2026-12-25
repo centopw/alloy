@@ -19,6 +19,9 @@
 - **Letters are no longer cut off at the bottom** in pinned messages, reply quotes and sender names, including Vietnamese text.
 - **Easier to read and to use from the keyboard.** Text on your own messages, unread times and hovered cards is legible in every theme, menus show which item has focus, and Tab no longer reaches controls hidden behind Settings.
 
+### Security
+- Update the window library `tao` to 0.37.3, which fixes a crash on Linux when no X11 display can be opened (RUSTSEC-2026-0717).
+
 ## 0.7.1 (pre-release)
 
 ### Fixed
